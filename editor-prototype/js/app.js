@@ -49,7 +49,6 @@
     selectedAsset: null,
     activeChapter: null,
     inspectorTab: "node",
-    timelineOpen: false,
     menuOpenedAt: 0,
     zoom: 0.72,
     pan: { x: 40, y: 100 },
@@ -331,7 +330,7 @@
 
     const openPalette = (e) => {
       if (e.target.closest(".node-card") || e.target.closest(".canvas-toolbar") ||
-          e.target.closest(".canvas-hint") || e.target.closest(".timeline") ||
+          e.target.closest(".canvas-hint") ||
           e.target.closest(".chapter-frame-head")) return;
       const point = clientToWorld(e.clientX, e.clientY);
       openNodeMenuAt(e.clientX, e.clientY, point.x, point.y, state.activeChapter);
@@ -819,7 +818,6 @@
     });
     if (state.view === "story") {
       renderCanvas();
-      renderTimeline();
     } else if (state.view === "assets") {
       renderAssets();
     } else if (state.view === "build") {
@@ -1061,7 +1059,8 @@
     if (clip.duration + 0.05 < durationOf(node)) {
       return '<span class="warn">出点超界</span>';
     }
-    return esc(clip.name + " · " + fmt(clip.duration) + "s");
+    return '<span class="node-clip-name" title="' + esc(clip.name) + '">' + esc(clip.name) + '</span>' +
+      '<span class="node-clip-duration">' + fmt(clip.duration) + "s</span>";
   }
 
   function getEdges() {
@@ -1475,45 +1474,6 @@
     applyTransform();
   }
 
-  // ------------------------------------------------------------- timeline
-
-  function renderTimeline() {
-    const node = selectedNode();
-    const tl = $("#timeline");
-    if (!node) {
-      tl.innerHTML = '<div class="tl-empty">选择一个节点查看时间轴</div>';
-      return;
-    }
-    const clip = getClip(node);
-    const dur = durationOf(node);
-    const safeDur = Math.max(0.1, dur);
-    const step = dur > 14 ? 2 : 1;
-    let ticks = "";
-    for (let t = 0; t <= dur + 0.001; t += step) {
-      ticks += '<span class="tl-tick" style="left:' + (t / safeDur) * 100 + '%"><span>' + t + "s</span></span>";
-    }
-    const choiceAt = Math.min(safeDur - 0.4, Math.max(0.4, safeDur - 1.2));
-    tl.innerHTML =
-      '<div class="tl-head">' +
-      '<div class="tl-title"><b>时间轴</b><span>' + esc(node.code || node.id) + "</span><code>" + esc(node.id) + "</code></div>" +
-      '<div class="tl-meta"><span>' + (clip ? esc(clip.name) : "未绑定素材") + "</span><span>" + fmt(dur) +
-      "s</span></div>" +
-      "</div>" +
-      '<div class="tl-body">' +
-      '<div class="tl-labels"><div class="tl-label video"><i></i>视频</div><div class="tl-label choice"><i></i>选项</div></div>' +
-      '<div class="tl-tracks">' +
-      '<div class="tl-ruler">' + ticks + "</div>" +
-      '<div class="tl-track"><div class="tl-clip" style="left:0%;width:100%">' +
-      (clip ? esc(clip.name + " · in " + node.in + "s / out " + node.out + "s") : "未绑定视频") + "</div></div>" +
-      '<div class="tl-track">' +
-      (node.type === "choice"
-        ? '<i class="tl-choice" style="left:' + (choiceAt / dur) * 100 + '%"></i>' +
-          '<span class="tl-choice-label" style="left:' + (choiceAt / dur) * 100 + '%">选项点 ' + fmt(choiceAt) + "s</span>"
-        : '<span class="tl-choice-label" style="left:0;color:var(--faint)">无选项</span>') +
-      "</div>" +
-      "</div></div>";
-  }
-
   // ------------------------------------------------------------- inspector
 
   function renderInspector() {
@@ -1872,19 +1832,16 @@
       node.lines.push({ t: last ? Math.min(durationOf(node) - 0.2, Number(last.t) + 2) : 0.8, who: "", text: "新台词" });
       markDirty();
       renderInspector();
-      renderTimeline();
       renderCanvas();
     } else if (action === "del-line" && node) {
       node.lines.splice(Number(act.dataset.line), 1);
       markDirty();
       renderInspector();
-      renderTimeline();
     } else if (action === "add-option" && node && node.type === "choice") {
       node.choice.options.push({ id: "opt_" + Date.now(), text: "新选项", hint: "", target: "", add: {}, set: {}, require: null });
       markDirty();
       renderInspector();
       renderCanvas();
-      renderTimeline();
     } else if (action === "upload-choice-skin" && node && node.type === "choice") {
       state.choiceSkinNode = node.id;
       const input = $("#choice-skin-upload");
@@ -1908,7 +1865,6 @@
       markDirty();
       renderInspector();
       renderCanvas();
-      renderTimeline();
     } else if (action === "edit-cond" && node && node.type === "choice") {
       const opt = node.choice.options[Number(act.dataset.option)];
       if (opt && !opt.require) {
@@ -1922,7 +1878,6 @@
       markDirty();
       renderInspector();
       renderCanvas();
-      renderTimeline();
     } else if (action === "pick-clip" && node) {
       openClipPicker(node);
     } else if (action === "clear-clip" && node) {
@@ -2018,7 +1973,6 @@
         node.note = t.value;
       } else if (field === "in" || field === "out") {
         node[field] = Number(t.value) || 0;
-        renderTimeline();
         renderEdges();
       } else if (field === "choice-prompt" && node.choice) {
         node.choice.prompt = t.value;
@@ -2038,7 +1992,6 @@
       if (!line) return;
       line[field] = field === "t" ? Number(t.value) || 0 : t.value;
       markDirty();
-      renderTimeline();
       return;
     }
 
@@ -2049,7 +2002,6 @@
       if (t.dataset.optionField === "text") {
         opt.text = t.value;
         renderEdges();
-        renderTimeline();
       }
       markDirty();
       return;
@@ -2201,8 +2153,6 @@
       const dot = row.querySelector(".status-dot");
       if (dot) dot.className = "status-dot " + node.status;
     }
-    const tl = document.querySelector(".tl-title span");
-    if (tl) tl.textContent = node.code || node.id;
   }
 
   // ------------------------------------------------------------- sidebar events
@@ -2252,7 +2202,6 @@
     state.inspectorTab = "node";
     renderSidebar();
     if (!skipCanvas) renderCanvas();
-    renderTimeline();
     renderInspector();
     renderTop();
     if (center) centerNode(id, true);
@@ -4138,13 +4087,6 @@
       else if (act === "zoom-out") zoomBy(0.88);
       else if (act === "fit") fitView();
       else if (act === "layout") toast("原型占位：自动布局会按章节重新排布");
-      else if (act === "toggle-timeline") {
-        const timeline = $("#timeline");
-        const open = timeline.hidden;
-        timeline.hidden = !open;
-        state.timelineOpen = open;
-        if (open) renderTimeline();
-      }
       else if (act === "add-chapter") openChapterModal();
       else if (act === "delete-node") {
         const node = selectedNode();

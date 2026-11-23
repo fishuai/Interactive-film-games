@@ -167,7 +167,7 @@ Project
 
 - 数据只保存在**当前浏览器**，清站点数据会丢；
 - 没有账号/云同步/导出工程包；
-- 没有时间轴拖拽、撤销重做；
+- 撤销和重做尚未实现；
 - 不是正式文件读写，视频没有复制到工程目录。
 
 后续正式版可以接 File System Access API 或 Tauri，把 localStorage 换成工程目录里的 `story.json + media/manifest.json`。

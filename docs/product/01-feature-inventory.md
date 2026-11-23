@@ -42,7 +42,7 @@
 | B-10 | 小地图 | MISSING | — | P2 |
 | B-11 | 框选 / 多选 / 复制粘贴 | MISSING | — | P2 |
 | B-12 | 撤销 / 重做 | MISSING | — | P1 |
-| B-13 | 时间轴常驻 | REMOVED：改为抽屉，默认隐藏 | `data-action="toggle-timeline"` | P0 |
+| B-13 | 时间轴常驻 | REMOVED：编辑器时间轴面板已移除 | — | P0 |
 | B-14 | 移动端编辑 | PARTIAL：有基础响应式，未做编辑级适配 | CSS | P2 |
 
 ## C. 节点与分支

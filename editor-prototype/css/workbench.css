@@ -254,20 +254,6 @@ body { overflow: hidden; }
 .option-card > .select { padding: 5px 22px 5px 7px; font-size: 9px; }
 .empty-hint.small { padding: 6px; font-size: 8px; }
 
-/* timeline drawer */
-.timeline {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 26;
-  height: 228px;
-  border-top: 1px solid var(--line);
-  background: rgba(8, 15, 18, 0.98);
-  box-shadow: 0 -18px 50px rgba(0, 0, 0, 0.35);
-}
-.timeline[hidden] { display: none !important; }
-
 /* misc top buttons */
 .wb-actions .save-state { font-size: 8px; }
 .wb-actions .btn, .wb-actions .icon-btn { display: none; }
