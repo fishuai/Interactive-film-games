@@ -1036,6 +1036,25 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   text-align: left;
   transition: border-color 0.2s, transform 0.2s;
 }
+.asset-tile { position: relative; min-width: 0; }
+.asset-tile > .asset-card { display: block; width: 100%; }
+.asset-tile.has-video-delete .asset-status { right: 35px; }
+.asset-delete {
+  position: absolute;
+  z-index: 3;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--text-2);
+}
+.asset-delete:hover:not(:disabled) { color: var(--red); border-color: var(--red); }
+.asset-delete:disabled { opacity: 0.45; cursor: not-allowed; }
 .asset-card:hover { border-color: #3c555c; transform: translateY(-1px); }
 .asset-card.is-selected { border-color: var(--gold); }
 .asset-thumb {

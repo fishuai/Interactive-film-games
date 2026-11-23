@@ -5,11 +5,13 @@
 (async function () {
   "use strict";
 
+  const activity = window.FMVActivity.create("demo");
   if (window.FMV_LOCAL_PROJECT_READY) await window.FMV_LOCAL_PROJECT_READY.catch(() => {});
   const story = window.FMV_STORY;
   if (!story || !story.start) {
+    activity.record("error", "没有可试玩的工程");
     document.body.innerHTML =
-      '<main style="padding:40px"><h1>没有可试玩的工程</h1><p>请从编辑器打开已有工程，或导出独立试玩包。</p><a href="editor-prototype/">返回编辑器</a></main>';
+      '<main style="padding:40px"><h1>没有可试玩的工程</h1><p>请从编辑器打开已有工程，或导出独立试玩包。</p><a href="editor-prototype/">返回编辑器</a> · <button class="activity-hud-button" type="button" data-open-activity>日志</button></main>';
     return;
   }
   const L = window.FMVLogic;
@@ -115,6 +117,7 @@
   // =================================================================== boot
 
   function init() {
+    activity.record("info", "Demo 已启动", story.title);
     cacheElements();
     if (story.menu && story.menu.video) {
       el.menuVideo.src = story.menu.video;
@@ -260,6 +263,7 @@
     updateSkipUI(false);
     ui.lastFlushedPlaytime = 0;
     el.progressFill.style.width = "0%";
+    activity.record("info", "开始试玩", startId || story.start);
     engine.startNew(startId);
   }
 
@@ -278,6 +282,7 @@
     updateSkipUI(false);
     ui.lastFlushedPlaytime = Number(snapshot.playtime) || 0;
     engine.restore(snapshot);
+    activity.record("info", "读取存档", snapshot.nodeId);
     toast("已读取存档");
   }
 
@@ -318,9 +323,11 @@
   function onEngineEvent(type, data) {
     switch (type) {
       case "node":
+        activity.record("info", "进入节点", data.id);
         onNode(data);
         break;
       case "chapter":
+        activity.record("info", "进入章节", data.chapter.title || data.chapter.id);
         break;
       case "line":
         onLine(data);
@@ -332,12 +339,14 @@
         hideChoice();
         break;
       case "choiceMade":
+        activity.record("info", "选择分支", data.option?.text);
         sfx.choose();
         break;
       case "choiceLocked":
         toast(data.option && data.option.lockText ? data.option.lockText : "条件未满足");
         break;
       case "ending":
+        activity.record("info", "达成结局", data.ending.title);
         onEnding(data);
         break;
       case "time":
@@ -360,6 +369,7 @@
         onFallback(data);
         break;
       case "videoerror":
+        activity.record("error", "视频无法播放", data.node?.id || engine?.state.nodeId);
         toast("视频无法播放，已切换为占位时间轴");
         onFallback({ node: data.node });
         break;
@@ -380,6 +390,7 @@
         updateAutoUI(data.on);
         break;
       case "deadend":
+        activity.record("info", "剧情路径结束", engine?.state.nodeId);
         onDeadend();
         break;
       case "branchEnd":
@@ -388,6 +399,7 @@
         showStoryTree(data && data.target);
         break;
       case "error":
+        activity.record("error", data.message || "剧情节点出错");
         toast(data.message || "剧情节点出错");
         break;
       default:
@@ -1421,9 +1433,11 @@
       const snapshot = engine.snapshot();
       const result = storage.saveSlot(slot, snapshot);
       if (!result.ok) {
+        activity.record("error", "存档失败", result.error);
         toast(result.error || "保存失败");
         return;
       }
+      activity.record("info", "保存存档", String(slot));
       toast("已保存至存档 " + String(slot).padStart(2, "0"));
       sfx.confirm();
       const grid = $("#slot-grid");

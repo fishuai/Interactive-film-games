@@ -130,6 +130,32 @@ async function handleApi(req, res, pathname) {
       return sendJson(res, 200, { ok: true, output: (result.stdout || "").trim() });
     }
 
+    if (pathname === "/api/project/video" && req.method === "DELETE") {
+      const projectId = url.searchParams.get("projectId");
+      const assetId = url.searchParams.get("assetId");
+      if (!projectId || !assetId) return sendJson(res, 400, { error: "MISSING_VIDEO_ID" });
+      const status = await withDb(async (connection) => {
+        const binds = { projectId, assetId };
+        const result = await connection.execute(
+          `DELETE FROM FMV_ASSETS a
+             WHERE a.PROJECT_ID = :projectId AND a.ASSET_ID = :assetId AND a.ASSET_TYPE = 'video'
+               AND NOT EXISTS (SELECT 1 FROM FMV_NODE_MEDIA m WHERE m.CLIP_ASSET_ID = a.ASSET_ID)`,
+          binds
+        );
+        if (result.rowsAffected) {
+          await connection.commit();
+          return 200;
+        }
+        const remaining = await connection.execute(
+          "SELECT ASSET_TYPE FROM FMV_ASSETS WHERE PROJECT_ID = :projectId AND ASSET_ID = :assetId",
+          binds
+        );
+        if (!remaining.rows.length) return 200;
+        return remaining.rows[0].ASSET_TYPE === "video" ? 409 : 400;
+      });
+      return sendJson(res, status, status === 200 ? { ok: true } : { error: status === 409 ? "VIDEO_IN_USE" : "NOT_A_VIDEO" });
+    }
+
     if (pathname === "/api/story") {
       const project = await loadProject(url.searchParams.get("id") || undefined);
       if (!project) return sendJson(res, 404, { error: "NO_PROJECT" });

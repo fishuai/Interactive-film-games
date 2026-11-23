@@ -7,6 +7,7 @@
 <title>影游 · INTERACTIVE FILM</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%2304090b'/%3E%3Ctext x='32' y='45' font-size='34' fill='%23c9a86a' text-anchor='middle' font-family='serif'%3E%E5%BD%B1%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/activity-log.css">
 </head>
 <body>
 <div class="app" id="app" data-screen="boot">
@@ -21,6 +22,7 @@
 
   <!-- ============================================================ 主菜单 -->
   <section class="screen screen-menu" id="screen-menu" hidden aria-label="主菜单">
+    <button class="activity-hud-button activity-menu-button" type="button" data-open-activity>日志</button>
     <video class="menu-bg" id="menu-video" muted loop playsinline preload="metadata"></video>
     <div class="menu-veil" aria-hidden="true"></div>
     <div class="menu-grain" aria-hidden="true"></div>
@@ -106,6 +108,7 @@
           <b id="chapter-name">序章</b>
         </div>
         <div class="hud-right">
+          <button class="activity-hud-button" type="button" data-open-activity>日志</button>
           <span class="autosave" id="autosave">自动存档</span>
           <span class="debug-badge" id="debug-badge" hidden></span>
           <button class="round-btn" data-action="pause" aria-label="暂停菜单" title="暂停菜单 (Esc)">
@@ -183,6 +186,7 @@
 <script src="js/storage.js"></script>
 <script src="js/audio.js"></script>
 <script src="js/engine.js"></script>
+<script src="js/activity-log.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

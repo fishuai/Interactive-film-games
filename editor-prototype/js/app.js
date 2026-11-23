@@ -6,6 +6,7 @@
 (function () {
   "use strict";
 
+  const activity = window.FMVActivity.create("editor");
   let P = null;
 
   const STORAGE_KEY = "fmv.editor.project.v1";
@@ -64,6 +65,7 @@
     inspectorNodeId: null,
     dbTimer: 0,
     dbSaving: false,
+    assetDeleting: false,
     dbDirty: false,
     nextSourceId: null,
     nextPort: null,
@@ -93,12 +95,15 @@
           loaded = remote;
           fromDatabase = true;
         }
+      } else if (response.status !== 404) {
+        activity.record("warn", "读取 Oracle 工程失败", "HTTP " + response.status);
       }
     } catch (_) {
-      /* API unavailable: fall back to localStorage */
+      activity.record("warn", "Oracle 请求失败，尝试读取浏览器快照");
     }
     if (!loaded) loaded = loadProject();
     P = loaded || createBlankProject();
+    activity.record("info", "打开工程", fromDatabase ? "Oracle" : loaded ? "浏览器快照" : "空白工程");
     normalizeLegacySceneDurations();
     await hydrateLocalAssets();
     saveProject();
@@ -229,9 +234,11 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "保存失败");
       setSaveStatus("已保存到 Oracle", false);
+      activity.record("info", "手动保存到 Oracle");
       toast("已保存到 Oracle 数据库");
     } catch (error) {
       setSaveStatus("Oracle 保存失败", true);
+      activity.record("error", "手动保存 Oracle 失败", oracleErrorCode(error.message));
       toast("Oracle 保存失败：" + (error.message || error));
     }
   }
@@ -286,6 +293,16 @@
     } catch (_) {
       return false;
     }
+  }
+
+  async function deleteMediaBlob(id) {
+    const db = await openMediaDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(MEDIA_STORE, "readwrite");
+      tx.objectStore(MEDIA_STORE).delete(id);
+      tx.oncomplete = resolve;
+      tx.onabort = tx.onerror = () => reject(tx.error);
+    });
   }
 
   async function getMediaBlob(id) {
@@ -404,6 +421,12 @@
     });
 
     $("#view-assets").addEventListener("click", (e) => {
+      const remove = e.target.closest("[data-delete-video]");
+      if (remove) {
+        const asset = getAsset(remove.dataset.deleteVideo);
+        if (asset && asset.type === "video" && !videoReferences(asset.id).length) confirmDeleteVideo(asset);
+        return;
+      }
       const chip = e.target.closest("[data-asset-type]");
       if (chip) {
         state.assetType = chip.dataset.assetType;
@@ -583,7 +606,7 @@
   }
 
   async function pushProjectToDatabase() {
-    if (state.dbSaving) return;
+    if (state.dbSaving || state.assetDeleting) return;
     state.dbSaving = true;
     state.dbDirty = false;
     try {
@@ -595,17 +618,24 @@
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Oracle 同步失败");
       setSaveStatus("已自动保存到 Oracle", false);
+      activity.record("info", "自动保存到 Oracle");
     } catch (error) {
       setSaveStatus("本地已保存 · Oracle 同步失败", true);
+      activity.record("error", "自动同步 Oracle 失败", oracleErrorCode(error.message));
     } finally {
       state.dbSaving = false;
       if (state.dbDirty) scheduleDbSave(500);
     }
   }
 
+  function oracleErrorCode(message) {
+    return String(message || "").match(/\b(?:ORA|NJS|DPI)-\d+\b/)?.[0] || "";
+  }
+
   function toast(text) {
     const el = $("#toast");
     el.textContent = text;
+    if (/失败|出错|无法|缺少/.test(text) && !/Oracle|数据库/.test(text)) activity.record("error", text);
     el.classList.add("is-on");
     clearTimeout(toast.timer);
     toast.timer = setTimeout(() => el.classList.remove("is-on"), 1900);
@@ -1406,6 +1436,7 @@
       returnTo: type === "branch_end" ? null : undefined,
     };
     P.nodes.push(node);
+    activity.record("info", "新建节点", node.code || node.id);
     if (!P.meta.settings.entry) P.meta.settings.entry = id;
     return node;
   }
@@ -2540,6 +2571,7 @@
       $("#project-title").textContent = P.meta.title;
       document.title = P.meta.title + " · 影游编辑器";
       renderAll();
+      activity.record("info", "新建空白工程");
       toast("已新建空白项目");
     });
   }
@@ -2628,6 +2660,7 @@
       base.defaultNext = null;
     }
     P.nodes.push(base);
+    activity.record("info", "新建节点", base.code || base.id);
     if (!P.meta.settings.entry) P.meta.settings.entry = id;
     state.newNodeChapter = null;
     state.newNodePosition = null;
@@ -2669,6 +2702,7 @@
       state.selectedNode = P.nodes[0] ? P.nodes[0].id : null;
       closeModal();
       renderAll();
+      activity.record("info", "删除节点", node.code || node.id);
       toast("节点已删除");
     });
   }
@@ -2806,6 +2840,7 @@
       toast("没有可用的视频");
       return;
     }
+    activity.record("info", "导入视频", videos.length + " 个");
     if (state.view === "assets") state.selectedAsset = first.id;
     const bindNode = getNode(state.pendingClipNode) || node;
     if (bindNode && (!bindNode.clipId || state.pendingClipNode)) {
@@ -2907,6 +2942,8 @@
       const base = new URL("../", document.baseURI);
       const shellFiles = [
         "index.html",
+        "css/activity-log.css",
+        "js/activity-log.js",
         "css/style.css",
         "js/app.js",
         "js/audio.js",
@@ -2995,6 +3032,7 @@
       downloadBlob(zip, safeTitle + (netlify ? "-netlify.zip" : "-demo.zip"));
       const mb = (zip.size / 1024 / 1024).toFixed(1);
       const mediaMb = (totalMediaBytes / 1024 / 1024).toFixed(1);
+      activity.record("info", netlify ? "导出 Netlify 包" : "导出试玩包", "视频 " + mediaCount + " 个");
       toast((netlify ? "Netlify 压缩包已生成：" : "Demo 已导出：") + mb + " MB · 视频 " + mediaMb + " MB" +
         (totalMediaBytes > 50 * 1024 * 1024 ? "，视频较大，建议压缩后再上传" : ""));
     } catch (err) {
@@ -3062,6 +3100,7 @@
     const zip = window.FMVZip.create(files);
     const safeTitle = (P.meta.title || "project").replace(/[\\/:*?"<>|]/g, "_");
     downloadBlob(zip, safeTitle + ".fmvproj.zip");
+    activity.record("info", "导出工程包");
     toast("工程已导出（" + files.length + " 个文件）");
   }
 
@@ -3141,6 +3180,7 @@
         delete item.asset.missing;
       }
       P = data;
+      activity.record("info", "导入工程包", data.meta.title);
       P.meta.settings = P.meta.settings || {};
       P.chapters = P.chapters || [];
       P.endings = P.endings || [];
@@ -3185,7 +3225,75 @@
     });
   }
 
+  function videoReferences(id) {
+    return P.nodes.filter((node) => node.clipId === id);
+  }
+
+  function confirmDeleteVideo(asset) {
+    showModal({
+      title: "删除视频？",
+      sub: "从素材库和 Oracle 移除此视频。原始文件会保留。",
+      narrow: true,
+      body: '<p class="confirm-body">' + esc(asset.name) + '</p>',
+      footer: '<button class="ghost-btn" data-modal-close>取消</button>' +
+        '<button class="build-btn" id="confirm-delete-video">删除</button>',
+    });
+    const button = $("#confirm-delete-video");
+    button.addEventListener("click", async () => {
+      if (videoReferences(asset.id).length) {
+        toast("视频已被节点引用，无法删除");
+        return;
+      }
+      if (state.dbSaving || state.assetDeleting) {
+        toast("正在同步工程，请稍后再试");
+        return;
+      }
+
+      const project = P;
+      state.assetDeleting = true;
+      button.disabled = true;
+      try {
+        const params = new URLSearchParams({ projectId: project.meta.id, assetId: asset.id });
+        const response = await fetch("/api/project/video?" + params, { method: "DELETE" });
+        if (response.status === 409) {
+          activity.record("warn", "Oracle 拒绝删除被引用的视频", asset.id);
+          toast("数据库中有节点引用该视频，无法删除");
+          return;
+        }
+        if (!response.ok) {
+          const data = await response.json().catch(() => ({}));
+          const code = oracleErrorCode(data.error);
+          activity.record("error", "删除视频同步失败", asset.id + " · HTTP " + response.status + (code ? " · " + code : ""));
+          toast(response.status === 404 ? "删除接口未加载，请重启编辑器服务" : "Oracle 同步失败" + (code ? "（" + code + "）" : "") + "，视频未移除");
+          return;
+        }
+        if (P !== project) return;
+        let mediaRemoved = true;
+        if (asset.local) {
+          try { await deleteMediaBlob(asset.id); } catch (_) { mediaRemoved = false; }
+        }
+        project.assets = project.assets.filter((item) => item.id !== asset.id);
+        if (asset.file && asset.file.startsWith("blob:")) URL.revokeObjectURL(asset.file);
+        if (state.selectedAsset === asset.id) state.selectedAsset = null;
+        if (saveProject() && !state.dbDirty) setSaveStatus("已同步到 Oracle", false);
+        closeModal();
+        renderAll();
+        activity.record(mediaRemoved ? "info" : "warn", "删除视频已同步到 Oracle", asset.id);
+        toast(mediaRemoved ? "视频已删除并同步到 Oracle" : "视频已从工程移除，本地缓存未清除");
+      } catch (_) {
+        activity.record("error", "删除视频请求失败", asset.id);
+        toast("Oracle 同步失败，视频未从素材库移除");
+      } finally {
+        state.assetDeleting = false;
+        button.disabled = false;
+        if (state.dbDirty) scheduleDbSave(0);
+      }
+    });
+  }
+
   function assetCard(asset) {
+    const isVideo = asset.type === "video";
+    const referenceCount = isVideo ? videoReferences(asset.id).length : (asset.usedBy || []).length;
     const selected = state.selectedAsset === asset.id;
     const clip = asset.type === "video" || asset.type === "image";
     let thumb = "";
@@ -3202,6 +3310,7 @@
       extra = '<span class="ui-swatch">' + esc(asset.states ? "六态" : "UI") + "</span>";
     }
     return (
+      '<div class="asset-tile' + (isVideo ? " has-video-delete" : "") + '">' +
       '<button class="asset-card type-' + esc(asset.type) + (selected ? " is-selected" : "") + '" data-asset="' + esc(asset.id) + '">' +
       '<span' + assetThumbnailAttrs(asset, thumb) + ">" +
       '<span class="asset-type">' + (ASSET_LABEL[asset.type] || asset.type).toUpperCase() + "</span>" +
@@ -3210,8 +3319,13 @@
       extra + "</span>" +
       '<span class="asset-card-body"><span class="asset-name">' + esc(asset.name) + "</span>" +
       '<span class="asset-meta"><span>' + esc(asset.id) + "</span><span>" + esc(asset.version || "") + "</span></span>" +
-      '<span class="asset-use">' + ((asset.usedBy || []).length ? "被 " + asset.usedBy.length + " 处引用" : "未被引用") + "</span></span>" +
-      "</button>"
+      '<span class="asset-use">' + (referenceCount ? "被 " + referenceCount + " 处引用" : "未被引用") + "</span></span>" +
+      "</button>" + (isVideo
+        ? '<button type="button" class="asset-delete" data-delete-video="' + esc(asset.id) + '"' +
+          (referenceCount ? ' disabled title="视频已被节点引用，无法删除" aria-label="视频已被节点引用，无法删除"' : ' title="删除视频" aria-label="删除视频"') +
+          '><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">' +
+          '<path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg></button>'
+        : "") + "</div>"
     );
   }
 
@@ -3461,6 +3575,7 @@
 
   function openValidate() {
     const issues = getIssues();
+    activity.record(issues.length ? "warn" : "info", "校验工程", issues.length ? issues.length + " 个问题" : "通过");
     showModal({
       kicker: "VALIDATE",
       title: "剧情与素材校验",
@@ -3489,6 +3604,7 @@
   }
 
   async function openLocalDemo() {
+    activity.record("info", "打开本地 Demo");
     const target = new URL("../?local=1", document.baseURI);
     const win = window.open("", "fmv-local-demo");
     saveProject();
