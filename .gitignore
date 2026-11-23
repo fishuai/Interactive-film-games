@@ -14,3 +14,4 @@ dist/
 *.fmvproj
 *.fmvproj.zip
 *.dmp
+/PROJECT.local.md
