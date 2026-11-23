@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 import { createZip, readZip } from "./zip-store.mjs";
 
 const require = createRequire(import.meta.url);
-const DemoBuild = require("../editor-prototype/js/demo-build.js");
+const DemoBuild = require("../js/demo-build.js");
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const args = process.argv.slice(2);

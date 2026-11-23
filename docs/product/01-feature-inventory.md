@@ -143,7 +143,7 @@
 |---|---|---|---|---|
 | I-01 | AGENTS 约束 | DONE | `AGENTS.md` | P0 |
 | I-02 | 部门 skills | DONE | `skills/` | P0 |
-| I-03 | 单一 compiler | CONFLICT：`editor-prototype/js/demo-build.js` 和根 `js/demo-build.js` 两份 | — | P0 |
+| I-03 | 单一 compiler | 已统一到根目录 `js/demo-build.js` | — | P0 |
 | I-04 | Schema 单一来源 | MISSING | — | P0 |
 | I-05 | 自动测试 | PARTIAL：有 e2e/validate，覆盖不完整 | `tools/` | P0 |
 | I-06 | CI | MISSING | — | P1 |

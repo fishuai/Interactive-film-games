@@ -2,7 +2,7 @@
  * 把编辑器工程转换成 Demo 运行时的 FMV_STORY。
  *
  * 浏览器：<script src="js/demo-build.js"></script> -> window.FMVDemoBuild
- * Node：require("../editor-prototype/js/demo-build.js")
+ * Node：require("../js/demo-build.js")
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory();

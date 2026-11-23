@@ -12,7 +12,7 @@
 - schema / compiler / migration 测试
 - 默认空列表；示例最多 1 条
 - 保存前校验
-- 清掉两套 `demo-build.js`
+- 编辑器、播放器和命令行共用 `js/demo-build.js`（已完成）
 
 完成标准：
 
