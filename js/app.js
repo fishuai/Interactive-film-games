@@ -1,0 +1,2289 @@
+/**
+ * UI shell for the FMV engine: menus, save/load, settings, backlog,
+ * gallery, chapter select, ending cards, keyboard & touch controls.
+ */
+(function () {
+  "use strict";
+
+  let story = window.FMV_STORY;
+  const L = window.FMVLogic;
+
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+
+  const esc = (value) =>
+    String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    }[ch]));
+
+  const cssUrl = (value) => String(value || "").replace(/["\\\n]/g, "");
+
+  const storage = window.FMVStorage.createStorage(story.id);
+  const VISITED_KEY = "fmv.visited.sceneIds.v2";
+  let visitedScenes = new Set();
+  try {
+    const saved = JSON.parse(localStorage.getItem(VISITED_KEY) || "[]");
+    if (Array.isArray(saved)) visitedScenes = new Set(saved);
+  } catch (_) {}
+  try {
+    const seenNodes = (storage.getMeta() || {}).nodes || {};
+    Object.keys(seenNodes).forEach((id) => {
+      const node = story.nodes[id];
+      if (node && node.type === "scene") visitedScenes.add(id);
+    });
+  } catch (_) {}
+
+  function saveVisitedScenes() {
+    try {
+      localStorage.setItem(VISITED_KEY, JSON.stringify([...visitedScenes]));
+    } catch (_) {}
+  }
+
+  function markVisited(id) {
+    const node = story.nodes[id];
+    if (!node || node.type !== "scene" || visitedScenes.has(id)) return;
+    visitedScenes.add(id);
+    saveVisitedScenes();
+  }
+  let settings = storage.getSettings();
+  const audio = new window.FMV.AudioBus();
+  audio.apply(settings);
+  const sfx = new window.FMV.Sfx();
+  sfx.apply(settings);
+  const voiceAudio = new Audio();
+  voiceAudio.preload = "auto";
+
+  const debugMode = /(?:\?|&)debug=1(?:&|$)/.test(location.search) ||
+    storage.readJSON(storage.namespace + ".debug", false) === true;
+
+  let engine = null;
+  let currentScreen = "boot";
+  let endingOpen = false;
+  const modalStack = [];
+
+  const ui = {
+    typing: false,
+    fullText: "",
+    chars: 0,
+    typeRaf: 0,
+    autoTimer: 0,
+    controlsTimer: 0,
+    choiceRaf: 0,
+    autosaveTimer: 0,
+    toastTimer: 0,
+    resumeAfterModal: false,
+    lastFlushedPlaytime: 0,
+    currentMode: "save",
+    storyTreeTarget: null,
+    storyTreeExpanded: false,
+    storyTreeEnding: null,
+  };
+
+  const el = {};
+
+  // ------------------------------------------------------------- scene index
+
+  const sceneIndex = (() => {
+    const seen = Object.create(null);
+    const out = [];
+    Object.keys(story.nodes).forEach((id) => {
+      const node = story.nodes[id];
+      if (!node.video || seen[node.video]) return;
+      seen[node.video] = true;
+      out.push({
+        src: node.video,
+        poster: node.poster || "",
+        title: node.sceneTitle || id,
+        nodeId: id,
+      });
+    });
+    return out;
+  })();
+
+  const endingTotal = (story.endings || []).length;
+
+  // =================================================================== boot
+
+  function init() {
+    story = window.FMV_STORY;
+    if (!story) {
+      document.body.innerHTML =
+        '<div style="padding:40px;color:#eee;font-family:sans-serif">缺少剧情数据：data/story.js 或 /api/project 没有返回。</div>';
+      return;
+    }
+    cacheElements();
+    if (story.menu && story.menu.video) {
+      el.menuVideo.src = story.menu.video;
+      if (story.menu.poster) el.menuVideo.poster = story.menu.poster;
+    }
+    applyAppearance();
+    bindGeneralEvents();
+    bindEngine();
+    el.menuVersion.textContent = story.version;
+    el.menuSubtitle.textContent = story.subtitle;
+    const titleEnEl = document.querySelector(".title-en");
+    const titleCnEl = document.querySelector(".title-cn");
+    if (titleEnEl && story.titleEn) titleEnEl.textContent = story.titleEn;
+    if (titleCnEl && story.title) titleCnEl.textContent = story.title;
+    document.title = story.title + " · 影游";
+    if (debugMode) el.debugBadge.hidden = false;
+    refreshMenu();
+    window.__FMV__ = {
+      engine: () => engine,
+      storage: storage,
+      story: story,
+      settings: () => settings,
+      jump: (id) => engine && engine.playNode(id),
+      snapshot: () => (engine ? engine.snapshot() : null),
+    };
+    setTimeout(() => {
+      el.boot.classList.add("is-done");
+      showMenu();
+      setTimeout(() => {
+        if (el.boot && el.boot.parentNode) el.boot.parentNode.removeChild(el.boot);
+      }, 1000);
+    }, 900);
+  }
+
+  function cacheElements() {
+    el.app = $("#app");
+    el.boot = $("#boot");
+    el.menu = $("#screen-menu");
+    el.game = $("#screen-game");
+    el.menuVideo = $("#menu-video");
+    el.menuVersion = $("#menu-version");
+    el.menuSubtitle = $("#menu-subtitle");
+    el.menuProgress = $("#menu-progress");
+    el.continueBtn = $("#btn-continue");
+    el.continueNote = $("#continue-note");
+    el.loadNote = $("#load-note");
+    el.chapterNote = $("#chapter-note");
+    el.galleryNote = $("#gallery-note");
+    el.video = $("#video");
+    el.stage = $("#stage");
+    el.stageFallback = $("#stage-fallback");
+    el.fallbackImg = $("#fallback-img");
+    el.fallbackText = $("#fallback-text");
+    el.chapterKicker = $("#chapter-kicker");
+    el.chapterName = $("#chapter-name");
+    el.autosave = $("#autosave");
+    el.debugBadge = $("#debug-badge");
+    el.subtitle = $("#subtitle");
+    el.subWho = $("#sub-who");
+    el.subText = $("#sub-text");
+    el.choiceLayer = $("#choice-layer");
+    el.choicePrompt = $("#choice-prompt");
+    el.choiceList = $("#choice-list");
+    el.choiceTimer = $("#choice-timer");
+    el.timerFill = $("#timer-fill");
+    el.timerNum = $("#timer-num");
+    el.progressFill = $("#progress-fill");
+    el.autoBtn = $("#btn-auto");
+    el.skipBtn = $("#btn-skip");
+    el.playerControls = $("#player-controls");
+    el.pcPause = $("#pc-pause");
+    el.pcPlay = $("#pc-play");
+    el.pcSkip = $("#pc-skip");
+    el.loadingVeil = $("#loading-veil");
+    el.autoplayVeil = $("#autoplay-veil");
+    el.toast = $("#toast");
+    el.modalRoot = $("#modal-root");
+    el.endingRoot = $("#ending-root");
+    el.deadendRoot = $("#deadend-root");
+    el.clickLayer = $("#click-layer");
+  }
+
+  function bindEngine() {
+    engine = new window.FMV.Engine(story, {
+      video: el.video,
+      audio: audio,
+      storage: storage,
+      settings: settings,
+      onEvent: onEngineEvent,
+    });
+  }
+
+  // ================================================================ screens
+
+  function setScreen(name) {
+    currentScreen = name;
+    el.app.dataset.screen = name;
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    const menuOn = name === "menu";
+    const gameOn = name === "game";
+    el.menu.hidden = !menuOn;
+    el.menu.classList.toggle("is-active", menuOn);
+    el.game.hidden = !gameOn;
+    el.game.classList.toggle("is-active", gameOn);
+  }
+
+  function showMenu() {
+    releaseStageFrame();
+    if (el.deadendRoot) el.deadendRoot.hidden = true;
+    closeAllModals();
+    ui.resumeAfterModal = false;
+    hideEnding();
+    hideChoice();
+    hidePlayerControls();
+    hideSubtitle();
+    hideAutoplay();
+    hideLoading();
+    updateAutoUI(false);
+    updateSkipUI(false);
+    if (engine) engine.stop();
+    audio.play(story.menu.bgm, { fade: 1200 });
+    setScreen("menu");
+    refreshMenu();
+    try {
+      el.menuVideo.currentTime = 0;
+      el.menuVideo.play().catch(() => {});
+    } catch (_) {}
+    flushPlaytime();
+  }
+
+  function startNew(startId) {
+    releaseStageFrame();
+    if (el.deadendRoot) el.deadendRoot.hidden = true;
+    closeAllModals();
+    ui.resumeAfterModal = false;
+    setScreen("game");
+    hideEnding();
+    hideChoice();
+    hideSubtitle();
+    hideAutoplay();
+    hideLoading();
+    updateAutoUI(false);
+    updateSkipUI(false);
+    ui.lastFlushedPlaytime = 0;
+    el.progressFill.style.width = "0%";
+    engine.startNew(startId);
+  }
+
+  function loadSnapshot(snapshot) {
+    if (!snapshot || !snapshot.nodeId) return;
+    releaseStageFrame();
+    if (el.deadendRoot) el.deadendRoot.hidden = true;
+    closeAllModals();
+    setScreen("game");
+    hideEnding();
+    hideChoice();
+    hideSubtitle();
+    hideAutoplay();
+    hideLoading();
+    updateAutoUI(false);
+    updateSkipUI(false);
+    ui.lastFlushedPlaytime = Number(snapshot.playtime) || 0;
+    engine.restore(snapshot);
+    toast("已读取存档");
+  }
+
+  // ================================================================ menu
+
+  function refreshMenu() {
+    const meta = storage.getMeta();
+    const unlockedEndings = story.endings.filter((e) => meta.endings[e.id]).length;
+    const unlockedVideos = sceneIndex.filter((s) => meta.videos[s.src]).length;
+    el.menuProgress.textContent =
+      "结局 " + unlockedEndings + " / " + endingTotal + " · 影像 " + unlockedVideos + " / " + sceneIndex.length;
+
+    const latest = storage.latestSlot();
+    el.continueBtn.disabled = !latest;
+    el.continueNote.textContent = latest
+      ? (latest.data.chapterTitle || "存档") + " · " + L.formatTime(latest.data.playtime)
+      : "尚无存档";
+
+    const filled = storage.listSlots().filter((s) => s.slot !== "auto" && s.data).length;
+    el.loadNote.textContent = filled ? filled + " / 6 个手动存档" : "六个手动存档位";
+
+    el.galleryNote.textContent =
+      "结局 " + unlockedEndings + " / " + endingTotal + " · 影像 " + unlockedVideos + " / " + sceneIndex.length;
+  }
+
+  function flushPlaytime() {
+    if (!engine) return;
+    const total = Number(engine.state.playtime) || 0;
+    const delta = total - (ui.lastFlushedPlaytime || 0);
+    if (delta >= 1) {
+      storage.addPlaytime(delta);
+      ui.lastFlushedPlaytime = total;
+    }
+  }
+
+  // ============================================================ engine events
+
+  function onEngineEvent(type, data) {
+    switch (type) {
+      case "node":
+        onNode(data);
+        break;
+      case "chapter":
+        break;
+      case "line":
+        onLine(data);
+        break;
+      case "choice":
+        onChoice(data);
+        break;
+      case "choiceClosed":
+        hideChoice();
+        break;
+      case "choiceMade":
+        sfx.choose();
+        break;
+      case "choiceLocked":
+        toast(data.option && data.option.lockText ? data.option.lockText : "条件未满足");
+        break;
+      case "ending":
+        onEnding(data);
+        break;
+      case "time":
+        onTime(data);
+        break;
+      case "loading":
+        el.loadingVeil.hidden = Boolean(holdStageFrame());
+        break;
+      case "ready":
+        hideLoading();
+        el.stageFallback.hidden = true;
+        if (stageFrameHold && el.video) {
+          el.video.addEventListener("playing", releaseStageFrame, { once: true });
+          setTimeout(releaseStageFrame, el.video.paused ? 600 : 60);
+        } else {
+          releaseStageFrame();
+        }
+        break;
+      case "fallback":
+        onFallback(data);
+        break;
+      case "videoerror":
+        toast("视频无法播放，已切换为占位时间轴");
+        onFallback({ node: data.node });
+        break;
+      case "autoplayBlocked":
+        el.autoplayVeil.hidden = false;
+        break;
+      case "toast":
+        toast(data.text);
+        break;
+      case "skip":
+        updateSkipUI(data.on);
+        syncPlayerControls();
+        break;
+      case "pause":
+        syncPlayerControls();
+        break;
+      case "auto":
+        updateAutoUI(data.on);
+        break;
+      case "deadend":
+        onDeadend();
+        break;
+      case "branchEnd":
+        hidePlayerControls();
+        hideChoice();
+        showStoryTree(data && data.target);
+        break;
+      case "error":
+        toast(data.message || "剧情节点出错");
+        break;
+      default:
+        break;
+    }
+  }
+
+  function onNode(data) {
+    const node = data.node;
+    markVisited(node.id);
+    if (el.deadendRoot) el.deadendRoot.hidden = true;
+    ui.storyTreeExpanded = false;
+    ui.storyTreeTarget = null;
+    ui.storyTreeEnding = null;
+    hideChoice();
+    hideSubtitle();
+    hideAutoplay();
+    hideLoading();
+    hidePlayerControls();
+    el.stageFallback.hidden = true;
+    if (!(node.type === "choice" && !node.video)) {
+      el.video.classList.toggle("is-portrait", Boolean(node.portrait));
+      el.stage.classList.toggle("is-portrait", Boolean(node.portrait));
+      el.stageFallback.classList.toggle("is-portrait", Boolean(node.portrait));
+    }
+    if (node.poster) {
+      el.fallbackImg.src = node.poster;
+      el.fallbackImg.hidden = false;
+      el.stageFallback.style.backgroundImage = "";
+    } else {
+      el.fallbackImg.removeAttribute("src");
+      el.fallbackImg.hidden = true;
+      el.stageFallback.style.backgroundImage =
+        "radial-gradient(ellipse at 50% 40%, #16282c, #04090b 70%)";
+    }
+    const chapter = story.chapters.find((c) => c.id === node.chapter);
+    updateChapterChip(chapter);
+    el.progressFill.style.width = "0%";
+    updateDebug();
+
+    if (chapter && !storage.getChapter(chapter.id)) {
+      const snap = engine.snapshot(node.poster || "");
+      snap.chapter = chapter.id;
+      snap.chapterTitle = chapter.title;
+      snap.sceneTitle = node.sceneTitle || "";
+      storage.saveChapter(chapter.id, snap);
+      refreshMenu();
+    }
+
+    scheduleAutosave(node.id);
+  }
+
+  function onFallback(data) {
+    hideLoading();
+    releaseStageFrame();
+    const node = data.node || engine.node;
+    // Choice nodes are transitions: keep the previous scene's last frame.
+    if (node && node.type === "choice" && !node.video) {
+      el.stageFallback.hidden = true;
+      return;
+    }
+    el.stageFallback.hidden = false;
+    if (node && node.poster) {
+      el.fallbackImg.src = node.poster;
+      el.fallbackImg.hidden = false;
+    }
+    el.fallbackText.textContent = node && node.video
+      ? "视频无法解码，正在用虚拟时间轴继续剧情"
+      : "该节点没有视频，使用虚拟时间轴";
+  }
+
+  let stageFrameHold = null;
+
+  function holdStageFrame() {
+    if (!el.stage || !el.video || el.video.readyState < 2) return null;
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = el.video.videoWidth || 640;
+      canvas.height = el.video.videoHeight || 360;
+      canvas.getContext("2d").drawImage(el.video, 0, 0, canvas.width, canvas.height);
+      const rect = el.stage.getBoundingClientRect();
+      const hold = document.createElement("div");
+      hold.className = "stage-frame-hold" + (el.video.classList.contains("is-portrait") ? " is-portrait" : "");
+      hold.style.left = rect.left + "px";
+      hold.style.top = rect.top + "px";
+      hold.style.width = rect.width + "px";
+      hold.style.height = rect.height + "px";
+      hold.style.backgroundImage = 'url("' + canvas.toDataURL("image/jpeg", 0.86) + '")';
+      document.body.appendChild(hold);
+      stageFrameHold = hold;
+      return hold;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function releaseStageFrame() {
+    if (!stageFrameHold) return;
+    const hold = stageFrameHold;
+    stageFrameHold = null;
+    hold.style.opacity = "0";
+    setTimeout(() => hold.remove(), 220);
+  }
+
+  function onDeadend() {
+    hidePlayerControls();
+    hideSubtitle();
+    hideChoice();
+    const cutoff = sceneBeforeLastChoice() || fallbackCutoffScene();
+    showStoryTree(cutoff);
+  }
+
+  function storyTreeNodes() {
+    const cutoff = ui.storyTreeTarget;
+    const path = cutoff ? storyPathTo(cutoff) : [];
+    const trail = (engine && engine.state.trail) || [];
+    const source = path.length ? path : trail;
+    const seen = new Set();
+    const ids = [];
+    source.forEach((id) => {
+      const node = story.nodes[id];
+      if (!node || node.type !== "scene" || seen.has(id)) return;
+      seen.add(id);
+      ids.push(id);
+    });
+    return ids;
+  }
+
+  function storyNodeTargets(node) {
+    const targets = [];
+    if (typeof node.next === "string") targets.push(node.next);
+    if (Array.isArray(node.next)) node.next.forEach((route) => route.to && targets.push(route.to));
+    ((node.choice && node.choice.options) || node.options || []).forEach((option) => option.next && targets.push(option.next));
+    if (node.returnTo) targets.push(node.returnTo);
+    return targets;
+  }
+
+  function storySceneGraphFor() {
+    const currentId = engine && engine.state.nodeId;
+    const currentPath = currentId ? storyPathTo(currentId) : [];
+    currentPath.forEach((id) => {
+      const node = story.nodes[id];
+      if (node && node.type === "scene") visitedScenes.add(id);
+    });
+    markVisited(currentId);
+    saveVisitedScenes();
+    const visited = new Set(visitedScenes);
+    const scenes = [...visitedScenes].filter((id) => story.nodes[id] && story.nodes[id].type === "scene");
+    if (!scenes.length) return { scenes: [], edges: [], start: null, depth: new Map() };
+
+    const edges = [];
+    const collect = (startScene) => {
+      const found = [];
+      const seen = new Set();
+      const walk = (id) => {
+        if (!id || seen.has(id)) return;
+        seen.add(id);
+        const node = story.nodes[id];
+        if (!node) return;
+        if (node.type === "scene" || node.type === "ending" || node.type === "branch_end") {
+          if (node.type === "scene" && visited.has(id) && id !== startScene) found.push(id);
+          return;
+        }
+        storyNodeTargets(node).forEach(walk);
+      };
+      const node = story.nodes[startScene];
+      if (node) storyNodeTargets(node).forEach(walk);
+      return found;
+    };
+    scenes.forEach((id) => {
+      collect(id).forEach((to) => {
+        if (!edges.some((edge) => edge.from === id && edge.to === to)) edges.push({ from: id, to });
+      });
+    });
+
+    const start = (story.start && story.nodes[story.start] && story.nodes[story.start].type === "scene")
+      ? story.start
+      : scenes[0];
+    const depth = new Map([[start, 0]]);
+    const queue = [start];
+    while (queue.length) {
+      const id = queue.shift();
+      edges.filter((edge) => edge.from === id).forEach((edge) => {
+        if (!depth.has(edge.to)) {
+          depth.set(edge.to, depth.get(id) + 1);
+          queue.push(edge.to);
+        }
+      });
+    }
+    scenes.forEach((id) => {
+      if (!depth.has(id)) depth.set(id, Math.max(0, ...depth.values()) + 1);
+    });
+    const ordered = scenes.slice().sort((a, b) => {
+      const da = depth.get(a) || 0;
+      const db = depth.get(b) || 0;
+      if (da !== db) return da - db;
+      return (story.nodes[a].sceneTitle || a).localeCompare(story.nodes[b].sceneTitle || b);
+    });
+    return { scenes: ordered, edges, start, depth };
+  }
+
+  function showStoryTree(targetId, ending) {
+    ui.storyTreeTarget = targetId || null;
+    ui.storyTreeEnding = ending || null;
+    ui.storyTreeExpanded = false;
+    renderStoryTree();
+  }
+
+  function renderStoryTree() {
+    if (!el.deadendRoot) return;
+    const graph = storySceneGraphFor();
+    const currentPath = storyPathTo(engine && engine.state.nodeId);
+    const currentSceneId = [...currentPath].reverse().find((id) => story.nodes[id] && story.nodes[id].type === "scene");
+    const currentDepth = currentSceneId != null ? graph.depth.get(currentSceneId) : null;
+    const all = graph.scenes.filter((id) => currentDepth == null || (graph.depth.get(id) || 0) <= currentDepth);
+    const maxDepth = all.length ? Math.max(...all.map((id) => graph.depth.get(id) || 0)) : 0;
+    const firstVisibleDepth = ui.storyTreeExpanded ? 0 : Math.max(0, maxDepth - 2);
+    const visibleIds = all.filter((id) => (graph.depth.get(id) || 0) >= firstVisibleDepth);
+    const visible = new Set(visibleIds);
+    const depthValues = visibleIds.map((id) => graph.depth.get(id) || 0);
+    const minDepth = depthValues.length ? Math.min(...depthValues) : 0;
+    const maxVisibleDepth = depthValues.length ? Math.max(...depthValues) : 0;
+    const rows = new Map();
+    visibleIds.forEach((id) => {
+      const depth = graph.depth.get(id) || 0;
+      if (!rows.has(depth)) rows.set(depth, []);
+      rows.get(depth).push(id);
+    });
+    const mobileTree = window.innerWidth < 700;
+    const cardW = mobileTree ? 138 : 176;
+    const cardH = mobileTree ? 56 : 62;
+    const gapX = mobileTree ? 34 : 58;
+    const gapY = mobileTree ? 16 : 24;
+    const width = (maxVisibleDepth - minDepth + 1) * (cardW + gapX);
+    const maxRows = Math.max(1, ...[...rows.values()].map((list) => list.length));
+    const height = maxRows * (cardH + gapY);
+    const positions = new Map();
+    visibleIds.forEach((id) => {
+      const depth = graph.depth.get(id) || 0;
+      const list = rows.get(depth) || [];
+      const row = list.indexOf(id);
+      positions.set(id, {
+        x: (depth - minDepth) * (cardW + gapX),
+        y: row * (cardH + gapY) + (height - list.length * (cardH + gapY)) / 2,
+      });
+    });
+    const edges = graph.edges.filter((edge) => visible.has(edge.from) && visible.has(edge.to));
+    const edgeHtml = edges.map((edge) => {
+      const from = positions.get(edge.from);
+      const to = positions.get(edge.to);
+      if (!from || !to) return "";
+      const sx = from.x + cardW;
+      const sy = from.y + cardH / 2;
+      const ex = to.x;
+      const ey = to.y + cardH / 2;
+      const mid = sx + (ex - sx) / 2;
+      return '<path class="story-edge" d="M ' + sx + " " + sy + " C " + mid + " " + sy + ", " + mid + " " + ey + ", " + ex + " " + ey + '"></path>';
+    }).join("");
+    const currentNode = engine && engine.state.nodeId;
+    const nodesHtml = visibleIds.map((id) => {
+      const node = story.nodes[id];
+      const pos = positions.get(id);
+      const current = id === currentNode;
+      return '<button class="story-node' + (current ? " is-current" : "") + '" type="button" data-story-jump="' + esc(id) + '" style="left:' + pos.x + "px;top:" + pos.y + "px;width:" + cardW + "px;height:" + cardH + 'px">' +
+        '<span class="story-node-index">' + (current ? "CURRENT · SCENE" : "SCENE") + "</span><b>" + esc(node.sceneTitle || id) + "</b><small>" + esc(id) + "</small></button>";
+    }).join("");
+    const more = !ui.storyTreeExpanded && all.length > 3
+      ? '<button class="story-tree-more" type="button" data-story-expand>显示全部 ' + all.length + ' 个已抵达节点</button>'
+      : "";
+    const ending = ui.storyTreeEnding;
+    el.deadendRoot.innerHTML =
+      '<div class="deadend-card story-tree-card"><p class="deadend-kicker">' + (ending ? "ENDING" : "BRANCH END") + "</p>" +
+      '<h2>' + esc(ending ? ending.title : "已抵达的剧情树") + "</h2>" +
+      (ending ? '<p class="story-tree-hint">' + esc(ending.desc || "") + "</p>" : "") +
+      '<p class="story-tree-hint">从左到右是时间轴；同一时间的不同分支自上而下排列。默认显示最近 3 个节点；点击节点回到那里。</p>' +
+      '<div class="story-tree-canvas" style="width:' + width + "px;height:" + height + 'px">' +
+      '<svg class="story-tree-edges" width="' + width + '" height="' + height + '">' + edgeHtml + "</svg>" +
+      nodesHtml + "</div>" + more +
+      (ending ? '<button class="story-tree-more" type="button" data-story-ending-title>回到标题</button>' : "") +
+      "</div>";
+    el.deadendRoot.hidden = false;
+  }
+
+  function jumpFromStoryTree(id) {
+    if (!id || !engine) return;
+    ui.storyTreeExpanded = false;
+    if (el.deadendRoot) el.deadendRoot.hidden = true;
+    hideEnding();
+    engine.playNode(id);
+  }
+
+  function storyPointsTo(node, targetId) {
+    if (!node || !targetId) return false;
+    return node.next === targetId ||
+      node.trueNext === targetId ||
+      node.falseNext === targetId ||
+      node.defaultNext === targetId ||
+      ((node.choice && node.choice.options) || []).some((option) => option.next === targetId) ||
+      (node.cases || []).some((item) => item.to === targetId);
+  }
+
+  function storyPathTo(targetId) {
+    const start = story.start || (Object.keys(story.nodes)[0] || "");
+    if (!start || !targetId) return [];
+    const visited = new Set();
+    const walk = (id, path) => {
+      if (visited.has(id)) return null;
+      visited.add(id);
+      const nextPath = path.concat(id);
+      if (id === targetId) return nextPath;
+      const node = story.nodes[id];
+      if (!node) return null;
+      const targets = [];
+      if (node.next && typeof node.next === "string") targets.push(node.next);
+      ((node.choice && node.choice.options) || node.options || []).forEach((option) => option.next && targets.push(option.next));
+      if (node.returnTo) targets.push(node.returnTo);
+      (node.next && Array.isArray(node.next) ? node.next : []).forEach((route) => route.to && targets.push(route.to));
+      for (const next of targets) {
+        const result = walk(next, nextPath);
+        if (result) return result;
+      }
+      return null;
+    };
+    return walk(start, []) || [];
+  }
+
+  function fallbackCutoffScene() {
+    const path = storyPathTo(engine && engine.state.nodeId);
+    for (let i = path.length - 2; i >= 0; i--) {
+      const node = story.nodes[path[i]];
+      if (node && node.type === "scene") return path[i];
+    }
+    return null;
+  }
+
+  function sceneBeforeLastChoice() {
+    const history = (engine && engine.state.history) || [];
+    const choice = [...history].reverse().find((item) => item.nodeId);
+    if (!choice) return null;
+    let id = choice.nodeId;
+    for (let guard = 0; guard < 30; guard++) {
+      const entry = Object.entries(story.nodes).find(([, node]) => storyPointsTo(node, id));
+      if (!entry) return null;
+      const [parentId, parent] = entry;
+      if (parent.type === "scene") return parentId;
+      id = parentId;
+    }
+    return null;
+  }
+
+  function returnFromDeadend() {
+    if (el.deadendRoot) el.deadendRoot.hidden = true;
+    const sceneId = sceneBeforeLastChoice();
+    if (sceneId && engine) engine.playNode(sceneId);
+    else showMenu();
+  }
+
+  function updateChapterChip(chapter) {
+    if (!chapter) {
+      el.chapterKicker.textContent = "";
+      el.chapterName.textContent = "";
+      return;
+    }
+    const parts = chapter.title.split("·");
+    el.chapterKicker.textContent = parts.length > 1 ? (parts[0] || "").trim() : "";
+    el.chapterName.textContent = parts.length > 1
+      ? (parts.slice(1).join("·") || chapter.title).trim()
+      : chapter.title;
+  }
+
+  function onTime(data) {
+    const pct = Math.max(0, Math.min(1, data.progress || 0)) * 100;
+    el.progressFill.style.width = pct.toFixed(2) + "%";
+    if (debugMode) updateDebug();
+  }
+
+  // ============================================================== subtitles
+
+  function onLine(data) {
+    const line = data.line;
+    if (!line) return;
+    if (!String(line.text || "").trim()) {
+      hideSubtitle();
+      return;
+    }
+    if (line.voice) playVoice(line.voice);
+    else stopVoice();
+    ui.fullText = line.text || "";
+    ui.chars = 0;
+    el.subWho.textContent = line.who || "";
+    el.subText.textContent = "";
+    el.subtitle.hidden = false;
+    el.subtitle.classList.remove("is-done");
+    ui.typing = true;
+    cancelAnimationFrame(ui.typeRaf);
+    ui.typeRaf = 0;
+    clearAutoTimer();
+
+    if (settings.textSpeed <= 0 || engine.skip || document.hidden) {
+      finishTyping();
+      return;
+    }
+    const speed = settings.textSpeed;
+    const started = performance.now();
+    const len = ui.fullText.length;
+    const step = (now) => {
+      const count = Math.min(len, Math.floor(((now - started) / 1000) * speed));
+      if (count !== ui.chars) {
+        ui.chars = count;
+        el.subText.textContent = ui.fullText.slice(0, count);
+      }
+      if (count >= len) {
+        finishTyping();
+        return;
+      }
+      ui.typeRaf = requestAnimationFrame(step);
+    };
+    ui.typeRaf = requestAnimationFrame(step);
+    updateDebug();
+  }
+
+  function finishTyping() {
+    cancelAnimationFrame(ui.typeRaf);
+    ui.typeRaf = 0;
+    ui.typing = false;
+    ui.chars = (ui.fullText || "").length;
+    el.subText.textContent = ui.fullText || "";
+    el.subtitle.classList.add("is-done");
+    if (engine && engine.auto) scheduleAuto();
+  }
+
+  function hideSubtitle() {
+    cancelAnimationFrame(ui.typeRaf);
+    ui.typeRaf = 0;
+    ui.typing = false;
+    ui.fullText = "";
+    el.subtitle.hidden = true;
+    el.subWho.textContent = "";
+    el.subText.textContent = "";
+    clearAutoTimer();
+    stopVoice();
+  }
+
+  function playVoice(src) {
+    try {
+      voiceAudio.pause();
+      voiceAudio.src = src;
+      voiceAudio.volume = Math.max(0, Math.min(1, settings.master * settings.voice));
+      voiceAudio.play().catch(() => {});
+    } catch (_) {}
+  }
+
+  function stopVoice() {
+    try {
+      voiceAudio.pause();
+    } catch (_) {}
+  }
+
+  // ================================================================ choices
+
+  function applyChoiceStyle(style) {
+    const s = style || {};
+    const layer = el.choiceLayer;
+    layer.classList.remove("is-layout-bottom", "is-layout-top", "is-layout-center", "is-layout-custom", "has-skin");
+    const layout = ["bottom", "top", "center", "custom"].includes(s.layout) ? s.layout : "bottom";
+    layer.classList.add("is-layout-" + layout);
+    const width = Math.max(240, Math.min(1200, Number(s.width) || 780));
+    layer.style.setProperty("--choice-width", width + "px");
+    if (layout === "custom") {
+      const x = Math.max(0, Math.min(100, Number(s.x) || 50));
+      const y = Math.max(0, Math.min(100, Number(s.y) || 82));
+      layer.style.setProperty("--choice-x", x + "%");
+      layer.style.setProperty("--choice-y", y + "%");
+    }
+    if (typeof s.textColor === "string" && s.textColor) layer.style.setProperty("--choice-text-color", s.textColor);
+    else layer.style.removeProperty("--choice-text-color");
+    const fontSize = Number(s.fontSize) || 0;
+    if (fontSize > 0) layer.style.setProperty("--choice-font-size", Math.min(48, fontSize) + "px");
+    else layer.style.removeProperty("--choice-font-size");
+    if (typeof s.image === "string" && s.image) {
+      layer.classList.add("has-skin");
+      layer.style.setProperty("--choice-skin", 'url("' + s.image.replace(/"/g, "%22") + '")');
+      layer.style.setProperty("--choice-image-fit", s.imageFit === "contain" ? "contain" : "100% 100%");
+    } else {
+      layer.style.removeProperty("--choice-skin");
+      layer.style.removeProperty("--choice-image-fit");
+    }
+  }
+
+  function onChoice(data) {
+    hideSubtitle();
+    hidePlayerControls();
+    cancelAnimationFrame(ui.choiceRaf);
+    ui.choiceRaf = 0;
+    el.choiceLayer.hidden = false;
+    applyChoiceStyle(data.choiceStyle);
+    el.choicePrompt.textContent = data.prompt || "";
+    el.choiceList.innerHTML = "";
+    (data.options || []).forEach((option) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "choice-card" + (option.locked ? " is-locked" : "");
+      btn.dataset.index = String(option.index);
+      btn.setAttribute("aria-disabled", option.locked ? "true" : "false");
+      btn.innerHTML =
+        '<span class="choice-no">' + String(option.index + 1).padStart(2, "0") + "</span>" +
+        '<span class="choice-body">' +
+        '<span class="choice-text">' + esc(option.text) + "</span>" +
+        '<span class="choice-hint">' + esc(option.hint) + "</span>" +
+        '<span class="choice-lock">' + esc(option.lockText || "条件未满足") + "</span>" +
+        "</span>" +
+        '<span class="choice-arrow">' + (option.locked ? "×" : "→") + "</span>";
+      btn.addEventListener("click", () => {
+        if (option.locked) {
+          toast(option.lockText || "条件未满足");
+          return;
+        }
+        engine.choose(option.index);
+      });
+      btn.addEventListener("mouseenter", () => {
+        if (!option.locked) sfx.hover();
+      });
+      el.choiceList.appendChild(btn);
+    });
+
+    if (data.timeout && data.timeout > 0) startChoiceTimer(data.timeout);
+    else el.choiceTimer.hidden = true;
+
+    scheduleAutosave();
+    setTimeout(() => {
+      const first = el.choiceList.querySelector(".choice-card:not(.is-locked)");
+      if (first) first.focus({ preventScroll: true });
+    }, 80);
+  }
+
+  function startChoiceTimer(seconds) {
+    el.choiceTimer.hidden = false;
+    const total = seconds * 1000;
+    const started = performance.now();
+    el.timerFill.style.transform = "scaleX(1)";
+    el.timerNum.textContent = String(Math.ceil(seconds));
+    const step = (now) => {
+      const left = Math.max(0, total - (now - started));
+      el.timerNum.textContent = String(Math.ceil(left / 1000));
+      el.timerFill.style.transform = "scaleX(" + (left / total).toFixed(4) + ")";
+      if (left <= 0) {
+        ui.choiceRaf = 0;
+        engine.timeoutChoice();
+        return;
+      }
+      ui.choiceRaf = requestAnimationFrame(step);
+    };
+    ui.choiceRaf = requestAnimationFrame(step);
+  }
+
+  function hideChoice() {
+    cancelAnimationFrame(ui.choiceRaf);
+    ui.choiceRaf = 0;
+    el.choiceLayer.hidden = true;
+    el.choiceList.innerHTML = "";
+    el.choiceTimer.hidden = true;
+  }
+
+  // ================================================================ ending
+
+  function onEnding(data) {
+    releaseStageFrame();
+    const ending = data.ending;
+    hidePlayerControls();
+    clearAutoTimer();
+    cancelAnimationFrame(ui.typeRaf);
+    hideSubtitle();
+    hideChoice();
+    hideLoading();
+    hideAutoplay();
+    engine.setAuto(false);
+    engine.setSkip(false);
+
+    const meta = storage.getMeta();
+    const unlocked = story.endings.filter((e) => meta.endings[e.id]).length;
+    const idx = story.endings.findIndex((e) => e.id === ending.id);
+    const videos = sceneIndex.filter((s) => meta.videos[s.src]).length;
+
+    endingOpen = true;
+    el.endingRoot.hidden = false;
+    el.endingRoot.innerHTML =
+      '<div class="ending-card">' +
+      '<p class="ending-rank">' + esc(ending.rank || "END") +
+      " · ENDING " + String(idx + 1).padStart(2, "0") + " / " + String(endingTotal).padStart(2, "0") + "</p>" +
+      "<h2>" + esc(ending.title) + "</h2>" +
+      '<div class="ending-rule"></div>' +
+      '<p class="ending-desc">' + esc(ending.desc) + "</p>" +
+      '<div class="ending-stats">' +
+      "<span>本周目 <b>" + L.formatTime(engine.state.playtime) + "</b></span>" +
+      "<span>已解锁结局 <b>" + unlocked + " / " + endingTotal + "</b></span>" +
+      "<span>已解锁影像 <b>" + videos + " / " + sceneIndex.length + "</b></span>" +
+      "</div>" +
+      '<div class="ending-actions">' +
+      '<button class="ghost-btn is-primary" data-ending-action="title">回到标题</button>' +
+      '<button class="ghost-btn" data-ending-action="tree">已抵达剧情树</button>' +
+      '<button class="ghost-btn" data-ending-action="load">读取存档</button>' +
+      '<button class="ghost-btn" data-ending-action="gallery">回忆图鉴</button>' +
+      "</div></div>";
+    sfx.confirm();
+    refreshMenu();
+    flushPlaytime();
+  }
+
+  function hideEnding() {
+    endingOpen = false;
+    el.endingRoot.hidden = true;
+    el.endingRoot.innerHTML = "";
+  }
+
+  function onEndingAction(action) {
+    sfx.click();
+    if (action === "title") {
+      showMenu();
+    } else if (action === "tree") {
+      showStoryTree(sceneBeforeLastChoice() || fallbackCutoffScene(), engine && engine.node && engine.node.ending
+        ? (story.endings || []).find((item) => item.id === engine.node.ending)
+        : null);
+    } else if (action === "load") {
+      openSave("load");
+    } else if (action === "gallery") {
+      openGallery("endings");
+    }
+  }
+
+  // ============================================================= auto-save
+
+  function scheduleAutosave(nodeId) {
+    clearTimeout(ui.autosaveTimer);
+    const expected = nodeId || (engine ? engine.state.nodeId : null);
+    ui.autosaveTimer = setTimeout(() => {
+      if (!engine || !engine.node || engine.state.nodeId !== expected) return;
+      const result = storage.saveSlot("auto", engine.snapshot());
+      if (result.ok) {
+        flashAutosave();
+        refreshMenu();
+      }
+    }, 500);
+  }
+
+  function flashAutosave() {
+    el.autosave.classList.add("is-on");
+    clearTimeout(flashAutosave.timer);
+    flashAutosave.timer = setTimeout(() => el.autosave.classList.remove("is-on"), 1700);
+  }
+
+  // ============================================================== transport
+
+  function onStageClick() {
+    if (modalStack.length || endingOpen) return;
+    if (currentScreen !== "game" || !engine || !engine.node) return;
+    if (engine.choiceOpen) return;
+    togglePlayerControls();
+  }
+
+  function advanceDialogue() {
+    if (modalStack.length || endingOpen) return;
+    if (currentScreen !== "game" || !engine || !engine.node) return;
+    if (engine.paused) {
+      hideAutoplay();
+      engine.resume();
+      return;
+    }
+    if (engine.skip) {
+      engine.setSkip(false);
+      return;
+    }
+    if (engine.choiceOpen) return;
+    if (ui.typing) {
+      finishTyping();
+      return;
+    }
+    engine.advance();
+  }
+
+  function showPlayerControls(autoHide) {
+    if (!el.playerControls) return;
+    if (currentScreen !== "game" || !engine || !engine.node || engine.choiceOpen) return;
+    el.playerControls.hidden = false;
+    syncPlayerControls();
+    clearTimeout(ui.controlsTimer);
+    if (autoHide !== false && !engine.paused && !engine.skip) {
+      ui.controlsTimer = setTimeout(hidePlayerControls, 4000);
+    }
+  }
+
+  function hidePlayerControls() {
+    clearTimeout(ui.controlsTimer);
+    if (el.playerControls) el.playerControls.hidden = true;
+  }
+
+  function togglePlayerControls() {
+    if (!el.playerControls) return;
+    if (el.playerControls.hidden) showPlayerControls();
+    else hidePlayerControls();
+  }
+
+  function syncPlayerControls() {
+    if (!el.playerControls) return;
+    const paused = Boolean(engine && engine.paused);
+    const skip = Boolean(engine && engine.skip);
+    if (el.pcPause) el.pcPause.disabled = paused;
+    if (el.pcPlay) el.pcPlay.disabled = !paused;
+    if (el.pcSkip) {
+      el.pcSkip.classList.toggle("is-active", skip);
+      el.pcSkip.setAttribute("aria-pressed", skip ? "true" : "false");
+    }
+  }
+
+  function pauseFromControls() {
+    if (!engine || !engine.node) return;
+    engine.pause();
+    showPlayerControls(false);
+    sfx.click();
+  }
+
+  function resumeFromControls() {
+    if (!engine || !engine.node) return;
+    engine.resume();
+    showPlayerControls();
+    sfx.click();
+  }
+
+  function skipFromControls() {
+    skipCurrentNode();
+  }
+
+  function skipCurrentNode() {
+    if (!engine || !engine.node || engine.choiceOpen) return;
+    hidePlayerControls();
+    engine.finishNode();
+    sfx.click();
+  }
+
+  function toggleAuto() {
+    if (!engine || !engine.node) return;
+    engine.setAuto(!engine.auto);
+    sfx.click();
+    if (engine.auto) {
+      if (!ui.typing && ui.fullText) scheduleAuto();
+      else if (!ui.typing && !ui.fullText) engine.advance();
+    }
+  }
+
+  function scheduleAuto() {
+    clearAutoTimer();
+    if (!engine || !engine.auto) return;
+    const text = ui.fullText || "";
+    const delay = Math.max(500, settings.autoDelay + Math.min(2200, text.length * 28));
+    ui.autoTimer = setTimeout(() => {
+      if (!engine || !engine.auto || engine.paused || engine.choiceOpen || modalStack.length) return;
+      engine.advance();
+    }, delay);
+  }
+
+  function clearAutoTimer() {
+    clearTimeout(ui.autoTimer);
+    ui.autoTimer = 0;
+  }
+
+  function updateAutoUI(on) {
+    el.autoBtn.classList.toggle("is-active", Boolean(on));
+    el.autoBtn.setAttribute("aria-pressed", on ? "true" : "false");
+    if (!on) clearAutoTimer();
+  }
+
+  function updateSkipUI(on) {
+    el.skipBtn.classList.toggle("is-active", Boolean(on));
+    el.skipBtn.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+
+  function hideLoading() {
+    el.loadingVeil.hidden = true;
+  }
+
+  function hideAutoplay() {
+    el.autoplayVeil.hidden = true;
+  }
+
+  function updateDebug() {
+    if (!debugMode) return;
+    if (!engine || !engine.state.nodeId) {
+      el.debugBadge.hidden = true;
+      return;
+    }
+    el.debugBadge.hidden = false;
+    el.debugBadge.textContent =
+      engine.state.nodeId + "  line " + engine.lineIndex +
+      "\n" + JSON.stringify(engine.state.flags);
+  }
+
+  // ================================================================== toast
+
+  function toast(text, ms) {
+    if (!text) return;
+    el.toast.textContent = text;
+    el.toast.classList.add("is-on");
+    clearTimeout(ui.toastTimer);
+    ui.toastTimer = setTimeout(() => el.toast.classList.remove("is-on"), ms || 2000);
+  }
+
+  // ================================================================= modals
+
+  function openModal(options) {
+    hidePlayerControls();
+    const opts = options || {};
+    const backdrop = document.createElement("div");
+    backdrop.className = "modal-backdrop";
+    const modal = document.createElement("section");
+    modal.className =
+      "modal" + (opts.wide ? " is-wide" : "") + (opts.narrow ? " is-narrow" : "");
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.innerHTML =
+      '<header class="modal-head">' +
+      "<div>" +
+      (opts.kicker ? '<p class="modal-kicker">' + esc(opts.kicker) + "</p>" : "") +
+      "<h2>" + esc(opts.title || "") + "</h2>" +
+      (opts.sub ? '<p class="modal-sub">' + esc(opts.sub) + "</p>" : "") +
+      "</div>" +
+      '<button class="modal-close" type="button" aria-label="关闭">×</button>' +
+      "</header>" +
+      '<div class="modal-body ' + (opts.bodyClass || "") + '"></div>';
+    const body = modal.querySelector(".modal-body");
+    if (opts.body) body.innerHTML = opts.body;
+    backdrop.appendChild(modal);
+    el.modalRoot.appendChild(backdrop);
+
+    const entry = { backdrop: backdrop, onClose: opts.onClose };
+    modalStack.push(entry);
+
+    modal.querySelector(".modal-close").addEventListener("click", () => closeModal());
+    if (opts.dismissible !== false) {
+      backdrop.addEventListener("mousedown", (e) => {
+        if (e.target === backdrop) closeModal();
+      });
+    }
+    if (opts.onMount) opts.onMount(body, modal, closeModal);
+
+    setTimeout(() => {
+      const target = modal.querySelector("[data-autofocus]") || modal.querySelector(".modal-close");
+      if (target) target.focus({ preventScroll: true });
+    }, 30);
+    return modal;
+  }
+
+  function closeModal() {
+    const entry = modalStack.pop();
+    if (!entry) return;
+    entry.backdrop.classList.add("is-closing");
+    setTimeout(() => entry.backdrop.remove(), 220);
+    if (entry.onClose) entry.onClose();
+    if (!modalStack.length) {
+      if (
+        ui.resumeAfterModal &&
+        currentScreen === "game" &&
+        !endingOpen &&
+        engine &&
+        !engine.choiceOpen &&
+        !engine.finishedNode
+      ) {
+        engine.resume();
+        if (engine.auto && !ui.typing) scheduleAuto();
+      }
+      ui.resumeAfterModal = false;
+    }
+  }
+
+  function closeAllModals() {
+    ui.resumeAfterModal = false;
+    while (modalStack.length) {
+      const entry = modalStack.pop();
+      entry.backdrop.remove();
+      if (entry.onClose) entry.onClose();
+    }
+    // closeModal() defers removal for its fade-out; clear any stragglers so
+    // they cannot swallow a click on the newly shown screen.
+    if (el.modalRoot) el.modalRoot.innerHTML = "";
+  }
+
+  function confirmDialog(opts) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        closeModal();
+        resolve(value);
+      };
+      openModal({
+        kicker: opts.kicker || "CONFIRM",
+        title: opts.title || "确认",
+        narrow: true,
+        body:
+          '<p class="confirm-body">' + esc(opts.message || "") + "</p>" +
+          '<div class="confirm-actions">' +
+          '<button class="ghost-btn" type="button" data-confirm="cancel">' + esc(opts.cancelText || "取消") + "</button>" +
+          '<button class="ghost-btn ' + (opts.danger ? "" : "is-primary") + '" type="button" data-confirm="ok">' +
+          esc(opts.okText || "确定") + "</button>" +
+          "</div>",
+        onMount(body) {
+          body.querySelector('[data-confirm="cancel"]').addEventListener("click", () => finish(false));
+          body.querySelector('[data-confirm="ok"]').addEventListener("click", () => finish(true));
+        },
+        onClose() {
+          if (!settled) {
+            settled = true;
+            resolve(false);
+          }
+        },
+      });
+    });
+  }
+
+  function pauseGameForModal() {
+    if (currentScreen !== "game" || !engine || !engine.node) return false;
+    if (engine.paused || engine.choiceOpen || engine.finishedNode) return false;
+    engine.pause();
+    return true;
+  }
+
+  // ================================================================== save
+
+  function openSave(mode) {
+    if (mode === "save" && (!engine || !engine.node)) return;
+    if (pauseGameForModal()) ui.resumeAfterModal = true;
+    ui.currentMode = mode;
+    const isLoad = mode === "load";
+    openModal({
+      kicker: isLoad ? "LOAD" : "SAVE",
+      title: isLoad ? "读取存档" : "保存进度",
+      sub: isLoad
+        ? "自动存档会在每个剧情节点更新；手动存档共六个位置。"
+        : "选择存档位写入当前进度；自动存档始终保留最近节点。",
+      body:
+        '<div class="slot-grid" id="slot-grid"></div>' +
+        '<p class="save-hint">存档保存在当前浏览器（localStorage）。换设备请到「设置 → 存档管理」导出 JSON。</p>',
+      onMount(body) {
+        renderSlots(mode, body.querySelector("#slot-grid"));
+      },
+    });
+  }
+
+  function renderSlots(mode, container) {
+    if (!container) return;
+    const entries = storage.listSlots();
+    // auto first
+    entries.sort((a, b) => (a.slot === "auto" ? -1 : b.slot === "auto" ? 1 : 0));
+    container.innerHTML = "";
+    entries.forEach((entry) => {
+      container.appendChild(buildSlotCard(entry, mode));
+    });
+  }
+
+  function buildSlotCard(entry, mode) {
+    const data = entry.data;
+    const isAuto = entry.slot === "auto";
+    const filled = Boolean(data);
+    const title = isAuto ? "自动存档" : "存档 " + String(entry.slot).padStart(2, "0");
+    const disabled = (mode === "save" && isAuto) || (mode === "load" && !filled);
+    const div = document.createElement("div");
+    div.className =
+      "slot-card" +
+      (filled ? "" : " is-empty") +
+      (isAuto ? " is-auto" : "") +
+      (disabled ? " is-disabled" : "");
+    div.dataset.slot = String(entry.slot);
+    div.setAttribute("role", "button");
+    div.tabIndex = disabled ? -1 : 0;
+    div.setAttribute("aria-disabled", disabled ? "true" : "false");
+
+    const thumb = filled && data.thumb
+      ? '<div class="slot-thumb" style="background-image:url(&quot;' + esc(cssUrl(data.thumb)) + '&quot;)"></div>'
+      : '<div class="slot-thumb"><span class="slot-none">' + (filled ? "影" : "空") + "</span></div>";
+
+    const meta = filled
+      ? L.formatTime(data.playtime) + " · " + L.formatDate(data.ts)
+      : "—";
+    const chapter = filled ? data.chapterTitle || data.sceneTitle || "—" : "空存档位";
+    const preview = filled ? data.preview || "—" : "点击写入当前进度";
+
+    div.innerHTML =
+      thumb +
+      '<div class="slot-body">' +
+      '<div class="slot-title"><b>' + esc(title) + "</b><span>" +
+      (disabled ? (isAuto ? "自动" : "锁定") : filled ? (mode === "save" ? "覆盖" : "读取") : "写入") +
+      "</span></div>" +
+      '<div class="slot-chapter">' + esc(chapter) + "</div>" +
+      '<div class="slot-preview">' + esc(preview) + "</div>" +
+      '<div class="slot-meta">' + esc(meta) + "</div>" +
+      "</div>" +
+      (mode === "load" && filled && !isAuto
+        ? '<button class="slot-delete" type="button" title="删除存档" aria-label="删除存档">×</button>'
+        : "");
+
+    if (!disabled) {
+      const activate = () => {
+        if (mode === "save") saveToSlot(entry.slot);
+        else loadFromSlot(entry.slot);
+      };
+      div.addEventListener("click", (e) => {
+        if (e.target.closest(".slot-delete")) return;
+        activate();
+      });
+      div.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          activate();
+        }
+      });
+    }
+
+    const del = div.querySelector(".slot-delete");
+    if (del) {
+      del.addEventListener("click", (e) => {
+        e.stopPropagation();
+        deleteSlot(entry.slot);
+      });
+    }
+    return div;
+  }
+
+  function saveToSlot(slot) {
+    if (!engine || !engine.node) return;
+    const existing = storage.loadSlot(slot);
+    const doSave = () => {
+      const snapshot = engine.snapshot();
+      const result = storage.saveSlot(slot, snapshot);
+      if (!result.ok) {
+        toast(result.error || "保存失败");
+        return;
+      }
+      toast("已保存至存档 " + String(slot).padStart(2, "0"));
+      sfx.confirm();
+      const grid = $("#slot-grid");
+      if (grid) renderSlots("save", grid);
+      refreshMenu();
+    };
+    if (existing) {
+      confirmDialog({
+        title: "覆盖存档",
+        message: "存档 " + String(slot).padStart(2, "0") + " 已有进度，确定覆盖吗？",
+        okText: "覆盖",
+      }).then((ok) => {
+        if (ok) doSave();
+      });
+    } else {
+      doSave();
+    }
+  }
+
+  function loadFromSlot(slot) {
+    const data = storage.loadSlot(slot);
+    if (!data) return;
+    loadSnapshot(data);
+  }
+
+  function deleteSlot(slot) {
+    confirmDialog({
+      title: "删除存档",
+      message: "确定删除存档 " + String(slot).padStart(2, "0") + "？此操作不可恢复。",
+      okText: "删除",
+      danger: true,
+    }).then((ok) => {
+      if (!ok) return;
+      storage.deleteSlot(slot);
+      const grid = $("#slot-grid");
+      if (grid) renderSlots("load", grid);
+      refreshMenu();
+      toast("存档已删除");
+    });
+  }
+
+  // =============================================================== settings
+
+  function openSettings() {
+    if (pauseGameForModal()) ui.resumeAfterModal = true;
+    const modal = openModal({
+      kicker: "SETTINGS",
+      title: "设置",
+      sub: "所有选项即时生效，并自动保存在本机。",
+      wide: true,
+      body: settingsBody(),
+      onMount(body) {
+        bindSettings(body);
+      },
+    });
+    return modal;
+  }
+
+  function settingsBody() {
+    const pct = (v) => Math.round(v * 100) + "%";
+    return (
+      '<div class="settings-grid">' +
+      '<section class="settings-section">' +
+      "<h3>音量</h3>" +
+      settingRange("master", "主音量", pct(settings.master), Math.round(settings.master * 100), "volume") +
+      settingRange("bgm", "音乐", pct(settings.bgm), Math.round(settings.bgm * 100), "volume") +
+      settingRange("sfx", "音效", pct(settings.sfx), Math.round(settings.sfx * 100), "volume") +
+      settingRange("voice", "语音 / 影片音量", pct(settings.voice), Math.round(settings.voice * 100), "volume") +
+      "</section>" +
+      '<section class="settings-section">' +
+      "<h3>阅读</h3>" +
+      '<div class="setting-row"><label for="set-speed">文本速度</label>' +
+      '<select id="set-speed" data-setting="textSpeed" data-kind="number">' +
+      option(0, "瞬间显示", settings.textSpeed === 0) +
+      option(20, "慢", settings.textSpeed === 20) +
+      option(45, "标准", settings.textSpeed === 45) +
+      option(75, "快", settings.textSpeed === 75) +
+      "</select><span></span></div>" +
+      settingRange("autoDelay", "自动播放间隔", (settings.autoDelay / 1000).toFixed(1) + "s", Math.round(settings.autoDelay / 100), "seconds") +
+      settingRange("subtitleScale", "字幕大小", pct(settings.subtitleScale), Math.round(settings.subtitleScale * 100), "percent") +
+      switchRow("skipUnread", "允许跳过未读内容", settings.skipUnread) +
+      "</section>" +
+      '<section class="settings-section">' +
+      "<h3>显示与操作</h3>" +
+      switchRow("reduceMotion", "减少界面动效", settings.reduceMotion) +
+      '<div class="settings-actions">' +
+      '<button class="small-btn" type="button" data-cmd="fullscreen">切换全屏</button>' +
+      '<button class="small-btn" type="button" data-cmd="help">操作说明</button>' +
+      "</div>" +
+      "</section>" +
+      '<section class="settings-section">' +
+      "<h3>存档管理</h3>" +
+      '<p class="modal-sub" style="margin-top:0">存档只保存在本机浏览器。导出 JSON 可以在另一台设备或另一个浏览器恢复。</p>' +
+      '<div class="settings-actions">' +
+      '<button class="small-btn" type="button" data-cmd="export">导出存档</button>' +
+      '<button class="small-btn" type="button" data-cmd="import">导入存档</button>' +
+      '<button class="small-btn is-danger" type="button" data-cmd="reset">清除全部数据</button>' +
+      "</div>" +
+      "</section>" +
+      "</div>" +
+      keymapBody()
+    );
+  }
+
+  function settingRange(key, label, display, value, kind) {
+    return (
+      '<div class="setting-row"><label for="set-' + key + '">' + esc(label) + "</label>" +
+      '<input id="set-' + key + '" type="range" data-setting="' + key + '" data-kind="' + kind + '" ' +
+      'min="' + (kind === "seconds" ? 6 : kind === "percent" ? 85 : 0) + '" ' +
+      'max="' + (kind === "seconds" ? 40 : kind === "percent" ? 130 : 100) + '" ' +
+      'step="' + (kind === "seconds" ? 1 : 1) + '" value="' + value + '">' +
+      '<output class="value" data-value="' + key + '">' + esc(display) + "</output></div>"
+    );
+  }
+
+  function switchRow(key, label, value) {
+    return (
+      '<div class="switch-row"><span>' + esc(label) + "</span>" +
+      '<button class="switch" type="button" role="switch" data-toggle="' + key + '" ' +
+      'aria-checked="' + (value ? "true" : "false") + '" aria-label="' + esc(label) + '"></button></div>'
+    );
+  }
+
+  function option(value, label, selected) {
+    return '<option value="' + value + '"' + (selected ? " selected" : "") + ">" + esc(label) + "</option>";
+  }
+
+  function keymapBody() {
+    return (
+      '<div class="keymap">' +
+      "<span><kbd>Space</kbd>推进对白</span>" +
+      "<span><kbd>A</kbd>自动</span>" +
+      "<span><kbd>Ctrl</kbd>按住跳过</span>" +
+      "<span><kbd>B</kbd>回想</span>" +
+      "<span><kbd>S</kbd>存档</span>" +
+      "<span><kbd>L</kbd>读档</span>" +
+      "<span><kbd>Esc</kbd>暂停</span>" +
+      "<span><kbd>F</kbd>全屏</span>" +
+      "<span><kbd>1-9</kbd>选择选项</span>" +
+      "</div>"
+    );
+  }
+
+  function bindSettings(body) {
+    $$("[data-setting]", body).forEach((input) => {
+      const key = input.dataset.setting;
+      const kind = input.dataset.kind || "volume";
+      const apply = () => {
+        let value;
+        if (kind === "volume" || kind === "percent") value = Number(input.value) / 100;
+        else if (kind === "seconds") value = Number(input.value) * 100;
+        else value = Number(input.value);
+        updateSetting(key, value);
+        const out = body.querySelector('[data-value="' + key + '"]');
+        if (out) {
+          if (key === "autoDelay") out.textContent = (settings.autoDelay / 1000).toFixed(1) + "s";
+          else if (key === "textSpeed") out.textContent = "";
+          else out.textContent = Math.round((kind === "percent" ? settings[key] : settings[key]) * 100) + "%";
+        }
+      };
+      input.addEventListener("input", apply);
+      input.addEventListener("change", apply);
+    });
+
+    $$("[data-toggle]", body).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.toggle;
+        const value = btn.getAttribute("aria-checked") !== "true";
+        btn.setAttribute("aria-checked", value ? "true" : "false");
+        updateSetting(key, value);
+        sfx.click();
+      });
+    });
+
+    $$("[data-cmd]", body).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cmd = btn.dataset.cmd;
+        if (cmd === "fullscreen") toggleFullscreen();
+        else if (cmd === "export") exportSaves();
+        else if (cmd === "import") importSaves();
+        else if (cmd === "reset") resetEverything();
+        else if (cmd === "help") openHelp();
+        sfx.click();
+      });
+    });
+  }
+
+  function updateSetting(key, value) {
+    const patch = {};
+    patch[key] = value;
+    settings = storage.saveSettings(patch);
+    audio.apply(settings);
+    sfx.apply(settings);
+    if (engine) engine.updateSettings(settings);
+    applyAppearance();
+    if (key === "voice") {
+      try {
+        voiceAudio.volume = Math.max(0, Math.min(1, settings.master * settings.voice));
+      } catch (_) {}
+    }
+  }
+
+  function applyAppearance() {
+    document.documentElement.style.setProperty("--sub-scale", settings.subtitleScale);
+    document.body.classList.toggle("reduce-motion", Boolean(settings.reduceMotion));
+  }
+
+  function toggleFullscreen() {
+    const doc = document;
+    if (!doc.fullscreenElement) {
+      const p = document.documentElement.requestFullscreen && document.documentElement.requestFullscreen();
+      if (p && p.catch) p.catch(() => toast("浏览器拒绝了全屏请求"));
+    } else if (doc.exitFullscreen) {
+      doc.exitFullscreen().catch(() => {});
+    }
+  }
+
+  function exportSaves() {
+    const blob = new Blob([storage.exportAll()], { type: "application/json" });
+    const a = document.createElement("a");
+    const d = new Date();
+    const stamp =
+      d.getFullYear() + String(d.getMonth() + 1).padStart(2, "0") + String(d.getDate()).padStart(2, "0") +
+      "-" + String(d.getHours()).padStart(2, "0") + String(d.getMinutes()).padStart(2, "0");
+    a.href = URL.createObjectURL(blob);
+    a.download = story.id + "-save-" + stamp + ".json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    toast("存档已导出");
+  }
+
+  function importSaves() {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".json,application/json";
+    input.addEventListener("change", () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = storage.importAll(String(reader.result || ""));
+        if (!result.ok) {
+          toast(result.error || "导入失败");
+          return;
+        }
+        toast("导入成功，正在刷新…");
+        setTimeout(() => location.reload(), 700);
+      };
+      reader.readAsText(file);
+    });
+    input.click();
+  }
+
+  function resetEverything() {
+    confirmDialog({
+      title: "清除全部数据",
+      message: "将删除所有存档、结局解锁、已读记录与设置。此操作不可恢复。",
+      okText: "全部清除",
+      danger: true,
+    }).then((ok) => {
+      if (!ok) return;
+      storage.resetAll();
+      location.reload();
+    });
+  }
+
+  function openHelp() {
+    openModal({
+      kicker: "HELP",
+      title: "操作说明",
+      narrow: true,
+      body:
+        '<p class="confirm-body">点击画面或按 Space / Enter：显示下一句；对白打字中会先补全当前句。<br><br>' +
+        "按住 Ctrl：快进，遇到选项自动停下。<br>" +
+        "A：自动播放；B：回想；S / L：存读档；Esc：暂停菜单。<br><br>" +
+        "选项里的灰色条目表示条件不足，需要在前面的剧情里积累对应的变量或条件。</p>" +
+        '<div class="keymap">' + keymapBody().replace(/^<div class="keymap">|<\/div>$/g, "") + "</div>",
+    });
+  }
+
+  // ================================================================ backlog
+
+  function openBacklog() {
+    if (!engine || !engine.node) return;
+    if (pauseGameForModal()) ui.resumeAfterModal = true;
+    const history = engine.state.history || [];
+    const rows = history
+      .map((entry) => {
+        if (entry.choice) {
+          return (
+            '<div class="log-row is-choice"><p class="log-choice">▸ 你选择了：' +
+            esc(entry.choice) + "</p></div>"
+          );
+        }
+        return (
+          '<div class="log-row"><div class="log-who">' + esc(entry.who || "旁白") + "</div>" +
+          '<p class="log-text"' + (entry.voice ? ' data-voice="' + esc(entry.voice) + '"' : "") + ">" +
+          esc(entry.text) + "</p></div>"
+        );
+      })
+      .join("");
+    openModal({
+      kicker: "BACKLOG",
+      title: "回想",
+      sub: history.length ? "共 " + history.length + " 条记录" : "还没有记录",
+      wide: true,
+      body: rows ? '<div class="backlog-list">' + rows + "</div>" : '<p class="log-empty">雾里还没有留下声音。</p>',
+      onMount(body) {
+        const list = body.querySelector(".backlog-list");
+        if (list) body.scrollTop = body.scrollHeight;
+        $$("[data-voice]", body).forEach((p) => {
+          p.style.cursor = "pointer";
+          p.title = "点击重播语音";
+          p.addEventListener("click", () => playVoice(p.dataset.voice));
+        });
+      },
+    });
+  }
+
+  // ================================================================ gallery
+
+  function openGallery(tab) {
+    if (pauseGameForModal()) ui.resumeAfterModal = true;
+    const initial = tab || "endings";
+    const modal = openModal({
+      kicker: "ARCHIVE",
+      title: "回忆图鉴",
+      sub: "结局、影像与本周目数据。未解锁的内容以剪影显示。",
+      wide: true,
+      body:
+        '<div class="tabs">' +
+        '<button class="tab" data-tab="endings" type="button">结局</button>' +
+        '<button class="tab" data-tab="videos" type="button">影像</button>' +
+        '<button class="tab" data-tab="data" type="button">数据</button>' +
+        "</div>" +
+        '<div id="gallery-body"></div>',
+    });
+    const body = modal.querySelector("#gallery-body");
+    const tabs = $$(".tab", modal);
+    const select = (name) => {
+      tabs.forEach((t) => t.classList.toggle("is-active", t.dataset.tab === name));
+      renderGallery(body, name);
+    };
+    tabs.forEach((t) => t.addEventListener("click", () => select(t.dataset.tab)));
+    select(initial);
+  }
+
+  function renderGallery(container, tab) {
+    if (!container) return;
+    const meta = storage.getMeta();
+    if (tab === "endings") {
+      container.innerHTML =
+        '<div class="ending-grid">' +
+        story.endings
+          .map((ending) => {
+            const unlocked = Boolean(meta.endings[ending.id]);
+            return (
+              '<div class="ending-item' + (unlocked ? "" : " is-locked") + '">' +
+              '<p class="rank">' + (unlocked ? esc(ending.rank || "END") : "LOCKED") + "</p>" +
+              "<h4>" + (unlocked ? esc(ending.title) : "？？？") + "</h4>" +
+              "<p>" + (unlocked ? esc(ending.desc) : "尚未抵达的结局。") + "</p>" +
+              "</div>"
+            );
+          })
+          .join("") +
+        "</div>";
+      return;
+    }
+
+    if (tab === "videos") {
+      const cards = sceneIndex
+        .map((scene, i) => {
+          const unlocked = Boolean(meta.videos[scene.src]);
+          return (
+            '<button class="gallery-card' + (unlocked ? "" : " is-locked") + '" type="button" ' +
+            'data-scene="' + i + '"' + (unlocked ? "" : " data-locked=\"1\"") + ">" +
+            (scene.poster
+              ? '<img src="' + esc(scene.poster) + '" alt="' + esc(scene.title) + '" loading="lazy">'
+              : '<div style="width:100%;height:100%;background:radial-gradient(circle at 50% 40%,#16272b,#050b0d)"></div>') +
+            '<span class="gallery-shade"></span>' +
+            (unlocked
+              ? ""
+              : '<span class="gallery-lock">未解锁</span>') +
+            '<span class="gallery-label"><span>' + (unlocked ? esc(scene.title) : "？？？") + "</span>" +
+            "<small>" + String(i + 1).padStart(2, "0") + "</small></span>" +
+            "</button>"
+          );
+        })
+        .join("");
+      container.innerHTML =
+        '<div class="gallery-grid">' + cards + "</div>" +
+        '<p class="save-hint">影像会在剧情中第一次播放时解锁。点击已解锁的影像可以回看。</p>';
+      $$(".gallery-card", container).forEach((card) => {
+        card.addEventListener("click", () => {
+          if (card.dataset.locked) {
+            toast("尚未解锁");
+            return;
+          }
+          const scene = sceneIndex[Number(card.dataset.scene)];
+          if (scene) openVideoLightbox(scene);
+        });
+      });
+      return;
+    }
+
+    const ended = story.endings.filter((e) => meta.endings[e.id]).length;
+    const seenNodes = Object.keys(meta.nodes || {}).length;
+    const playSeconds =
+      (meta.totalPlaytime || 0) +
+      (engine ? Math.max(0, Number(engine.state.playtime) - ui.lastFlushedPlaytime) : 0);
+    container.innerHTML =
+      '<div class="data-grid">' +
+      dataCell("结局", ended + " / " + endingTotal) +
+      dataCell("影像", sceneIndex.filter((s) => meta.videos[s.src]).length + " / " + sceneIndex.length) +
+      dataCell("剧情节点", seenNodes + " / " + Object.keys(story.nodes).length) +
+      dataCell("累计游玩", L.formatTime(playSeconds)) +
+      dataCell("开始游戏次数", String(meta.playCount || 0)) +
+      dataCell("首次游玩", meta.firstPlay ? L.formatDate(meta.firstPlay) : "—") +
+      "</div>" +
+      '<div class="settings-actions">' +
+      '<button class="small-btn" type="button" data-cmd="export">导出存档</button>' +
+      '<button class="small-btn" type="button" data-cmd="import">导入存档</button>' +
+      '<button class="small-btn is-danger" type="button" data-cmd="reset">清除全部数据</button>' +
+      "</div>";
+    $$("[data-cmd]", container).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cmd = btn.dataset.cmd;
+        if (cmd === "export") exportSaves();
+        else if (cmd === "import") importSaves();
+        else if (cmd === "reset") resetEverything();
+      });
+    });
+  }
+
+  function dataCell(label, value) {
+    return '<div class="data-cell"><span>' + esc(label) + "</span><b>" + esc(value) + "</b></div>";
+  }
+
+  function openVideoLightbox(scene) {
+    let vid = null;
+    openModal({
+      kicker: "ARCHIVE · FILM",
+      title: scene.title,
+      wide: true,
+      bodyClass: "lightbox-body",
+      body:
+        '<video src="' + esc(scene.src) + '" controls autoplay playsinline preload="auto"></video>' +
+        '<p class="save-hint" style="padding:12px 18px 16px;margin:0">' + esc(scene.src) + "</p>",
+      onMount(body) {
+        vid = body.querySelector("video");
+        if (vid) {
+          vid.volume = Math.max(0, Math.min(1, settings.master * settings.voice));
+          vid.play().catch(() => {});
+        }
+      },
+      onClose() {
+        if (vid) {
+          try {
+            vid.pause();
+            vid.removeAttribute("src");
+            vid.load();
+          } catch (_) {}
+        }
+      },
+    });
+  }
+
+  // =============================================================== chapters
+
+  function openChapters() {
+    if (pauseGameForModal()) ui.resumeAfterModal = true;
+    const localDemo = new URLSearchParams(window.location.search).get("local") === "1";
+    const rows = story.chapters
+      .map((chapter, i) => {
+        const snapshot = storage.getChapter(chapter.id);
+        const unlocked = localDemo || Boolean(snapshot) || chapter.id === "ch1";
+        return (
+          '<button class="chapter-row" type="button" data-chapter="' + esc(chapter.id) + '"' +
+          (unlocked ? "" : " disabled") + ">" +
+          '<span class="chapter-no">' + String(i + 1).padStart(2, "0") + "</span>" +
+          '<span class="chapter-body">' +
+          '<span class="chapter-title">' + esc(chapter.title) + "</span>" +
+          '<span class="chapter-desc">' + esc(chapter.desc || "") + "</span>" +
+          "</span>" +
+          '<span class="chapter-action">' +
+          (snapshot ? "读取章首 →" : unlocked ? "从此开始 →" : "尚未抵达") +
+          "</span></button>"
+        );
+      })
+      .join("");
+    openModal({
+      kicker: "CHAPTERS",
+      title: "章节选择",
+      sub: localDemo
+        ? "本地 Demo：全部章节可直接进入。"
+        : "每个章节保留第一次抵达时的状态；从章首开始会载入该状态。",
+      body: '<div class="chapter-list">' + rows + "</div>",
+      onMount(body) {
+        $$("[data-chapter]", body).forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const chapter = story.chapters.find((c) => c.id === btn.dataset.chapter);
+            if (!chapter) return;
+            const snapshot = storage.getChapter(chapter.id);
+            closeAllModals();
+            if (snapshot) {
+              loadSnapshot(snapshot);
+              return;
+            }
+            if (localDemo) {
+              const first = Object.values(story.nodes).find((node) => node.chapter === chapter.id);
+              startNew(first ? first.id : undefined);
+            } else {
+              startNew();
+            }
+          });
+        });
+      },
+    });
+  }
+
+  // ================================================================= pause
+
+  function openPause() {
+    if (!engine || !engine.node || endingOpen) return;
+    hidePlayerControls();
+    engine.pause();
+    ui.resumeAfterModal = true;
+    openModal({
+      kicker: "PAUSED",
+      title: "暂停",
+      narrow: true,
+      body:
+        '<div class="pause-actions">' +
+        '<button class="pause-btn" type="button" data-pause="resume"><b>继续游戏</b><span>RESUME</span></button>' +
+        '<button class="pause-btn" type="button" data-pause="save"><b>保存进度</b><span>SAVE</span></button>' +
+        '<button class="pause-btn" type="button" data-pause="load"><b>读取存档</b><span>LOAD</span></button>' +
+        '<button class="pause-btn" type="button" data-pause="settings"><b>设置</b><span>SETTINGS</span></button>' +
+        '<button class="pause-btn" type="button" data-pause="title"><b>回到标题</b><span>TITLE</span></button>' +
+        "</div>" +
+        '<p class="pause-meta">' +
+        esc(engine.story.title) + " · " + esc(currentChapterTitle()) +
+        "<br>节点 " + esc(engine.state.nodeId || "—") +
+        " · 本周目 " + L.formatTime(engine.state.playtime) +
+        "</p>",
+      onMount(body) {
+        $$("[data-pause]", body).forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const cmd = btn.dataset.pause;
+            sfx.click();
+            if (cmd === "resume") closeModal();
+            else if (cmd === "save") openSave("save");
+            else if (cmd === "load") openSave("load");
+            else if (cmd === "settings") openSettings();
+            else if (cmd === "title") confirmTitle();
+          });
+        });
+      },
+    });
+  }
+
+  function currentChapterTitle() {
+    const chapter = story.chapters.find((c) => c.id === (engine && engine.state.chapterId));
+    return chapter ? chapter.title : "序章";
+  }
+
+  function confirmTitle() {
+    confirmDialog({
+      title: "回到标题",
+      message: "未保存的进度会丢失；自动存档仍保留最近的剧情节点。",
+      okText: "回到标题",
+    }).then((ok) => {
+      if (!ok) return;
+      ui.resumeAfterModal = false;
+      closeAllModals();
+      showMenu();
+    });
+  }
+
+  // ================================================================= debug
+
+  function openDebug() {
+    if (!debugMode || !engine) return;
+    const options = Object.keys(story.nodes)
+      .map(
+        (id) =>
+          '<option value="' + esc(id) + '"' +
+          (engine.state.nodeId === id ? " selected" : "") + ">" +
+          esc(story.nodes[id].type + " · " + id + " · " + (story.nodes[id].sceneTitle || "")) +
+          "</option>"
+      )
+      .join("");
+    openModal({
+      kicker: "DEBUG",
+      title: "剧情节点调试",
+      sub: "直接跳转到任意节点，用来检查素材与分支。仅开发模式可见。",
+      narrow: true,
+      body:
+        '<div class="debug-grid">' +
+        '<select class="debug-select" id="debug-node">' + options + "</select>" +
+        '<div class="debug-flags" id="debug-flags">' + esc(JSON.stringify(engine.state.flags, null, 2)) + "</div>" +
+        '<div class="settings-actions">' +
+        '<button class="small-btn" type="button" data-debug="jump">跳转</button>' +
+        '<button class="small-btn" type="button" data-debug="reload">重载当前节点</button>' +
+        '<button class="small-btn" type="button" data-debug="reset-flags">清空变量</button>' +
+        "</div></div>",
+      onMount(body) {
+        body.querySelector('[data-debug="jump"]').addEventListener("click", () => {
+          const id = body.querySelector("#debug-node").value;
+          closeAllModals();
+          engine.playNode(id);
+          toast("跳转：" + id);
+        });
+        body.querySelector('[data-debug="reload"]').addEventListener("click", () => {
+          closeAllModals();
+          engine.playNode(engine.state.nodeId);
+        });
+        body.querySelector('[data-debug="reset-flags"]').addEventListener("click", () => {
+          engine.state.flags = {};
+          updateDebug();
+          toast("变量已清空");
+        });
+      },
+    });
+  }
+
+  // =============================================================== actions
+
+  function handleAction(action) {
+    switch (action) {
+      case "continue": {
+        const latest = storage.latestSlot();
+        if (!latest) {
+          toast("还没有存档");
+          return;
+        }
+        loadSnapshot(latest.data);
+        break;
+      }
+      case "new":
+        newGameFlow();
+        break;
+      case "load":
+        openSave("load");
+        break;
+      case "chapters":
+        openChapters();
+        break;
+      case "gallery":
+        openGallery("endings");
+        break;
+      case "settings":
+        openSettings();
+        break;
+      case "pause":
+        openPause();
+        break;
+      case "auto":
+        toggleAuto();
+        break;
+      case "skip":
+        skipCurrentNode();
+        break;
+      case "backlog":
+        openBacklog();
+        break;
+      case "save":
+        openSave("save");
+        break;
+      case "title":
+        confirmTitle();
+        break;
+      case "resume":
+        hideAutoplay();
+        if (engine) engine.resume();
+        break;
+      case "menu-mobile":
+        openPause();
+        break;
+      default:
+        break;
+    }
+  }
+
+  function newGameFlow() {
+    const latest = storage.latestSlot();
+    if (!latest) {
+      startNew();
+      return;
+    }
+    confirmDialog({
+      title: "开始新游戏",
+      message: "当前进度已保存在自动存档中。仍要从第一个节点重新开始吗？",
+      okText: "重新开始",
+    }).then((ok) => {
+      if (ok) startNew();
+    });
+  }
+
+  // ================================================================ binding
+
+  function bindGeneralEvents() {
+    document.addEventListener("click", (e) => {
+      const actionEl = e.target.closest("[data-action]");
+      if (actionEl && !actionEl.disabled) {
+        if (actionEl.dataset.action === "continue" && currentScreen !== "menu") return;
+        handleAction(actionEl.dataset.action);
+        return;
+      }
+      const endingBtn = e.target.closest("[data-ending-action]");
+      if (endingBtn) onEndingAction(endingBtn.dataset.endingAction);
+    });
+
+    el.clickLayer.addEventListener("click", onStageClick);
+
+    document.addEventListener("click", (e) => {
+      const returnBtn = e.target.closest("[data-deadend-return]");
+      if (returnBtn) returnFromDeadend();
+      const jumpBtn = e.target.closest("[data-story-jump]");
+      if (jumpBtn) jumpFromStoryTree(jumpBtn.dataset.storyJump);
+      const expandBtn = e.target.closest("[data-story-expand]");
+      if (expandBtn) {
+        ui.storyTreeExpanded = true;
+        renderStoryTree();
+      }
+      if (e.target.closest("[data-story-ending-title]")) showMenu();
+    });
+
+    if (el.playerControls) {
+      el.pcPause.addEventListener("click", pauseFromControls);
+      el.pcPlay.addEventListener("click", resumeFromControls);
+      el.pcSkip.addEventListener("click", skipFromControls);
+      el.playerControls.addEventListener("click", (e) => e.stopPropagation());
+      el.playerControls.addEventListener("pointerenter", () => {
+        clearTimeout(ui.controlsTimer);
+      });
+      el.playerControls.addEventListener("pointerleave", () => {
+        if (!engine || !engine.node || engine.paused || engine.skip) return;
+        clearTimeout(ui.controlsTimer);
+        ui.controlsTimer = setTimeout(hidePlayerControls, 1800);
+      });
+    }
+
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", () => {
+      if (engine && engine.skip) engine.setSkip(false);
+    });
+    window.addEventListener("pagehide", flushPlaytime);
+
+    const unlock = () => {
+      sfx.unlock();
+      audio.retry();
+      if (currentScreen === "menu") el.menuVideo.play().catch(() => {});
+    };
+    document.addEventListener("pointerdown", unlock);
+    document.addEventListener("keydown", unlock);
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        if (engine && engine.skip) engine.setSkip(false);
+        if (engine && engine.auto) clearAutoTimer();
+      }
+    });
+  }
+
+  function onKeyDown(e) {
+    const key = e.key;
+    if (key === "Escape") {
+      e.preventDefault();
+      if (modalStack.length) {
+        closeModal();
+        return;
+      }
+      if (endingOpen) {
+        showMenu();
+        return;
+      }
+      if (currentScreen === "game") openPause();
+      return;
+    }
+
+    if (modalStack.length) return;
+    if (endingOpen) return;
+
+    const target = e.target;
+    const tag = target && target.tagName ? target.tagName.toLowerCase() : "";
+    const interactive =
+      tag === "input" || tag === "select" || tag === "textarea" || tag === "button" ||
+      Boolean(target && target.isContentEditable);
+    if (interactive && (key === " " || key === "Enter")) return;
+
+    if (currentScreen === "game") {
+      if (engine && engine.choiceOpen && /^[1-9]$/.test(key)) {
+        e.preventDefault();
+        engine.choose(Number(key) - 1);
+        return;
+      }
+      if (key === " " || key === "Enter") {
+        e.preventDefault();
+        advanceDialogue();
+        return;
+      }
+      if (key === "Control") {
+        if (!e.repeat && engine && !engine.choiceOpen) engine.setSkip(true);
+        return;
+      }
+      if (key === "a" || key === "A") {
+        toggleAuto();
+        return;
+      }
+      if (key === "b" || key === "B") {
+        openBacklog();
+        return;
+      }
+      if (key === "s" || key === "S") {
+        openSave("save");
+        return;
+      }
+      if (key === "l" || key === "L") {
+        openSave("load");
+        return;
+      }
+      if (key === "f" || key === "F") {
+        toggleFullscreen();
+        return;
+      }
+      if ((key === "d" || key === "D") && debugMode) {
+        openDebug();
+        return;
+      }
+    }
+
+    if (currentScreen === "menu") {
+      if (key === "Enter" && !el.continueBtn.disabled) {
+        e.preventDefault();
+        loadSnapshot(storage.latestSlot().data);
+      }
+    }
+  }
+
+  function onKeyUp(e) {
+    if (e.key === "Control" && engine && engine.skip) engine.setSkip(false);
+  }
+
+  // =================================================================== init
+
+  function boot() {
+    const ready = window.FMV_LOCAL_PROJECT_READY;
+    if (ready && typeof ready.then === "function") {
+      ready.then(init).catch(init);
+      return;
+    }
+    init();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+})();

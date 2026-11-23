@@ -1,0 +1,35 @@
+{
+  "name": "Interactive-film-games",
+  "version": "0.1.0",
+  "private": true,
+  "description": "影游 / FMV 播放器演示：视频节点、分支选项、存读档、主菜单、图鉴",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node tools/serve.mjs --open",
+    "serve": "node tools/serve.mjs",
+    "open:suite": "node tools/serve.mjs --open --open-path /dist/fmv-suite/",
+    "serve:lan": "node tools/serve.mjs --host 0.0.0.0 --open",
+    "validate": "node tools/validate.mjs",
+    "test": "node tools/validate.mjs && node tools/e2e.mjs",
+    "package": "node tools/package.mjs",
+    "build:demo": "node tools/project-to-demo.mjs",
+    "assets": "py tools/make_assets.py && node tools/make_videos.mjs"
+  },
+  "keywords": [
+    "fmv",
+    "interactive-film",
+    "visual-novel",
+    "video"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "puppeteer-core": "^25.16.0"
+  },
+  "dependencies": {
+    "oracledb": "^26.0.0"
+  }
+}

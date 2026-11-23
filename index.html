@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#05090b">
+<title>影游 · INTERACTIVE FILM</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%2304090b'/%3E%3Ctext x='32' y='45' font-size='34' fill='%23c9a86a' text-anchor='middle' font-family='serif'%3E%E5%BD%B1%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="app" id="app" data-screen="boot">
+  <div class="grain" aria-hidden="true"></div>
+
+  <div class="boot" id="boot">
+    <div class="boot-mark">影</div>
+    <p class="boot-title">影游项目</p>
+    <p class="boot-sub">正在载入影片…</p>
+    <div class="boot-bar"><i></i></div>
+  </div>
+
+  <!-- ============================================================ 主菜单 -->
+  <section class="screen screen-menu" id="screen-menu" hidden aria-label="主菜单">
+    <video class="menu-bg" id="menu-video" src="assets/videos/menu.mp4" poster="assets/posters/menu.jpg" muted loop playsinline preload="metadata"></video>
+    <div class="menu-veil" aria-hidden="true"></div>
+    <div class="menu-grain" aria-hidden="true"></div>
+
+    <div class="menu-inner">
+      <header class="menu-top">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span>INTERACTIVE FILM · 影游演示</span>
+        </div>
+        <div class="menu-top-right">
+          <span class="menu-progress" id="menu-progress">结局 0 / 4 · 影像 0 / 10</span>
+          <span class="menu-version" id="menu-version">v0.1.0</span>
+        </div>
+      </header>
+
+      <div class="menu-main">
+        <div class="title-block">
+          <p class="title-en">INTERACTIVE FILM</p>
+          <h1 class="title-cn">未命名影游项目</h1>
+          <p class="title-sub" id="menu-subtitle">互动影像叙事</p>
+          <div class="title-rule"><i></i><span>互动叙事 · 影游</span></div>
+        </div>
+
+        <nav class="menu-nav" id="menu-nav" aria-label="主菜单">
+          <button class="nav-item" data-action="continue" id="btn-continue">
+            <span class="nav-no">01</span>
+            <span class="nav-body">
+              <span class="nav-label">继续游戏</span>
+              <span class="nav-note" id="continue-note">尚无存档</span>
+            </span>
+            <span class="nav-arrow">→</span>
+          </button>
+          <button class="nav-item" data-action="new">
+            <span class="nav-no">02</span>
+            <span class="nav-body"><span class="nav-label">新游戏</span><span class="nav-note">从第一个节点开始</span></span>
+            <span class="nav-arrow">→</span>
+          </button>
+          <button class="nav-item" data-action="load">
+            <span class="nav-no">03</span>
+            <span class="nav-body"><span class="nav-label">读取存档</span><span class="nav-note" id="load-note">六个手动存档位</span></span>
+            <span class="nav-arrow">→</span>
+          </button>
+          <button class="nav-item" data-action="gallery">
+            <span class="nav-no">04</span>
+            <span class="nav-body"><span class="nav-label">回忆图鉴</span><span class="nav-note" id="gallery-note">结局 · 影像 · 数据</span></span>
+            <span class="nav-arrow">→</span>
+          </button>
+          <button class="nav-item" data-action="settings">
+            <span class="nav-no">05</span>
+            <span class="nav-body"><span class="nav-label">设置</span><span class="nav-note">音量 · 文本 · 存档管理</span></span>
+            <span class="nav-arrow">→</span>
+          </button>
+        </nav>
+      </div>
+
+      <footer class="menu-foot">
+        <p><span class="foot-key">点击</span> 进入 · 互动影像</p>
+        <p class="muted">影像与文本均可替换</p>
+      </footer>
+    </div>
+  </section>
+
+  <!-- ============================================================ 游戏 -->
+  <section class="screen screen-game" id="screen-game" hidden aria-label="游戏画面">
+    <div class="stage" id="stage">
+      <video class="stage-video" id="video" playsinline preload="metadata"></video>
+
+      <div class="stage-fallback" id="stage-fallback" hidden>
+        <img id="fallback-img" alt="">
+        <div class="fallback-note">
+          <b>占位模式</b>
+          <span id="fallback-text">未找到视频，正在用虚拟时间轴播放</span>
+        </div>
+      </div>
+
+      <div class="stage-vignette" aria-hidden="true"></div>
+      <div class="stage-grain" aria-hidden="true"></div>
+
+      <header class="hud-top">
+        <div class="chapter-chip">
+          <span id="chapter-kicker">第一章</span>
+          <b id="chapter-name">序章</b>
+        </div>
+        <div class="hud-right">
+          <span class="autosave" id="autosave">自动存档</span>
+          <span class="debug-badge" id="debug-badge" hidden></span>
+          <button class="round-btn" data-action="pause" aria-label="暂停菜单" title="暂停菜单 (Esc)">
+            <span class="pause-icon"><i></i><i></i></span>
+          </button>
+        </div>
+      </header>
+
+      <div class="subtitle" id="subtitle" hidden aria-live="polite">
+        <p class="sub-who" id="sub-who"></p>
+        <p class="sub-text" id="sub-text"></p>
+      </div>
+
+      <div class="choice-layer" id="choice-layer" hidden>
+        <div class="choice-panel">
+          <p class="choice-eyebrow"><span></span>CHOICE</p>
+          <h2 class="choice-prompt" id="choice-prompt"></h2>
+          <div class="choice-timer" id="choice-timer" hidden>
+            <div class="choice-timer-track"><i id="timer-fill"></i></div>
+            <span id="timer-num">10</span>
+          </div>
+          <div class="choice-list" id="choice-list"></div>
+          <p class="choice-tip">按 1 – 9 选择 · 点击选项确认</p>
+        </div>
+      </div>
+
+      <div class="game-bottom">
+        <div class="progress" aria-hidden="true"><i id="progress-fill"></i></div>
+        <div class="toolbar scrim">
+          <button class="tool" data-action="auto" id="btn-auto" aria-pressed="false" title="自动播放 (A)"><i class="tool-dot"></i><span>自动</span></button>
+          <button class="tool" data-action="skip" id="btn-skip" aria-pressed="false" title="跳过当前片段（直接进入选项）"><span>跳过</span></button>
+          <button class="tool" data-action="backlog" title="回想 (B)"><span>回想</span></button>
+          <button class="tool" data-action="save" title="存档 (S)"><span>存档</span></button>
+          <button class="tool" data-action="load" title="读档 (L)"><span>读档</span></button>
+          <button class="tool" data-action="settings" title="设置"><span>设置</span></button>
+          <button class="tool" data-action="title" title="回到标题"><span>标题</span></button>
+          <button class="tool tool-only-mobile" data-action="menu-mobile" title="菜单"><span>≡</span></button>
+        </div>
+      </div>
+
+      <div class="player-controls" id="player-controls" hidden aria-label="播放控制">
+        <button class="pc-btn" id="pc-pause" type="button" title="暂停" aria-label="暂停">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14"></rect><rect x="14" y="5" width="4" height="14"></rect></svg>
+        </button>
+        <button class="pc-btn" id="pc-play" type="button" title="继续" aria-label="继续">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2 19 12 8 18.8Z"></path></svg>
+        </button>
+        <button class="pc-btn" id="pc-skip" type="button" title="跳过当前片段" aria-label="跳过">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5.2 15 12 6 18.8Z"></path><rect x="17" y="5" width="3" height="14"></rect></svg>
+        </button>
+      </div>
+
+      <div class="loading-veil" id="loading-veil" hidden><span class="spinner"></span><p>正在载入片段…</p></div>
+      <div class="autoplay-veil" id="autoplay-veil" hidden><button class="primary-btn" data-action="resume">点击继续</button></div>
+
+      <div class="toast" id="toast" role="status"></div>
+      <div class="click-layer" id="click-layer" aria-hidden="true"></div>
+    </div>
+  </section>
+
+  <div class="modal-root" id="modal-root"></div>
+  <div class="ending-root" id="ending-root" hidden></div>
+  <div class="deadend-root" id="deadend-root" hidden>
+    <div class="deadend-card">
+      <p class="deadend-kicker">END OF PATH</p>
+      <h2>剧情到这里结束了</h2>
+      <button class="primary-btn" type="button" data-deadend-return>返回</button>
+    </div>
+  </div>
+</div>
+
+<script src="data/story.js"></script>
+<script src="js/demo-build.js"></script>
+<script src="js/local-project.js"></script>
+<script src="js/logic.js"></script>
+<script src="js/storage.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,27 @@
+-- Smoke test: insert a minimal project, verify joins, then roll back.
+-- Run as FMV_EDITOR after db-setup.
+SET SERVEROUTPUT ON;
+
+INSERT INTO FMV_PROJECTS (PROJECT_ID, TITLE, SUBTITLE)
+VALUES ('smoke-project', 'Smoke Test', 'rollback only');
+
+INSERT INTO FMV_PROJECT_SETTINGS (PROJECT_ID, ENTRY_NODE_ID, RESOLUTION, FPS, ASPECT)
+VALUES ('smoke-project', 'smoke-node', '1920 x 1080', 24, '16:9');
+
+INSERT INTO FMV_NODES (NODE_ID, PROJECT_ID, NODE_TYPE, TITLE)
+VALUES ('smoke-node', 'smoke-project', 'scene', 'Smoke Scene');
+
+INSERT INTO FMV_NODE_MEDIA (NODE_ID, IN_POINT, OUT_POINT)
+VALUES ('smoke-node', 0, 8);
+
+INSERT INTO FMV_NODE_LAYOUT (NODE_ID, POS_X, POS_Y)
+VALUES ('smoke-node', 100, 100);
+
+SELECT p.PROJECT_ID, p.TITLE, s.ENTRY_NODE_ID, n.NODE_TYPE, m.POS_X, m.POS_Y
+FROM FMV_PROJECTS p
+JOIN FMV_PROJECT_SETTINGS s ON s.PROJECT_ID = p.PROJECT_ID
+JOIN FMV_NODES n ON n.PROJECT_ID = p.PROJECT_ID
+JOIN FMV_NODE_LAYOUT m ON m.NODE_ID = n.NODE_ID
+WHERE p.PROJECT_ID = 'smoke-project';
+
+ROLLBACK;

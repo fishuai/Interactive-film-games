@@ -1,0 +1,16 @@
+node_modules/
+.npm-cache/
+.chrome-profile/
+assets/_bg/
+editor-prototype/_downloads/
+editor-prototype/_downloads2/
+*.log
+.DS_Store
+
+dist/
+.env
+.env.*
+!.env.example
+*.fmvproj
+*.fmvproj.zip
+*.dmp

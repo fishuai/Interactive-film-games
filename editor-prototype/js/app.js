@@ -1,0 +1,4258 @@
+/**
+ * 通用影游编辑器 · 本地界面原型
+ * 数据保存在 localStorage；本地导入的视频 Blob 存在 IndexedDB。
+ * 没有后端，也不会写工程目录。
+ */
+(function () {
+  "use strict";
+
+  const SAMPLE_PROJECT = JSON.parse(JSON.stringify(window.MOCK_PROJECT || {}));
+  let P = null;
+
+  const STORAGE_KEY = "fmv.editor.project.v1";
+  const MEDIA_DB = "fmv.editor.media";
+  const MEDIA_STORE = "files";
+  let mediaDbPromise = null;
+
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+
+  const NODE_W = 236;
+  const NODE_H = 108;
+
+  const TYPE_LABEL = { scene: "SCENE", choice: "CHOICE", ending: "ENDING", if: "IF", switch: "SWITCH", branch_end: "BRANCH END" };
+  const PLAYTEST_VISITED_KEY = "fmv.visited.sceneIds.v2";
+  let playtestVisited = new Set();
+  try {
+    const saved = JSON.parse(localStorage.getItem(PLAYTEST_VISITED_KEY) || "[]");
+    if (Array.isArray(saved)) playtestVisited = new Set(saved);
+  } catch (_) {}
+
+  function savePlaytestVisited() {
+    try {
+      localStorage.setItem(PLAYTEST_VISITED_KEY, JSON.stringify([...playtestVisited]));
+    } catch (_) {}
+  }
+
+  function markPlaytestVisited(id) {
+    const node = getNode(id);
+    if (!node || node.type !== "scene" || playtestVisited.has(id)) return;
+    playtestVisited.add(id);
+    savePlaytestVisited();
+  }
+  const STATUS_LABEL = { approved: "已通过", review: "待审", draft: "草稿", blocked: "阻塞", todo: "待补" };
+  const ASSET_LABEL = { video: "视频", image: "图片", font: "字体", audio: "音频", ui: "UI" };
+
+  const state = {
+    view: "story",
+    selectedNode: null,
+    selectedAsset: null,
+    activeChapter: null,
+    inspectorTab: "node",
+    timelineOpen: false,
+    menuOpenedAt: 0,
+    zoom: 0.72,
+    pan: { x: 40, y: 100 },
+    sideQuery: "",
+    assetType: "all",
+    assetQuery: "",
+    playtest: null,
+    playtestAdvancing: false,
+    connect: null,
+    newNodeChapter: null,
+    newNodePosition: null,
+    pendingClipNode: null,
+    choiceSkinNode: null,
+    inspectorNodeId: null,
+    dbTimer: 0,
+    dbSaving: false,
+    dbDirty: false,
+    nextSourceId: null,
+    nextPort: null,
+    nextPosition: null,
+    nextMenuOpenedAt: 0,
+    addCounter: 1,
+    chapterCounter: 1,
+    importCounter: 1,
+    builds: [],
+    dirtyTimer: 0,
+  };
+
+  const drag = { node: null, pan: null };
+
+  // ------------------------------------------------------------- bootstrap
+
+  document.addEventListener("DOMContentLoaded", init);
+
+  async function init() {
+    let loaded = null;
+    let fromDatabase = false;
+    try {
+      const response = await fetch("/api/project", { cache: "no-store" });
+      if (response.ok) {
+        const remote = await response.json();
+        if (remote && remote.meta && Array.isArray(remote.nodes)) {
+          loaded = remote;
+          fromDatabase = true;
+        }
+      }
+    } catch (_) {
+      /* API unavailable: fall back to localStorage */
+    }
+    if (!loaded) loaded = loadProject();
+    P = loaded || createBlankProject();
+    normalizeLegacySceneDurations();
+    await hydrateLocalAssets();
+    saveProject();
+    state.selectedNode =
+      (P.nodes.find((n) => n.id === P.meta.settings.entry) || P.nodes[0] || {}).id || null;
+    state.activeChapter =
+      (selectedNode() && selectedNode().chapter) || (P.chapters[0] && P.chapters[0].id) || null;
+    const firstAsset = P.assets.find((a) => a.type === "video");
+    state.selectedAsset = firstAsset ? firstAsset.id : null;
+    $("#project-title").textContent = P.meta.title;
+    document.title = P.meta.title + " · 影游编辑器";
+    bindGlobal();
+    switchView("story", true);
+    setSaveStatus(fromDatabase ? "已从 Oracle 加载" : "已保存到本地", false);
+    requestAnimationFrame(() => {
+      if (P.nodes.length) fitView();
+      else applyTransform();
+    });
+    syncLocalToDatabase();
+  }
+
+  async function syncLocalToDatabase() {
+    try {
+      const current = await fetch("/api/project");
+      if (current.status === 404 && P.nodes.length) {
+        const saved = await fetch("/api/project", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(serializeProject()),
+        });
+        if (saved.ok) toast("当前工程已写入 Oracle 测试数据");
+      }
+    } catch (_) {
+      /* API unavailable: local editor still works */
+    }
+  }
+
+  // ------------------------------------------------------------- persistence
+
+  function createBlankProject() {
+    return {
+      meta: {
+        id: "untitled",
+        title: "未命名影游项目",
+        subtitle: "",
+        version: "0.1.0",
+        updatedAt: new Date().toISOString(),
+        schemaVersion: 1,
+        settings: { resolution: "1920 × 1080", fps: 24, entry: "", aspect: "16:9" },
+      },
+      chapters: [],
+      variables: [],
+      fields: [],
+      endings: [],
+      assets: [],
+      nodes: [],
+    };
+  }
+
+  function loadProject() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      const data = JSON.parse(raw);
+      if (!data || !data.meta || !Array.isArray(data.nodes)) return null;
+      data.chapters = data.chapters || [];
+      data.assets = data.assets || [];
+      data.endings = data.endings || [];
+      data.variables = data.variables || [];
+      data.fields = data.fields || [];
+      if (!data.fields.length && data.variables.length) {
+        data.fields = data.variables.map((variable) => ({
+          id: variable.name,
+          label: variable.name,
+          type: variable.type === "int" ? "number" : variable.type === "bool" ? "boolean" : variable.type === "enum" ? "enum" : "text",
+          default: variable.default,
+          options: variable.values || [],
+        }));
+      }
+      data.meta.settings = data.meta.settings || {};
+      return data;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function serializeProject() {
+    const clone = JSON.parse(JSON.stringify(P));
+    clone.meta.updatedAt = new Date().toISOString();
+    clone.assets = (clone.assets || []).map((asset) => {
+      if (asset.local) {
+        delete asset.file;
+      }
+      return asset;
+    });
+    return clone;
+  }
+
+  function saveProject() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeProject()));
+      setSaveStatus("已保存到本地", false);
+      return true;
+    } catch (err) {
+      setSaveStatus("保存失败：本地空间不足", true);
+      toast("保存失败：本地存储空间不足");
+      return false;
+    }
+  }
+
+  function setSaveStatus(text, dirty) {
+    const el = $("#save-state");
+    if (!el) return;
+    el.classList.toggle("is-dirty", Boolean(dirty));
+    el.querySelector("span").textContent = text;
+  }
+
+  async function saveToDatabase() {
+    saveProject();
+    clearTimeout(state.dbTimer);
+    setSaveStatus("正在保存到 Oracle…", true);
+    try {
+      const res = await fetch("/api/project", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(serializeProject()),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "保存失败");
+      setSaveStatus("已保存到 Oracle", false);
+      toast("已保存到 Oracle 数据库");
+    } catch (error) {
+      setSaveStatus("Oracle 保存失败", true);
+      toast("Oracle 保存失败：" + (error.message || error));
+    }
+  }
+
+  async function loadFromDatabase() {
+    setSaveStatus("正在读取 Oracle…", true);
+    try {
+      const res = await fetch("/api/project");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "数据库中没有工程");
+      P = data;
+      P.fields = P.fields || [];
+      P.assets = P.assets || [];
+      P.endings = P.endings || [];
+      P.chapters = P.chapters || [];
+      P.nodes = P.nodes || [];
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeProject()));
+      closeModal();
+      toast("已从 Oracle 加载工程");
+      location.reload();
+    } catch (error) {
+      setSaveStatus("Oracle 读取失败", true);
+      toast("Oracle 读取失败：" + (error.message || error));
+    }
+  }
+
+  function openMediaDB() {
+    if (mediaDbPromise) return mediaDbPromise;
+    mediaDbPromise = new Promise((resolve, reject) => {
+      if (!window.indexedDB) return reject(new Error("no indexeddb"));
+      const req = indexedDB.open(MEDIA_DB, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(MEDIA_STORE)) db.createObjectStore(MEDIA_STORE);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error("indexeddb error"));
+    });
+    return mediaDbPromise;
+  }
+
+  async function putMediaBlob(id, file) {
+    try {
+      const db = await openMediaDB();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(MEDIA_STORE, "readwrite");
+        tx.objectStore(MEDIA_STORE).put(file, id);
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+      });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function getMediaBlob(id) {
+    try {
+      const db = await openMediaDB();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(MEDIA_STORE, "readonly");
+        const req = tx.objectStore(MEDIA_STORE).get(id);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function hydrateLocalAssets() {
+    for (const asset of P.assets || []) {
+      if (!asset.local) continue;
+      if (asset.file && asset.file.indexOf("blob:") === 0) continue;
+      const blob = await getMediaBlob(asset.id);
+      if (blob) {
+        asset.file = URL.createObjectURL(blob);
+      } else {
+        asset.missing = true;
+      }
+    }
+  }
+
+  function bindGlobal() {
+    document.addEventListener("click", onGlobalClick);
+    document.addEventListener("keydown", onKeyDown);
+
+    $("#sidebar").addEventListener("click", onSidebarClick);
+    $("#sidebar").addEventListener("input", onSidebarInput);
+
+    const chapterSelect = $("#chapter-select");
+    if (chapterSelect) {
+      chapterSelect.addEventListener("change", () => centerChapter(chapterSelect.value));
+    }
+
+    const openPalette = (e) => {
+      if (e.target.closest(".node-card") || e.target.closest(".canvas-toolbar") ||
+          e.target.closest(".canvas-hint") || e.target.closest(".timeline") ||
+          e.target.closest(".chapter-frame-head")) return;
+      const point = clientToWorld(e.clientX, e.clientY);
+      openNodeMenuAt(e.clientX, e.clientY, point.x, point.y, state.activeChapter);
+    };
+
+    $("#canvas-viewport").addEventListener("dblclick", openPalette);
+    $("#canvas-viewport").addEventListener("click", (e) => {
+      if (e.detail === 2) openPalette(e);
+    });
+
+    const chapterLayer = $("#chapter-layer");
+    if (chapterLayer) {
+      chapterLayer.addEventListener("click", (e) => {
+        const head = e.target.closest(".chapter-frame-head");
+        const frame = head ? head.closest("[data-chapter-frame]") : null;
+        if (!frame) return;
+        e.stopPropagation();
+        closeNodeMenu();
+        centerChapter(frame.dataset.chapterFrame);
+      });
+    }
+
+    $("#node-layer").addEventListener("pointerdown", onNodePointerDown);
+    $("#canvas-viewport").addEventListener("pointerdown", onCanvasPointerDown);
+    $("#canvas-viewport").addEventListener("wheel", onWheel, { passive: false });
+
+    document.addEventListener("pointermove", onPointerMove);
+    document.addEventListener("pointerup", onPointerUp);
+
+    $("#inspector").addEventListener("click", onInspectorClick);
+    $("#inspector").addEventListener("input", onInspectorInput);
+    $("#inspector").addEventListener("change", onInspectorChange);
+
+    $("#modal-root").addEventListener("click", onModalClick);
+
+    const upload = $("#video-upload");
+    upload.addEventListener("change", () => {
+      const files = Array.from(upload.files || []);
+      upload.value = "";
+      importVideos(files);
+    });
+    upload.addEventListener("cancel", () => {
+      state.pendingClipNode = null;
+    });
+
+    const projectUpload = $("#project-upload");
+    projectUpload.addEventListener("change", () => {
+      const file = projectUpload.files && projectUpload.files[0];
+      projectUpload.value = "";
+      if (file) importProjectFile(file);
+    });
+
+    const skinUpload = $("#choice-skin-upload");
+    if (skinUpload) {
+      skinUpload.addEventListener("change", () => {
+        const file = skinUpload.files && skinUpload.files[0];
+        skinUpload.value = "";
+        if (file) importChoiceSkin(file);
+      });
+    }
+
+    $("#view-assets").addEventListener("input", (e) => {
+      if (e.target.id === "asset-search") {
+        state.assetQuery = e.target.value;
+        renderAssets();
+        const input = $("#asset-search");
+        if (input) {
+          input.focus();
+          input.setSelectionRange(input.value.length, input.value.length);
+        }
+      }
+    });
+
+    $("#view-assets").addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-asset-type]");
+      if (chip) {
+        state.assetType = chip.dataset.assetType;
+        renderAssets();
+        renderSidebar();
+      }
+    });
+
+    window.addEventListener("resize", () => {
+      if (state.view === "story") applyTransform();
+    });
+    window.addEventListener("pagehide", saveProject);
+    window.addEventListener("beforeunload", saveProject);
+  }
+
+  // ------------------------------------------------------------- helpers
+
+  const esc = (value) =>
+    String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    }[ch]));
+
+  const fmt = (n, digits) => Number(n || 0).toFixed(digits == null ? 1 : digits);
+  const getNode = (id) => P.nodes.find((n) => n.id === id) || null;
+  const getAsset = (id) => P.assets.find((a) => a.id === id) || null;
+  const getChapter = (id) => P.chapters.find((c) => c.id === id) || null;
+  const getClip = (node) => (node && node.clipId ? getAsset(node.clipId) : null);
+
+  function isPortraitMedia(asset) {
+    if (!asset) return false;
+    const width = Number(asset.width);
+    const height = Number(asset.height);
+    if (width > 0 && height > 0) return height > width;
+    const match = String(asset.resolution || "").match(/(\d+)\s*[×x]\s*(\d+)/);
+    return Boolean(match && Number(match[2]) > Number(match[1]));
+  }
+
+  function pointsToNode(node, targetId) {
+    if (!node || !targetId) return false;
+    return node.next === targetId ||
+      node.trueNext === targetId ||
+      node.falseNext === targetId ||
+      node.defaultNext === targetId ||
+      ((node.choice && node.choice.options) || []).some((option) => option.target === targetId) ||
+      (node.cases || []).some((item) => item.next === targetId);
+  }
+
+  function previousNodeFor(targetId) {
+    let id = targetId;
+    for (let guard = 0; guard < 30; guard++) {
+      const node = P.nodes.find((item) => pointsToNode(item, id));
+      if (!node) return null;
+      if (getClip(node) || node.type === "scene" || node.type === "ending") return node;
+      id = node.id;
+    }
+    return null;
+  }
+
+  function pathFromEntry(targetId) {
+    const start = P.meta.settings.entry || (P.nodes[0] && P.nodes[0].id);
+    if (!start || !targetId) return [];
+    const visited = new Set();
+    const walk = (id, path) => {
+      if (visited.has(id)) return null;
+      visited.add(id);
+      const nextPath = path.concat(id);
+      if (id === targetId) return nextPath;
+      const node = getNode(id);
+      if (!node) return null;
+      const targets = [];
+      if (node.next) targets.push(node.next);
+      if (node.trueNext) targets.push(node.trueNext);
+      if (node.falseNext) targets.push(node.falseNext);
+      if (node.defaultNext) targets.push(node.defaultNext);
+      ((node.choice && node.choice.options) || []).forEach((opt) => opt.target && targets.push(opt.target));
+      (node.cases || []).forEach((item) => item.next && targets.push(item.next));
+      if (node.returnTo) targets.push(node.returnTo);
+      for (const next of targets) {
+        const result = walk(next, nextPath);
+        if (result) return result;
+      }
+      return null;
+    };
+    return walk(start, []) || [];
+  }
+
+  function playtestTrailFor(targetId) {
+    const path = pathFromEntry(targetId);
+    const trail = path.length ? path : [targetId];
+    const lastChoice = [...trail].reverse().find((id) => {
+      const node = getNode(id);
+      return node && node.type === "choice";
+    }) || null;
+    return { trail, lastChoice };
+  }
+  const statusLabel = (s) => STATUS_LABEL[s] || s || "—";
+  const selectedNode = () => getNode(state.selectedNode);
+
+  function nextId(prefix, values) {
+    let i = 1;
+    const set = new Set(values);
+    while (set.has(prefix + i)) i += 1;
+    return prefix + i;
+  }
+
+  const nextNodeId = () => nextId("n_new_", P.nodes.map((n) => n.id));
+  const nextChapterId = () => nextId("ch_", P.chapters.map((c) => c.id));
+  const nextEndingId = () => nextId("e_", P.endings.map((e) => e.id));
+  const nextClipId = () => nextId("clip_local_", P.assets.map((a) => a.id));
+
+  function nodeCountByChapter(chapterId) {
+    return P.nodes.filter((n) => n.chapter === chapterId).length;
+  }
+
+  function normalizeLegacySceneDurations() {
+    P.chapters = [];
+    P.nodes.forEach((node) => {
+      node.chapter = null;
+      if (!node.code) {
+        node.code = node.title || node.id;
+        node.title = "";
+      }
+      delete node.owner;
+      delete node.note;
+      delete node.lines;
+      if (node.type === "choice") {
+        node.in = 0;
+        node.out = 0;
+        node.clipId = null;
+        return;
+      }
+      if (node.type !== "scene" || !node.clipId) return;
+      const asset = P.assets.find((item) => item.id === node.clipId);
+      const full = Number(asset && asset.duration) || 0;
+      if (full > 8 && Number(node.in) === 0 && Math.abs(Number(node.out) - 8) < 0.02) {
+        node.out = full;
+      }
+    });
+  }
+
+  function durationOf(node) {
+    if (node && node.type === "choice") return 0;
+    return Math.max(0.1, Number(node.out) - Number(node.in));
+  }
+
+  function totalDuration() {
+    return P.nodes.reduce((sum, n) => sum + durationOf(n), 0);
+  }
+
+  function markDirty() {
+    setSaveStatus("保存中…", true);
+    clearTimeout(state.dirtyTimer);
+    state.dirtyTimer = setTimeout(() => {
+      saveProject();
+      scheduleDbSave();
+    }, 350);
+  }
+
+  function scheduleDbSave(delay) {
+    state.dbDirty = true;
+    clearTimeout(state.dbTimer);
+    state.dbTimer = setTimeout(pushProjectToDatabase, delay == null ? 1200 : delay);
+  }
+
+  async function pushProjectToDatabase() {
+    if (state.dbSaving) return;
+    state.dbSaving = true;
+    state.dbDirty = false;
+    try {
+      const response = await fetch("/api/project", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(serializeProject()),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Oracle 同步失败");
+      setSaveStatus("已自动保存到 Oracle", false);
+    } catch (error) {
+      setSaveStatus("本地已保存 · Oracle 同步失败", true);
+    } finally {
+      state.dbSaving = false;
+      if (state.dbDirty) scheduleDbSave(500);
+    }
+  }
+
+  function toast(text) {
+    const el = $("#toast");
+    el.textContent = text;
+    el.classList.add("is-on");
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(() => el.classList.remove("is-on"), 1900);
+  }
+
+  // ------------------------------------------------------------- validation
+
+  function getIssues() {
+    const issues = [];
+    const nodeIds = new Set(P.nodes.map((n) => n.id));
+
+    P.nodes.forEach((node) => {
+      const clip = getClip(node);
+      const dur = durationOf(node);
+      const isLogic = node.type === "if" || node.type === "switch";
+      const isChoice = node.type === "choice";
+      if (!isLogic && !isChoice && !clip) {
+        issues.push({
+          severity: "error",
+          nodeId: node.id,
+          title: "节点没有绑定视频素材",
+          detail: node.id + " · 请从素材库选择一个 clip",
+        });
+      } else if (!isLogic && !isChoice && clip && clip.duration + 0.05 < dur) {
+        issues.push({
+          severity: "error",
+          nodeId: node.id,
+          title: "出点超过素材实际时长",
+          detail: node.id + " · 节点 " + fmt(dur) + "s / 素材 " + fmt(clip.duration) + "s",
+        });
+      } else if (!isLogic && clip && clip.duration - dur > 5) {
+        issues.push({
+          severity: "warn",
+          nodeId: node.id,
+          title: "素材比节点时长多 " + fmt(clip.duration - dur) + "s",
+          detail: node.id + " · 确认是否只使用前 " + fmt(dur) + "s",
+        });
+      }
+
+      if (node.type === "choice") {
+        const options = (node.choice && node.choice.options) || [];
+        if (!options.length) {
+          issues.push({ severity: "error", nodeId: node.id, title: "选项节点没有任何选项", detail: node.id });
+        }
+        options.forEach((opt) => {
+          if (!opt.target || !nodeIds.has(opt.target)) {
+            issues.push({
+              severity: "error",
+              nodeId: node.id,
+              title: "选项没有指向有效节点",
+              detail: node.id + " · " + (opt.text || "未命名选项"),
+            });
+          }
+          if (opt.require && opt.require.status === "todo") {
+            issues.push({
+              severity: "warn",
+              nodeId: node.id,
+              title: "条件仅标注，尚未接入逻辑",
+              detail: node.id + " · " + (opt.require.label || "未命名条件"),
+            });
+          }
+        });
+      }
+
+      if (node.type === "scene" && !node.next) {
+        issues.push({ severity: "error", nodeId: node.id, title: "场景没有下一节点", detail: node.id });
+      }
+
+      if (node.type === "if") {
+        if (!node.condition || !(node.condition.rules || []).length) {
+          issues.push({ severity: "warn", nodeId: node.id, title: "IF 节点没有条件规则", detail: node.id });
+        }
+        if (!node.trueNext || !nodeIds.has(node.trueNext)) {
+          issues.push({ severity: "error", nodeId: node.id, title: "IF 的真分支没有连接", detail: node.id });
+        }
+        if (!node.falseNext || !nodeIds.has(node.falseNext)) {
+          issues.push({ severity: "error", nodeId: node.id, title: "IF 的假分支没有连接", detail: node.id });
+        }
+      }
+
+      if (node.type === "switch") {
+        const cases = node.cases || [];
+        if (!cases.length) {
+          issues.push({ severity: "warn", nodeId: node.id, title: "Switch 没有任何 case", detail: node.id });
+        }
+        cases.forEach((item, index) => {
+          if (!item.next || !nodeIds.has(item.next)) {
+            issues.push({ severity: "error", nodeId: node.id, title: "Switch 第 " + (index + 1) + " 路没有连接", detail: item.label || "" });
+          }
+        });
+        if (!node.defaultNext || !nodeIds.has(node.defaultNext)) {
+          issues.push({ severity: "warn", nodeId: node.id, title: "Switch 没有 default 分支", detail: node.id });
+        }
+      }
+
+      if (node.type === "ending") {
+        const ending = P.endings.find((e) => e.id === node.ending);
+        if (!ending) {
+          issues.push({ severity: "error", nodeId: node.id, title: "结局节点没有有效结局 ID", detail: node.id });
+        } else if (!ending.image) {
+          issues.push({
+            severity: "warn",
+            nodeId: node.id,
+            title: "结局「" + ending.title + "」缺少解锁插画",
+            detail: node.id + " · 图鉴里会显示占位图",
+          });
+        }
+      }
+    });
+
+    // reachability
+    const seen = new Set();
+    const queue = [P.meta.settings.entry];
+    while (queue.length) {
+      const id = queue.shift();
+      if (!id || seen.has(id)) continue;
+      const node = getNode(id);
+      if (!node) continue;
+      seen.add(id);
+      if (node.next) queue.push(node.next);
+      if (node.trueNext) queue.push(node.trueNext);
+      if (node.falseNext) queue.push(node.falseNext);
+      if (node.defaultNext) queue.push(node.defaultNext);
+      (node.cases || []).forEach((item) => {
+        if (item.next) queue.push(item.next);
+      });
+      ((node.choice && node.choice.options) || []).forEach((opt) => {
+        if (opt.target) queue.push(opt.target);
+      });
+    }
+    P.nodes.forEach((node) => {
+      if (!seen.has(node.id)) {
+        issues.push({
+          severity: "warn",
+          nodeId: node.id,
+          title: "节点从入口不可达",
+          detail: node.id + " · 没有任何连线指向它",
+        });
+      }
+    });
+
+    // unreferenced endings
+    P.endings.forEach((ending) => {
+      if (!P.nodes.some((n) => n.type === "ending" && n.ending === ending.id)) {
+        issues.push({
+          severity: "warn",
+          nodeId: null,
+          title: "结局「" + ending.title + "」没有被任何节点使用",
+          detail: ending.id,
+        });
+      }
+    });
+
+    return issues;
+  }
+
+  function issuesForNode(nodeId) {
+    return getIssues().filter((i) => i.nodeId === nodeId);
+  }
+
+  // ------------------------------------------------------------- top / view
+
+  function renderTop() {
+    const issues = getIssues();
+    const badge = $("#issue-count");
+    badge.textContent = String(issues.length);
+    badge.style.display = issues.length ? "" : "none";
+    $("#project-title").textContent = P.meta.title;
+    const select = $("#chapter-select");
+    if (select) {
+      const current = state.activeChapter || (P.chapters[0] && P.chapters[0].id) || "";
+      select.innerHTML =
+        (P.chapters.length ? "" : '<option value="">未分章</option>') +
+        P.chapters
+          .map((chapter) => {
+            const count = P.nodes.filter((node) => node.chapter === chapter.id).length;
+            return '<option value="' + esc(chapter.id) + '">' + esc(chapter.title) + " · " + count + "</option>";
+          })
+          .join("");
+      if (current) select.value = current;
+    }
+  }
+
+  function switchView(view, silent) {
+    state.view = view;
+    $$("#wb-rail .rail-btn[data-view]").forEach((tab) => {
+      tab.classList.toggle("is-active", tab.dataset.view === view);
+    });
+    if (view === "assets" && !state.selectedAsset) {
+      state.selectedAsset = "clip_rooftop";
+    }
+    renderAll();
+    if (!silent && view === "story") {
+      requestAnimationFrame(() => applyTransform());
+    }
+  }
+
+  function renderAll() {
+    renderTop();
+    renderSidebar();
+    renderMain();
+    renderInspector();
+  }
+
+  function renderMain() {
+    const views = { story: $("#view-story"), assets: $("#view-assets"), build: $("#view-build") };
+    Object.keys(views).forEach((key) => {
+      views[key].hidden = state.view !== key;
+    });
+    if (state.view === "story") {
+      renderCanvas();
+      renderTimeline();
+    } else if (state.view === "assets") {
+      renderAssets();
+    } else if (state.view === "build") {
+      renderBuild();
+    }
+  }
+
+  // ------------------------------------------------------------- sidebar
+
+  function renderSidebar() {
+    const sidebar = $("#sidebar");
+    if (state.view === "story") renderStorySidebar(sidebar);
+    else if (state.view === "assets") renderAssetSidebar(sidebar);
+    else renderBuildSidebar(sidebar);
+  }
+
+  function renderStorySidebar(sidebar) {
+    const query = state.sideQuery.trim().toLowerCase();
+    const nodes = P.nodes.filter((n) => !query || n.title.toLowerCase().includes(query) || n.id.toLowerCase().includes(query));
+    sidebar.innerHTML =
+      '<div class="side-head"><div><h2>项目结构</h2><span class="sub">' +
+      P.nodes.length + " 节点</span></div>" +
+      '<div class="side-actions">' +
+      '<button class="side-btn primary" data-side-action="add-node" title="新建节点">＋节点</button>' +
+      "</div></div>" +
+      '<div class="side-search"><input id="side-search" placeholder="搜索节点 / ID" value="' + esc(state.sideQuery) + '"></div>' +
+      '<div class="side-scroll"><div class="chapter-block">' +
+      (nodes.length
+        ? nodes.map((node) => {
+            const issue = issuesForNode(node.id).length > 0;
+            return (
+              '<button class="tree-node' + (node.id === state.selectedNode ? " is-active" : "") +
+              '" data-node="' + esc(node.id) + '" data-type="' + esc(node.type) + '">' +
+              '<span class="tree-icon">' + (node.type === "choice" ? "◇" : node.type === "ending" || node.type === "branch_end" ? "■" : "▤") + "</span>" +
+              '<span class="tree-body"><span class="tree-title">' + esc(node.code || node.id) + "</span>" +
+              '<span class="tree-code">' + esc(node.id) + "</span></span>" +
+              '<span class="status-dot ' + esc(node.status) + '" title="' + esc(statusLabel(node.status)) + '"></span>' +
+              "</button>"
+            );
+          }).join("")
+        : '<div class="empty-chapter">没有匹配的节点</div>') +
+      "</div></div>";
+  }
+
+  function renderAssetSidebar(sidebar) {
+    const counts = { all: P.assets.length, video: 0, image: 0, font: 0, audio: 0, ui: 0 };
+    P.assets.forEach((a) => { counts[a.type] = (counts[a.type] || 0) + 1; });
+    const cats = [
+      ["all", "全部素材"],
+      ["video", "视频"],
+      ["image", "图片 / UI 图"],
+      ["font", "字体"],
+      ["audio", "音频"],
+      ["ui", "界面组件"],
+    ];
+    sidebar.innerHTML =
+      '<div class="side-head"><div><h2>素材库</h2><span class="sub">' + P.assets.length + " 个资产 · 本地引用</span></div></div>" +
+      '<div class="cat-list">' +
+      cats
+        .map(
+          ([id, label]) =>
+            '<button class="cat-item' + (state.assetType === id ? " is-active" : "") +
+            '" data-asset-type="' + id + '"><span style="font-family:var(--ui);font-size:11px">' + label + "</span><span>" +
+            (counts[id] || 0) + "</span></button>"
+        )
+        .join("") +
+      "</div>" +
+      '<div class="side-note"><b>原型说明</b><br>视频、封面、字体、UI 都只存路径和元数据；真实编辑器里只缓存缩略图和波形，不把视频复制进数据库。</div>' +
+      '<div class="side-stats"><div><span>视频</span><b>' + counts.video + "</b></div><div><span>图片</span><b>" +
+      counts.image + "</b></div><div><span>其他</span><b>" + (counts.font + counts.audio + counts.ui) + "</b></div></div>";
+  }
+
+  function renderBuildSidebar(sidebar) {
+    const issues = getIssues();
+    sidebar.innerHTML =
+      '<div class="side-head"><div><h2>打包</h2><span class="sub">Netlify 静态站</span></div></div>' +
+      '<div class="cat-list">' +
+      '<button class="cat-item is-active"><span style="font-family:var(--ui);font-size:11px">打包概览</span><span>' + issues.length + "</span></button>" +
+      '<button class="cat-item"><span style="font-family:var(--ui);font-size:11px">目标</span><span>Netlify</span></button>' +
+      '<button class="cat-item"><span style="font-family:var(--ui);font-size:11px">历史</span><span>' + state.builds.length + "</span></button>" +
+      "</div>" +
+      '<div class="side-note"><b>拖拽发布</b><br>点击“打包”会在本地生成 zip，可直接拖到 https://app.netlify.com/drop。</div>' +
+      '<div class="side-stats"><div><span>版本</span><b>0.1.0</b></div><div><span>节点</span><b>' + P.nodes.length +
+      "</b></div><div><span>问题</span><b>" + issues.length + "</b></div></div>";
+  }
+
+  // ------------------------------------------------------------- canvas
+
+  function nodePorts(node) {
+    if (node.type === "if") {
+      return [
+        { id: "true", label: "真 / TRUE", short: "真", next: node.trueNext, conditional: true },
+        { id: "false", label: "假 / FALSE", short: "假", next: node.falseNext, conditional: true },
+      ];
+    }
+    if (node.type === "switch") {
+      const cases = (node.cases || []).map((item, index) => ({
+        id: item.id || "case_" + (index + 1),
+        label: item.label || "Case " + (index + 1),
+        short: String(index + 1),
+        next: item.next,
+        conditional: true,
+      }));
+      return cases.concat([{ id: "default", label: "默认 / DEFAULT", short: "默认", next: node.defaultNext, conditional: true }]);
+    }
+    return [{ id: "out", label: node.type === "choice" ? "新增选项" : "下一节点", short: "", next: node.next, conditional: false }];
+  }
+
+  function conditionRuleCount(condition) {
+    return (condition && condition.rules ? condition.rules.length : 0) + (condition && condition.groups ? condition.groups.reduce((sum, group) => sum + ((group.rules || []).length), 0) : 0);
+  }
+
+  function conditionSummary(condition) {
+    if (!condition) return "";
+    const count = conditionRuleCount(condition);
+    if (count) return count + " 条条件";
+    if (condition.expr) return condition.expr;
+    return "未配置条件";
+  }
+
+  function renderChapterFrames() {
+    const layer = $("#chapter-layer");
+    if (!layer) return;
+    layer.innerHTML = P.chapters
+      .map((chapter) => {
+        const nodes = P.nodes.filter((node) => node.chapter === chapter.id);
+        if (!nodes.length) {
+          if (chapter.id !== state.activeChapter) return "";
+          return (
+            '<div class="chapter-frame is-empty' + (chapter.id === state.activeChapter ? " is-active" : "") +
+            '" data-chapter-frame="' + esc(chapter.id) + '" style="left:40px;top:40px;width:340px;height:190px">' +
+            '<div class="chapter-frame-head"><span>CHAPTER</span><b>' + esc(chapter.title) + '</b><small>空章节</small></div></div>'
+          );
+        }
+        const minX = Math.min(...nodes.map((n) => n.x)) - 42;
+        const minY = Math.min(...nodes.map((n) => n.y)) - 70;
+        const maxX = Math.max(...nodes.map((n) => n.x + NODE_W)) + 42;
+        const maxY = Math.max(...nodes.map((n) => n.y + NODE_H)) + 42;
+        return (
+          '<div class="chapter-frame' + (chapter.id === state.activeChapter ? " is-active" : "") +
+          '" data-chapter-frame="' + esc(chapter.id) + '" style="left:' + minX + "px;top:" + minY + "px;width:" +
+          (maxX - minX) + "px;height:" + (maxY - minY) + 'px">' +
+          '<div class="chapter-frame-head"><span>CHAPTER</span><b>' + esc(chapter.title) + '</b><small>' + nodes.length + ' 节点</small></div></div>'
+        );
+      })
+      .join("");
+  }
+
+  function centerChapter(chapterId) {
+    state.activeChapter = chapterId || null;
+    const node = P.nodes.find((item) => item.chapter === state.activeChapter);
+    renderTop();
+    renderChapterFrames();
+    if (node) centerNode(node.id, true);
+  }
+
+  function renderCanvas() {
+    const layer = $("#node-layer");
+    renderChapterFrames();
+    if (!P.nodes.length) {
+      const vp = $("#canvas-viewport").getBoundingClientRect();
+      const cx = (vp.width / 2 - state.pan.x) / state.zoom;
+      const cy = (vp.height / 2 - state.pan.y) / state.zoom;
+      layer.innerHTML =
+        '<div class="empty-canvas" style="left:' + cx + "px;top:" + cy + 'px"><b>还没有剧情节点</b><span>点左上角「＋节点」开始；也可以先导入视频。</span></div>';
+      renderEdges();
+      applyTransform();
+      return;
+    }
+    layer.innerHTML = P.nodes
+      .map((node) => {
+        const clip = getClip(node);
+        const portrait = isPortraitMedia(clip);
+        const issue = issuesForNode(node.id).length > 0;
+        const selected = node.id === state.selectedNode;
+        const thumb = clip && (clip.poster || clip.file)
+          ? ' style="background-image:url(&quot;' + esc(clip.poster || clip.file) + '&quot;)"'
+          : "";
+        const ports = nodePorts(node);
+        const outPorts = ports
+          .map((port, index) => {
+            const top = 32 + index * (ports.length > 2 ? 20 : 30);
+            return '<span class="port out' + (port.conditional ? " is-conditional" : "") +
+              '" data-port="' + esc(port.id) + '" title="' + esc(port.label) + '" style="top:' + top + 'px"></span>' +
+              '<span class="port-label" style="top:' + (top - 6) + 'px">' + esc(port.short || port.label) + "</span>";
+          })
+          .join("");
+        return (
+          '<article class="node-card type-' + esc(node.type) + (selected ? " is-selected" : "") + (portrait ? " is-portrait" : "") +
+          '" data-node="' + esc(node.id) + '" data-chapter="' + esc(node.chapter || "") +
+          '" data-type="' + esc(node.type) + '" style="left:' + node.x + "px;top:" + node.y + 'px">' +
+          '<span class="port in" data-port="in" title="输入"></span>' + outPorts +
+          '<div class="node-thumb' + (thumb ? "" : " no-thumb") + (portrait ? " is-portrait" : "") + (node.type === "if" || node.type === "switch" ? " is-logic" : "") + '"' + thumb + ">" +
+          '<span class="node-type">' + TYPE_LABEL[node.type] + "</span>" +
+          (issue ? '<span class="node-warning" title="有校验问题">!</span>' : "") +
+          '<span class="node-logic-mark">' + (node.type === "if" ? "IF" : node.type === "switch" ? "⇄" : "") + "</span>" +
+          "</div>" +
+          '<div class="node-body">' +
+          '<div class="node-title-row"><span class="node-title">' + esc(node.code || node.id) + "</span>" +
+          '<span class="status-dot ' + esc(node.status) + '"></span></div>' +
+          '<div class="node-meta"><span class="node-code">' + esc(node.id) + "</span><span class=\"node-dur\">" +
+          (node.type === "if" || node.type === "switch" || node.type === "branch_end" ? "logic" : fmt(durationOf(node)) + "s") + "</span></div>" +
+          '<div class="node-sub">' + nodeSub(node, clip) + "</div>" +
+          "</div></article>"
+        );
+      })
+      .join("");
+    renderEdges();
+    applyTransform();
+  }
+
+  function nodeSub(node, clip) {
+    if (node.type === "if") {
+      const cond = node.condition ? conditionSummary(node.condition) : "未配置条件";
+      return esc(cond + " · 真/假");
+    }
+    if (node.type === "switch") {
+      const cases = (node.cases || []).length;
+      return esc(cases + " 个 case + 默认");
+    }
+    if (node.type === "choice") {
+      const options = (node.choice && node.choice.options) || [];
+      const cond = options.filter((o) => o.require || o.condition).length;
+      return esc(options.length + " 个选项" + (cond ? " · 条件 " + cond : ""));
+    }
+    if (node.type === "ending") {
+      const ending = P.endings.find((e) => e.id === node.ending);
+      return esc(ending ? ending.rank : "未配置结局");
+    }
+    if (node.type === "branch_end") {
+      return esc(node.returnTo ? "回连 · " + node.returnTo : "选择回连节点");
+    }
+    if (!clip) return '<span class="warn">未绑定素材</span>';
+    if (clip.duration + 0.05 < durationOf(node)) {
+      return '<span class="warn">出点超界</span>';
+    }
+    return esc(clip.name + " · " + fmt(clip.duration) + "s");
+  }
+
+  function getEdges() {
+    const edges = [];
+    P.nodes.forEach((node) => {
+      if (node.type === "if") {
+        if (node.trueNext) {
+          edges.push({ from: node.id, port: "true", to: node.trueNext, label: "真", conditional: true, logic: true });
+        }
+        if (node.falseNext) {
+          edges.push({ from: node.id, port: "false", to: node.falseNext, label: "假", conditional: true, logic: true });
+        }
+        return;
+      }
+      if (node.type === "switch") {
+        (node.cases || []).forEach((item, index) => {
+          if (item.next) {
+            edges.push({
+              from: node.id,
+              port: item.id || "case_" + (index + 1),
+              to: item.next,
+              label: item.label || "Case " + (index + 1),
+              conditional: true,
+              logic: true,
+            });
+          }
+        });
+        if (node.defaultNext) {
+          edges.push({ from: node.id, port: "default", to: node.defaultNext, label: "默认", conditional: true, logic: true });
+        }
+        return;
+      }
+      if (node.type === "branch_end" && node.returnTo) {
+        edges.push({ from: node.id, port: "return", to: node.returnTo, label: "分支回连", dashed: true });
+      }
+      if (node.next) {
+        edges.push({
+          from: node.id,
+          port: "out",
+          to: node.next,
+          label: conditionSummary(node.nextCondition),
+          conditional: Boolean(node.nextCondition),
+          status: node.nextCondition ? node.nextCondition.status : null,
+        });
+      }
+      ((node.choice && node.choice.options) || []).forEach((opt) => {
+        if (opt.target) {
+          edges.push({
+            from: node.id,
+            port: "out",
+            to: opt.target,
+            label: opt.text,
+            conditional: Boolean(opt.require || opt.condition),
+            status: opt.require ? opt.require.status : null,
+          });
+        }
+      });
+    });
+    return edges;
+  }
+
+  function portY(node, portId) {
+    const ports = nodePorts(node);
+    const index = Math.max(0, ports.findIndex((port) => port.id === portId));
+    return 32 + index * (ports.length > 2 ? 20 : 30);
+  }
+
+  function renderEdges() {
+    const svg = $("#edge-layer");
+    let html =
+      '<defs><marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">' +
+      '<path d="M0,0 L7,3.5 L0,7" fill="#3a5057"></path></marker>' +
+      '<marker id="arrow-true" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7" fill="#6fb99a"></path></marker>' +
+      '<marker id="arrow-false" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7" fill="#b86e66"></path></marker>' +
+      "</defs>";
+    getEdges().forEach((edge) => {
+      const from = getNode(edge.from);
+      const to = getNode(edge.to);
+      if (!from || !to) return;
+      const sx = from.x + NODE_W;
+      const sy = from.y + (edge.port ? portY(from, edge.port) : 54);
+      const ex = to.x;
+      const ey = to.y + 54;
+      const curve = Math.max(55, Math.abs(ex - sx) * 0.45);
+      const d = "M " + sx + " " + sy + " C " + (sx + curve) + " " + sy + ", " + (ex - curve) + " " + ey + ", " + ex + " " + ey;
+      const active = edge.from === state.selectedNode || edge.to === state.selectedNode;
+      const marker = edge.port === "true" ? "arrow-true" : edge.port === "false" ? "arrow-false" : "arrow";
+      html += '<path class="edge-path' + (active ? " is-active" : "") + (edge.conditional ? " is-conditional" : "") +
+        (edge.logic ? " is-logic" : "") + (edge.dashed ? " is-dashed" : "") +
+        '" d="' + d + '" marker-end="url(#' + marker + ')"></path>';
+
+      if (edge.label) {
+        const mx = (sx + ex) / 2;
+        const my = (sy + ey) / 2 - 7;
+        const text = edge.label.length > 14 ? edge.label.slice(0, 13) + "…" : edge.label;
+        const width = Math.min(150, 14 + text.length * 7.2);
+        html +=
+          '<g class="edge-label' + (edge.conditional ? " is-conditional" : "") + '">' +
+          '<rect x="' + (mx - width / 2) + '" y="' + (my - 8) + '" width="' + width + '" height="16" rx="2"></rect>' +
+          (edge.conditional ? '<circle class="cond-dot" cx="' + (mx - width / 2 + 6) + '" cy="' + my + '" r="2"></circle>' : "") +
+          '<text x="' + (mx + (edge.conditional ? 4 : 0)) + '" y="' + (my + 3) + '" text-anchor="middle">' + esc(text) + "</text></g>";
+      }
+    });
+    svg.innerHTML = html;
+  }
+
+  function applyTransform() {
+    const world = $("#canvas-world");
+    if (!world) return;
+    world.style.transform = "translate(" + state.pan.x + "px," + state.pan.y + "px) scale(" + state.zoom + ")";
+    $("#zoom-label").textContent = Math.round(state.zoom * 100) + "%";
+  }
+
+  function centerNode(id, smooth) {
+    const node = getNode(id);
+    const viewport = $("#canvas-viewport");
+    if (!node || !viewport) return;
+    const rect = viewport.getBoundingClientRect();
+    state.pan.x = rect.width / 2 - (node.x + NODE_W / 2) * state.zoom;
+    state.pan.y = rect.height / 2 - (node.y + NODE_H / 2) * state.zoom;
+    applyTransform();
+  }
+
+  function zoomBy(factor) {
+    const viewport = $("#canvas-viewport");
+    if (!viewport) return;
+    const rect = viewport.getBoundingClientRect();
+    const mx = rect.width / 2;
+    const my = rect.height / 2;
+    const wx = (mx - state.pan.x) / state.zoom;
+    const wy = (my - state.pan.y) / state.zoom;
+    state.zoom = Math.max(0.35, Math.min(1.6, state.zoom * factor));
+    state.pan.x = mx - wx * state.zoom;
+    state.pan.y = my - wy * state.zoom;
+    applyTransform();
+  }
+
+  function fitView() {
+    const viewport = $("#canvas-viewport");
+    if (!viewport) return;
+    const rect = viewport.getBoundingClientRect();
+    if (!P.nodes.length) return;
+    const minX = Math.min(...P.nodes.map((n) => n.x)) - 40;
+    const maxX = Math.max(...P.nodes.map((n) => n.x + NODE_W)) + 40;
+    const minY = Math.min(...P.nodes.map((n) => n.y)) - 40;
+    const maxY = Math.max(...P.nodes.map((n) => n.y + NODE_H)) + 40;
+    const z = Math.max(0.35, Math.min(1.2, Math.min((rect.width - 50) / (maxX - minX), (rect.height - 60) / (maxY - minY))));
+    state.zoom = z;
+    state.pan.x = (rect.width - (maxX - minX) * z) / 2 - minX * z;
+    state.pan.y = (rect.height - (maxY - minY) * z) / 2 - minY * z;
+    applyTransform();
+  }
+
+  // ------------------------------------------------------------- canvas input
+
+  function onNodePointerDown(e) {
+    const card = e.target.closest(".node-card");
+    if (!card || e.button !== 0) return;
+    e.stopPropagation();
+    const node = getNode(card.dataset.node);
+    if (!node) return;
+    const portEl = e.target.closest(".port.out");
+    if (portEl) {
+      startConnection(node, e, portEl.dataset.port);
+      return;
+    }
+    if (e.target.closest(".port.in")) return;
+    selectNode(node.id, false, true);
+    $$("#node-layer .node-card").forEach((el) => {
+      el.classList.toggle("is-selected", el.dataset.node === node.id);
+    });
+    renderEdges();
+    drag.node = {
+      id: node.id,
+      card: card,
+      startX: e.clientX,
+      startY: e.clientY,
+      nodeX: node.x,
+      nodeY: node.y,
+      moved: false,
+    };
+    card.classList.add("is-dragging");
+    try { card.setPointerCapture(e.pointerId); } catch (_) {}
+  }
+
+  function startConnection(node, e, portId) {
+    if (node.type === "ending") {
+      toast("结局节点没有输出，不能再连线");
+      return;
+    }
+    state.connect = { from: node.id, port: portId || "out", startX: e.clientX, startY: e.clientY };
+    const layer = $("#edge-layer");
+    const old = layer.querySelector("#temp-edge");
+    if (old) old.remove();
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("id", "temp-edge");
+    path.setAttribute("class", "edge-path temp");
+    layer.appendChild(path);
+    $("#canvas-viewport").classList.add("is-connecting");
+    updateTempConnection(e.clientX, e.clientY);
+  }
+
+  function clientToWorld(clientX, clientY) {
+    const rect = $("#canvas-viewport").getBoundingClientRect();
+    return {
+      x: (clientX - rect.left - state.pan.x) / state.zoom,
+      y: (clientY - rect.top - state.pan.y) / state.zoom,
+    };
+  }
+
+  function updateTempConnection(clientX, clientY) {
+    if (!state.connect) return;
+    const from = getNode(state.connect.from);
+    const path = $("#temp-edge");
+    if (!from || !path) return;
+    const point = clientToWorld(clientX, clientY);
+    const sx = from.x + NODE_W;
+    const sy = from.y + portY(from, state.connect.port);
+    const curve = Math.max(50, Math.abs(point.x - sx) * 0.4);
+    path.setAttribute(
+      "d",
+      "M " + sx + " " + sy + " C " + (sx + curve) + " " + sy + ", " + (point.x - curve) + " " + point.y + ", " + point.x + " " + point.y
+    );
+    const targetEl = document.elementFromPoint(clientX, clientY);
+    const card = targetEl ? targetEl.closest(".node-card") : null;
+    $$("#node-layer .node-card").forEach((el) => {
+      el.classList.toggle("is-connect-target", Boolean(card) && el === card && el.dataset.node !== from.id);
+    });
+  }
+
+  function finishConnection(clientX, clientY) {
+    if (!state.connect) return;
+    const from = getNode(state.connect.from);
+    const targetEl = document.elementFromPoint(clientX, clientY);
+    const card = targetEl ? targetEl.closest(".node-card") : null;
+    const targetId = card ? card.dataset.node : null;
+    if (from && targetId && targetId !== from.id) {
+      connectNodes(from.id, targetId, state.connect.port);
+    } else if (!card) {
+      const rect = $("#canvas-viewport").getBoundingClientRect();
+      const inside =
+        clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom &&
+        (!targetEl || (!targetEl.closest(".canvas-toolbar") && !targetEl.closest(".canvas-legend")));
+      if (inside) {
+        const point = clientToWorld(clientX, clientY);
+        openNextTypeMenuAt(
+          clientX,
+          clientY,
+          from,
+          state.connect.port,
+          point.x - NODE_W / 2,
+          point.y - NODE_H / 2
+        );
+      }
+    } else {
+      toast("不能连接到节点自身");
+    }
+    clearConnection();
+  }
+
+  function clearConnection() {
+    state.connect = null;
+    const path = $("#temp-edge");
+    if (path) path.remove();
+    $("#canvas-viewport").classList.remove("is-connecting");
+    $$("#node-layer .node-card").forEach((el) => el.classList.remove("is-connect-target"));
+  }
+
+  function connectNodes(fromId, toId, portId) {
+    const from = getNode(fromId);
+    const to = getNode(toId);
+    if (!from || !to) return;
+    if (from.type === "ending") {
+      toast("结局节点没有输出");
+      return;
+    }
+    if (from.type === "if") {
+      if (portId === "false") from.falseNext = toId;
+      else from.trueNext = toId;
+      toast("IF " + (portId === "false" ? "假" : "真") + " → " + to.title);
+    } else if (from.type === "switch") {
+      if (portId === "default") from.defaultNext = toId;
+      else {
+        const item = (from.cases || []).find((entry) => entry.id === portId);
+        if (item) item.next = toId;
+      }
+      toast("Switch 输出 → " + to.title);
+    } else if (from.type === "choice") {
+      if (!from.choice) from.choice = { prompt: "选择……", timeout: 0, options: [] };
+      const empty = from.choice.options.find((opt) => !opt.target);
+      if (empty) {
+        empty.target = toId;
+      } else {
+        from.choice.options.push({
+          id: "opt_" + Date.now(),
+          text: "选项 " + (from.choice.options.length + 1),
+          hint: "",
+          target: toId,
+          add: {},
+          set: {},
+          require: null,
+          condition: null,
+        });
+      }
+      toast("已新增一个选项并连接到「" + to.title + "」");
+    } else {
+      const replaced = Boolean(from.next && from.next !== toId);
+      from.next = toId;
+      from.nextCondition = null;
+      toast(replaced ? "已替换下一节点：" + from.title + " → " + to.title : "已连接：" + from.title + " → " + to.title);
+    }
+    markDirty();
+    state.selectedNode = from.id;
+    state.inspectorTab = "node";
+    renderAll();
+  }
+
+  function createNodeAt(type, x, y) {
+    const id = nextNodeId();
+    const chapter = null;
+    const node = {
+      id,
+      type,
+      code: "N" + (P.nodes.length + 1),
+      title: "",
+      chapter,
+      x: Math.round(x),
+      y: Math.round(y),
+      clipId: null,
+      in: 0,
+      out: type === "choice" ? 0 : 8,
+      status: "draft",
+      next: null,
+      nextCondition: null,
+      trueNext: type === "if" ? null : undefined,
+      falseNext: type === "if" ? null : undefined,
+      condition: type === "if" ? { mode: "all", rules: [] } : null,
+      cases: type === "switch"
+        ? [{ id: "case_1", label: "Case 1", mode: "all", rules: [], next: null }]
+        : undefined,
+      defaultNext: type === "switch" ? null : undefined,
+      choice: type === "choice" ? { prompt: "选择……", timeout: 0, options: [] } : null,
+      ending: type === "ending" ? (P.endings[0] && P.endings[0].id) : undefined,
+      returnTo: type === "branch_end" ? null : undefined,
+    };
+    P.nodes.push(node);
+    if (!P.meta.settings.entry) P.meta.settings.entry = id;
+    return node;
+  }
+
+  function onCanvasPointerDown(e) {
+    if (e.button !== 0) return;
+    if (e.target.closest(".node-card") || e.target.closest(".canvas-toolbar") ||
+        e.target.closest(".canvas-legend") || e.target.closest(".canvas-hint") ||
+        e.target.closest(".chapter-frame-head")) return;
+    drag.pan = { startX: e.clientX, startY: e.clientY, panX: state.pan.x, panY: state.pan.y };
+    $("#canvas-viewport").classList.add("is-panning");
+  }
+
+  function onPointerMove(e) {
+    if (state.connect) {
+      updateTempConnection(e.clientX, e.clientY);
+      return;
+    }
+    if (drag.node) {
+      const dx = (e.clientX - drag.node.startX) / state.zoom;
+      const dy = (e.clientY - drag.node.startY) / state.zoom;
+      if (Math.abs(dx) + Math.abs(dy) > 2) drag.node.moved = true;
+      const node = getNode(drag.node.id);
+      if (!node) return;
+      node.x = Math.round(drag.node.nodeX + dx);
+      node.y = Math.round(drag.node.nodeY + dy);
+      drag.node.card.style.left = node.x + "px";
+      drag.node.card.style.top = node.y + "px";
+      renderEdges();
+    } else if (drag.pan) {
+      state.pan.x = drag.pan.panX + (e.clientX - drag.pan.startX);
+      state.pan.y = drag.pan.panY + (e.clientY - drag.pan.startY);
+      applyTransform();
+    }
+  }
+
+  function onPointerUp(e) {
+    if (state.connect) {
+      finishConnection(e.clientX, e.clientY);
+      return;
+    }
+    if (drag.node) {
+      drag.node.card.classList.remove("is-dragging");
+      if (drag.node.moved) markDirty();
+      drag.node = null;
+    }
+    if (drag.pan) {
+      drag.pan = null;
+      $("#canvas-viewport").classList.remove("is-panning");
+    }
+  }
+
+  function onWheel(e) {
+    e.preventDefault();
+    const viewport = $("#canvas-viewport");
+    const rect = viewport.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const wx = (mx - state.pan.x) / state.zoom;
+    const wy = (my - state.pan.y) / state.zoom;
+    const factor = e.deltaY < 0 ? 1.1 : 0.9;
+    state.zoom = Math.max(0.35, Math.min(1.6, state.zoom * factor));
+    state.pan.x = mx - wx * state.zoom;
+    state.pan.y = my - wy * state.zoom;
+    applyTransform();
+  }
+
+  // ------------------------------------------------------------- timeline
+
+  function renderTimeline() {
+    const node = selectedNode();
+    const tl = $("#timeline");
+    if (!node) {
+      tl.innerHTML = '<div class="tl-empty">选择一个节点查看时间轴</div>';
+      return;
+    }
+    const clip = getClip(node);
+    const dur = durationOf(node);
+    const safeDur = Math.max(0.1, dur);
+    const step = dur > 14 ? 2 : 1;
+    let ticks = "";
+    for (let t = 0; t <= dur + 0.001; t += step) {
+      ticks += '<span class="tl-tick" style="left:' + (t / safeDur) * 100 + '%"><span>' + t + "s</span></span>";
+    }
+    const choiceAt = Math.min(safeDur - 0.4, Math.max(0.4, safeDur - 1.2));
+    tl.innerHTML =
+      '<div class="tl-head">' +
+      '<div class="tl-title"><b>时间轴</b><span>' + esc(node.code || node.id) + "</span><code>" + esc(node.id) + "</code></div>" +
+      '<div class="tl-meta"><span>' + (clip ? esc(clip.name) : "未绑定素材") + "</span><span>" + fmt(dur) +
+      "s</span></div>" +
+      "</div>" +
+      '<div class="tl-body">' +
+      '<div class="tl-labels"><div class="tl-label video"><i></i>视频</div><div class="tl-label choice"><i></i>选项</div></div>' +
+      '<div class="tl-tracks">' +
+      '<div class="tl-ruler">' + ticks + "</div>" +
+      '<div class="tl-track"><div class="tl-clip" style="left:0%;width:100%">' +
+      (clip ? esc(clip.name + " · in " + node.in + "s / out " + node.out + "s") : "未绑定视频") + "</div></div>" +
+      '<div class="tl-track">' +
+      (node.type === "choice"
+        ? '<i class="tl-choice" style="left:' + (choiceAt / dur) * 100 + '%"></i>' +
+          '<span class="tl-choice-label" style="left:' + (choiceAt / dur) * 100 + '%">选项点 ' + fmt(choiceAt) + "s</span>"
+        : '<span class="tl-choice-label" style="left:0;color:var(--faint)">无选项</span>') +
+      "</div>" +
+      "</div></div>";
+  }
+
+  // ------------------------------------------------------------- inspector
+
+  function renderInspector() {
+    const node = selectedNode();
+    const current = $("#inspector .insp-scroll");
+    const sameNode = node && state.inspectorNodeId === node.id;
+    const scrollTop = sameNode && current ? current.scrollTop : 0;
+    state.inspectorNodeId = node ? node.id : null;
+    renderInspectorInner();
+    requestAnimationFrame(() => {
+      const next = $("#inspector .insp-scroll");
+      if (next && scrollTop > 0) next.scrollTop = scrollTop;
+    });
+  }
+
+  function renderInspectorInner() {
+    const insp = $("#inspector");
+    if (state.view === "story") {
+      const node = selectedNode();
+      if (!node) {
+        insp.innerHTML = '<div class="empty-hint">从左侧或画布选择一个节点</div>';
+        return;
+      }
+      renderNodeInspector(insp, node);
+    } else if (state.view === "assets") {
+      const asset = state.selectedAsset ? getAsset(state.selectedAsset) : null;
+      if (!asset) {
+        insp.innerHTML = '<div class="empty-hint">选择一个素材查看详情</div>';
+        return;
+      }
+      renderAssetInspector(insp, asset);
+    } else {
+      renderBuildInspector(insp);
+    }
+  }
+
+  function renderNodeInspector(insp, node) {
+    const clip = getClip(node);
+    const isChoice = node.type === "choice";
+    const isLogic = node.type === "if" || node.type === "switch";
+    const nodeOptions = (selected) =>
+      '<option value="">（未连接）</option>' +
+      P.nodes
+        .filter((item) => item.id !== node.id && item.type !== "if" && item.type !== "switch")
+        .map((item) => '<option value="' + item.id + '"' + (item.id === selected ? " selected" : "") + ">" + esc((item.code || item.id) + (item.title ? " · " + item.title : "") + " · " + item.id) + "</option>")
+        .join("");
+    const allNodeOptions = (selected) =>
+      '<option value="">（未连接）</option>' +
+      P.nodes
+        .filter((item) => item.id !== node.id)
+        .map((item) => '<option value="' + item.id + '"' + (item.id === selected ? " selected" : "") + ">" + esc((item.code || item.id) + (item.title ? " · " + item.title : "") + " · " + item.id) + "</option>")
+        .join("");
+
+    const content = isLogic
+      ? '<div class="field"><label>节点编号</label><input class="input" data-field="code" value="' + esc(node.code || "") + '"></div>' +
+        '<div class="field"><label>节点标题</label><input class="input" data-field="title" value="' + esc(node.title || "") + '"></div>'
+      : '<div class="field"><label>节点编号</label><input class="input" data-field="code" value="' + esc(node.code || "") + '"></div>' +
+        '<div class="field"><label>节点标题</label><input class="input" data-field="title" value="' + esc(node.title || "") + '"></div>' +
+        (isChoice || node.type === "branch_end"
+          ? '<div class="empty-hint" style="margin-top:8px">' + (node.type === "branch_end" ? "分支结局不绑定视频；选择回连节点后，用虚线连接。" : "选项节点是场景之间的过渡节点，不绑定视频；选项按钮会显示在前一个场景结束之后。") + "</div>"
+          : '<div class="section"><div class="section-head"><h3>关联素材</h3><button class="mini-btn" data-act="pick-clip">' +
+            (clip ? "更换" : "选择视频") + "</button></div>" +
+            (clip
+              ? '<div class="clip-card"><div class="clip-thumb" style="background-image:url(&quot;' + esc(clip.poster || clip.file) + '&quot;)"></div>' +
+                '<div class="clip-info"><b>' + esc(clip.name) + "</b><span>" + esc(clip.id) + "</span><span>" + fmt(clip.duration) + "s</span></div>" +
+                '<button class="mini-btn danger" data-act="clear-clip">移除</button></div>'
+              : '<div class="empty-hint">未绑定视频</div>') +
+            "</div>" +
+            '<div class="field-row"><div class="field"><label>IN</label><input class="input" type="number" step="0.1" data-field="in" value="' + Number(node.in) + '"></div>' +
+            '<div class="field"><label>OUT</label><input class="input" type="number" step="0.1" data-field="out" value="' + Number(node.out) + '"></div></div>');
+
+    const lines = "";
+
+    const outputs =
+      node.type === "scene"
+        ? '<details class="insp-section" open><summary>下一节点 <button class="mini-btn" data-act="new-next">＋ 新建</button></summary>' +
+          '<select class="select" data-field="next">' + nodeOptions(node.next) +
+          '<option value="__branch_end__">＋ 新建分支结局</option></select>' +
+          '<div class="sub-label">推进条件</div>' + conditionEditor(node.nextCondition, "next") + "</details>"
+        : "";
+
+    const branchEnd =
+      node.type === "branch_end"
+        ? '<details class="insp-section" open><summary>分支结局</summary>' +
+          '<div class="field"><label>回连到节点</label><select class="select" data-field="returnTo">' + allNodeOptions(node.returnTo) + "</select></div>" +
+          '<p class="setting-hint">分支剧情结束后，展示从起点到该节点、且已经抵达过的剧情树；点击树上的节点即可回到那里。</p></details>'
+        : "";
+
+    const ending =
+      node.type === "ending"
+        ? '<details class="insp-section" open><summary>结局</summary><select class="select" data-field="ending">' +
+          '<option value="">（未配置）</option>' +
+          P.endings.map((item) => '<option value="' + item.id + '"' + (item.id === node.ending ? " selected" : "") + ">" + esc(item.title + " · " + item.rank) + "</option>").join("") +
+          "</select></details>"
+        : "";
+
+    const logic =
+      node.type === "if"
+        ? '<details class="insp-section" open><summary>IF 条件</summary>' +
+          conditionEditor(node.condition, "if") +
+          '<div class="sub-label">输出</div>' +
+          '<div class="field"><label>真 →</label><select class="select" data-field="trueNext">' + nodeOptions(node.trueNext) + "</select></div>" +
+          '<div class="field"><label>假 →</label><select class="select" data-field="falseNext">' + nodeOptions(node.falseNext) + "</select></div></details>"
+        : node.type === "switch"
+        ? '<details class="insp-section" open><summary>Switch 分支 <span>' + ((node.cases || []).length) + "</span>" +
+          '<button class="mini-btn" data-act="add-case">＋ case</button></summary>' +
+          (node.cases || []).map((item, index) =>
+            '<div class="case-card"><div class="case-head"><b>CASE ' + (index + 1) + "</b>" +
+            '<input class="input" data-case="' + index + '" data-case-field="label" value="' + esc(item.label || "") + '">' +
+            '<button class="line-remove" data-act="del-case" data-case="' + index + '">×</button></div>' +
+            conditionEditor(item.condition, "case:" + index) +
+            '<select class="select" data-case="' + index + '" data-case-field="next">' + nodeOptions(item.next) + "</select></div>"
+          ).join("") +
+          '<div class="sub-label">DEFAULT</div><select class="select" data-field="defaultNext">' + nodeOptions(node.defaultNext) + "</select></details>"
+        : "";
+
+    insp.innerHTML =
+      '<div class="insp-head"><div class="insp-head-left"><span class="type-pill ' + esc(node.type) + '">' + TYPE_LABEL[node.type] + "</span>" +
+      "<code>" + esc(node.id) + "</code></div>" +
+      '<button class="mini-btn danger" data-act="delete-node">删除</button></div>' +
+      '<div class="insp-scroll">' +
+      '<h2 class="insp-title">' + esc(node.code || node.id) + "</h2>" +
+      '<p class="insp-sub">' +
+      (isLogic ? "逻辑节点" : isChoice ? ((node.choice && node.choice.options) || []).length + " 个选项" : "场景节点") + "</p>" +
+      '<details class="insp-section" open><summary>内容</summary>' + content + "</details>" +
+      (isChoice ? choiceSection(node) : "") + logic + outputs + branchEnd + ending +
+      "</div>";
+  }
+
+  function allNodesForSelect(excludeId) {
+    return P.nodes.filter((item) => item.id !== excludeId);
+  }
+
+  function conditionForPath(node, path) {
+    if (path === "if") return node.condition;
+    if (path === "next") return node.nextCondition;
+    if (path.indexOf("case:") === 0) {
+      const index = Number(path.split(":")[1]);
+      return node.cases && node.cases[index] ? node.cases[index].condition : null;
+    }
+    if (path.indexOf("option:") === 0) {
+      const index = Number(path.split(":")[1]);
+      return node.choice && node.choice.options[index] ? node.choice.options[index].condition : null;
+    }
+    return null;
+  }
+
+  function ensureCondition(node, path) {
+    let condition = conditionForPath(node, path);
+    if (!condition) {
+      condition = { mode: "all", rules: [] };
+      if (path === "if") node.condition = condition;
+      else if (path === "next") node.nextCondition = condition;
+      else if (path.indexOf("case:") === 0) {
+        const index = Number(path.split(":")[1]);
+        if (node.cases && node.cases[index]) node.cases[index].condition = condition;
+      } else if (path.indexOf("option:") === 0) {
+        const index = Number(path.split(":")[1]);
+        if (node.choice && node.choice.options[index]) node.choice.options[index].condition = condition;
+      }
+    }
+    condition.rules = condition.rules || [];
+    return condition;
+  }
+
+  function conditionEditor(condition, path) {
+    const c = condition || { mode: "all", rules: [] };
+    const rules = c.rules || [];
+    const fields = P.fields || [];
+    const fieldOptionHtml = (selected) =>
+      '<option value="">字段</option>' +
+      fields.map((field) => '<option value="' + esc(field.id) + '"' + (field.id === selected ? " selected" : "") + ">" + esc(field.label || field.id) + "</option>").join("");
+    return (
+      '<div class="cond-editor" data-cond-editor="' + esc(path) + '">' +
+      '<div class="cond-mode"><span>满足</span><select class="select" data-cond-mode="' + esc(path) + '">' +
+      '<option value="all"' + (c.mode !== "any" ? " selected" : "") + ">全部 AND</option>" +
+      '<option value="any"' + (c.mode === "any" ? " selected" : "") + ">任一 OR</option></select>" +
+      '<button class="mini-btn" data-act="add-field">＋ 字段</button></div>' +
+      (fields.length ? "" : '<div class="empty-hint small">还没有条件字段，先添加字段。</div>') +
+      rules.map((rule, index) =>
+        '<div class="rule-row">' +
+        '<select class="select" data-cond-path="' + esc(path) + '" data-rule="' + index + '" data-rule-part="field">' +
+        fieldOptionHtml(rule.field) + "</select>" +
+        '<select class="select op" data-cond-path="' + esc(path) + '" data-rule="' + index + '" data-rule-part="op">' +
+        ["==", "!=", ">", ">=", "<", "<=", "contains"].map((op) => '<option value="' + op + '"' + ((rule.op || "==") === op ? " selected" : "") + ">" + op + "</option>").join("") +
+        "</select>" +
+        '<input class="input" data-cond-path="' + esc(path) + '" data-rule="' + index + '" data-rule-part="value" value="' + esc(rule.value == null ? "" : rule.value) + '" placeholder="值">' +
+        '<button class="line-remove" data-act="del-rule" data-cond-path="' + esc(path) + '" data-rule="' + index + '">×</button>' +
+        "</div>"
+      ).join("") +
+      '<button class="mini-btn add-rule" data-act="add-rule" data-cond-path="' + esc(path) + '">＋ 条件</button>' +
+      "</div>"
+    );
+  }
+
+  function choiceStyle(node) {
+    if (!node.choice) node.choice = { prompt: "", timeout: 0, options: [] };
+    if (!node.choice.style) {
+      node.choice.style = {
+        layout: "bottom",
+        x: 50,
+        y: 82,
+        width: 780,
+        textColor: "",
+        fontSize: 0,
+        image: "",
+        imageFit: "stretch",
+      };
+    }
+    return node.choice.style;
+  }
+
+  function choiceSection(node) {
+    const options = (node.choice && node.choice.options) || [];
+    const style = choiceStyle(node);
+    const custom = style.layout === "custom";
+    const skin = style.image
+      ? '<div class="choice-skin-preview" style="background-image:url(&quot;' + esc(style.image) + '&quot;)"></div>'
+      : '<div class="choice-skin-preview is-empty">默认按钮</div>';
+    return (
+      '<details class="insp-section" open><summary>选项 <span>' + options.length + "</span>" +
+      '<button class="mini-btn" data-act="add-option">＋ 添加</button></summary>' +
+      '<div class="field"><label>提示语</label><input class="input" data-field="choice-prompt" value="' + esc(node.choice ? node.choice.prompt : "") + '"></div>' +
+      '<div class="choice-style-box">' +
+      '<div class="sub-label">按钮位置 / 样式</div>' +
+      '<div class="field-row"><div class="field"><label>位置</label><select class="select" data-choice-style="layout">' +
+      ["bottom", "center", "top", "custom"].map((value) => '<option value="' + value + '"' + (style.layout === value ? " selected" : "") + ">" + ({ bottom: "底部（默认）", center: "居中", top: "顶部", custom: "自定义" }[value]) + "</option>").join("") +
+      "</select></div>" +
+      '<div class="field"><label>按钮宽度 px</label><input class="input" type="number" min="240" max="1200" step="10" data-choice-style="width" value="' + Number(style.width) + '"></div></div>' +
+      '<div class="field-row"><div class="field"><label>X %（相对画面）</label><input class="input" type="number" min="0" max="100" step="0.1" data-choice-style="x" value="' + Number(style.x) + '"></div>' +
+      '<div class="field"><label>Y %（相对画面）</label><input class="input" type="number" min="0" max="100" step="0.1" data-choice-style="y" value="' + Number(style.y) + '"></div></div>' +
+      '<div class="field-row"><div class="field"><label>文字颜色</label><input class="input color-input" type="color" data-choice-style="textColor" value="' + esc(style.textColor || "#ece6d8") + '"></div>' +
+      '<div class="field"><label>字号 px</label><input class="input" type="number" min="0" max="48" data-choice-style="fontSize" value="' + Number(style.fontSize || 0) + '"></div></div>' +
+      '<div class="choice-skin-row">' + skin +
+      '<div class="choice-skin-actions"><button class="mini-btn" data-act="upload-choice-skin">上传透明 PNG</button>' +
+      '<button class="mini-btn" data-act="clear-choice-skin">恢复默认</button></div></div>' +
+      '<p class="setting-hint">不设置时保持原有底部按钮；上传的透明图片会作为每个选项按钮的底图。</p>' +
+      "</div>" +
+      options.map((opt, index) =>
+        '<div class="option-card"><div class="option-top"><input class="input" data-option="' + index + '" data-option-field="text" value="' + esc(opt.text) + '">' +
+        '<button class="line-remove" data-act="del-option" data-option="' + index + '">×</button></div>' +
+        '<select class="select" data-option="' + index + '" data-option-field="target">' +
+        '<option value="">（未连接）</option>' +
+        allNodesForSelect(node.id).map((item) => '<option value="' + item.id + '"' + (item.id === opt.target ? " selected" : "") + ">" + esc((item.code || item.id) + (item.title ? " · " + item.title : "") + " · " + item.id) + "</option>").join("") +
+        "</select>" + conditionEditor(opt.condition, "option:" + index) + "</div>"
+      ).join("") + "</details>"
+    );
+  }
+
+  function conditionTab(node) {
+    if (node.type === "choice") {
+      const options = (node.choice && node.choice.options) || [];
+      return (
+        '<div class="condition-banner"><span>◆</span><div><b>这里只做文字标注，不执行逻辑。</b>' +
+        "<small>运行时条件由程序接入；编辑器负责把设计意图和条件状态说明清楚。</small></div></div>" +
+        options
+          .map((opt, i) => {
+            if (!opt.require) {
+              return (
+                '<div class="section" style="margin-top:12px"><div class="section-head"><h3>' + esc(opt.text) + "</h3>" +
+                '<button class="mini-btn" data-act="add-cond" data-option="' + i + '">＋ 添加条件</button></div>' +
+                '<div class="empty-hint">该选项无条件限制。</div></div>'
+              );
+            }
+            const c = opt.require;
+            return (
+              '<div class="section" style="margin-top:12px"><div class="section-head"><h3>' + esc(opt.text) + "</h3>" +
+              '<span class="tag ' + (c.status === "todo" ? "" : "gold") + '">' + (c.status === "todo" ? "仅标注" : "已接入") + "</span></div>" +
+              '<div class="field"><label>条件短句（显示在连线旁）</label><input class="input" data-copt="' + i + '" data-copt-field="label" value="' + esc(c.label) + '"></div>' +
+              '<div class="field"><label>给团队看的说明</label><textarea class="textarea" data-copt="' + i + '" data-copt-field="note">' + esc(c.note || "") + "</textarea></div>" +
+              '<div class="field-row"><div class="field"><label>标签（逗号分隔）</label><input class="input" data-copt="' + i + '" data-copt-field="tags" value="' + esc((c.tags || []).join(", ")) + '"></div>' +
+              '<div class="field"><label>逻辑状态</label><select class="select" data-copt="' + i + '" data-copt-field="status">' +
+              ["todo", "implemented", "verified"].map((s) => '<option value="' + s + '"' + (c.status === s ? " selected" : "") + ">" +
+                ({ todo: "仅标注 / 待接", implemented: "已接入", verified: "已验收" }[s]) + "</option>").join("") +
+              "</select></div></div>" +
+              '<div class="field"><label>运行时表达式（可选）</label><input class="input" data-copt="' + i + '" data-copt-field="expr" value="' + esc(c.expr || "") + '" placeholder="例如：trust >= 2"></div>' +
+              '<div class="code-box">runtime: ' + esc(c.expr || "未接入条件表达式") + "</div></div>"
+            );
+          })
+          .join("")
+      );
+    }
+
+    const c = node.condition || { label: "", note: "", tags: [], status: "todo", owner: "", expr: "" };
+    return (
+      '<div class="condition-banner"><span>◆</span><div><b>这里只做文字标注，不执行逻辑。</b>' +
+      "<small>运行时条件由程序接入；编辑器负责把设计意图和条件状态说明清楚。</small></div></div>" +
+      '<div class="field"><label>进入条件（短句）</label><input class="input" data-cond-field="label" value="' + esc(c.label) + '" placeholder="例如：信任 ≥ 2"></div>' +
+      '<div class="field"><label>说明</label><textarea class="textarea" data-cond-field="note" placeholder="什么情况下会进入这个节点">' + esc(c.note || "") + "</textarea></div>" +
+      '<div class="field-row"><div class="field"><label>标签</label><input class="input" data-cond-field="tags" value="' + esc((c.tags || []).join(", ")) + '"></div>' +
+      '<div class="field"><label>状态</label><select class="select" data-cond-field="status">' +
+      ["todo", "implemented", "verified"].map((s) => '<option value="' + s + '"' + (c.status === s ? " selected" : "") + ">" +
+        ({ todo: "仅标注 / 待接", implemented: "已接入", verified: "已验收" }[s]) + "</option>").join("") +
+      "</select></div></div>" +
+      '<div class="field"><label>运行时表达式（可选）</label><input class="input" data-cond-field="expr" value="' + esc(c.expr || "") + '" placeholder="例如：trust >= 2"></div>' +
+      '<div class="code-box">runtime: ' + esc(c.expr || "未接入条件表达式") + "</div>" +
+      '<div class="section"><div class="section-head"><h3>使用位置</h3></div><div class="readonly-row"><span>节点</span><b>' + esc(node.id) + "</b></div></div>"
+    );
+  }
+
+  // ------------------------------------------------------------- inspector events
+
+  function onInspectorClick(e) {
+    const tab = e.target.closest("[data-insp-tab]");
+    if (tab) {
+      state.inspectorTab = tab.dataset.inspTab;
+      renderInspector();
+      return;
+    }
+    const status = e.target.closest("[data-node-status]");
+    if (status) {
+      const node = selectedNode();
+      if (!node) return;
+      node.status = status.dataset.nodeStatus;
+      markDirty();
+      renderAll();
+      toast("节点状态已更新为「" + statusLabel(node.status) + "」");
+      return;
+    }
+    const act = e.target.closest("[data-act]");
+    if (!act) return;
+    const action = act.dataset.act;
+    const node = selectedNode();
+    if (action === "add-rule" && node) {
+      const condition = ensureCondition(node, act.dataset.condPath);
+      condition.rules.push({ field: P.fields[0] ? P.fields[0].id : "", op: "==", value: "" });
+      markDirty();
+      renderInspector();
+      renderCanvas();
+    } else if (action === "new-next" && node) {
+      openNextTypeMenu(act, node, "out");
+    } else if (action === "del-rule" && node) {
+      const condition = ensureCondition(node, act.dataset.condPath);
+      condition.rules.splice(Number(act.dataset.rule), 1);
+      markDirty();
+      renderInspector();
+      renderCanvas();
+    } else if (action === "add-field") {
+      openFieldModal();
+    } else if (action === "add-case" && node && node.type === "switch") {
+      if (!node.cases) node.cases = [];
+      const index = node.cases.length + 1;
+      node.cases.push({ id: "case_" + Date.now(), label: "Case " + index, mode: "all", rules: [], next: null });
+      markDirty();
+      renderInspector();
+      renderCanvas();
+    } else if (action === "del-case" && node && node.type === "switch") {
+      node.cases.splice(Number(act.dataset.case), 1);
+      markDirty();
+      renderInspector();
+      renderCanvas();
+    } else if (action === "delete-node" && node) {
+      confirmDeleteNode(node);
+    } else if (action === "add-line" && node) {
+      const last = (node.lines || [])[node.lines.length - 1];
+      node.lines.push({ t: last ? Math.min(durationOf(node) - 0.2, Number(last.t) + 2) : 0.8, who: "", text: "新台词" });
+      markDirty();
+      renderInspector();
+      renderTimeline();
+      renderCanvas();
+    } else if (action === "del-line" && node) {
+      node.lines.splice(Number(act.dataset.line), 1);
+      markDirty();
+      renderInspector();
+      renderTimeline();
+    } else if (action === "add-option" && node && node.type === "choice") {
+      node.choice.options.push({ id: "opt_" + Date.now(), text: "新选项", hint: "", target: "", add: {}, set: {}, require: null });
+      markDirty();
+      renderInspector();
+      renderCanvas();
+      renderTimeline();
+    } else if (action === "upload-choice-skin" && node && node.type === "choice") {
+      state.choiceSkinNode = node.id;
+      const input = $("#choice-skin-upload");
+      if (input) input.click();
+    } else if (action === "clear-choice-skin" && node && node.type === "choice") {
+      node.choice.style = {
+        layout: "bottom",
+        x: 50,
+        y: 82,
+        width: 780,
+        textColor: "",
+        fontSize: 0,
+        image: "",
+        imageFit: "stretch",
+      };
+      markDirty();
+      renderInspector();
+      renderCanvas();
+    } else if (action === "del-option" && node && node.type === "choice") {
+      node.choice.options.splice(Number(act.dataset.option), 1);
+      markDirty();
+      renderInspector();
+      renderCanvas();
+      renderTimeline();
+    } else if (action === "edit-cond" && node && node.type === "choice") {
+      const opt = node.choice.options[Number(act.dataset.option)];
+      if (opt && !opt.require) {
+        opt.require = { label: "条件待填写", note: "", tags: [], status: "todo", owner: "" };
+      }
+      state.inspectorTab = "condition";
+      renderInspector();
+    } else if (action === "add-cond" && node && node.type === "choice") {
+      const opt = node.choice.options[Number(act.dataset.option)];
+      if (opt) opt.require = { label: "条件待填写", note: "", tags: [], status: "todo", owner: "" };
+      markDirty();
+      renderInspector();
+      renderCanvas();
+      renderTimeline();
+    } else if (action === "pick-clip" && node) {
+      openClipPicker(node);
+    } else if (action === "clear-clip" && node) {
+      const oldClip = getClip(node);
+      node.clipId = null;
+      node.in = 0;
+      node.out = 0;
+      if (oldClip && Array.isArray(oldClip.usedBy)) {
+        oldClip.usedBy = oldClip.usedBy.filter((id) => id !== node.id);
+      }
+      markDirty();
+      renderInspector();
+      renderCanvas();
+      toast("已移除当前节点视频");
+    } else if (action === "locate-asset") {
+      const asset = getAsset(state.selectedAsset);
+      const targetId = asset && asset.usedBy && asset.usedBy[0];
+      if (targetId) {
+        switchView("story");
+        selectNode(targetId, true);
+      } else {
+        toast("这个素材还没有被任何节点引用");
+      }
+    }
+  }
+
+  function onInspectorInput(e) {
+    const t = e.target;
+    const node = selectedNode();
+
+    if (t.dataset.choiceStyle && node && node.choice) {
+      const style = choiceStyle(node);
+      const key = t.dataset.choiceStyle;
+      if (key === "textColor") style.textColor = t.value;
+      else if (key === "fontSize") style.fontSize = Number(t.value) || 0;
+      else if (key === "width") style.width = Math.max(240, Math.min(1200, Number(t.value) || 780));
+      else if (key === "x") {
+        style.x = Math.max(0, Math.min(100, Number(t.value) || 0));
+        style.layout = "custom";
+        const layoutSelect = $("#inspector [data-choice-style='layout']");
+        if (layoutSelect) layoutSelect.value = "custom";
+      } else if (key === "y") {
+        style.y = Math.max(0, Math.min(100, Number(t.value) || 0));
+        style.layout = "custom";
+        const layoutSelect = $("#inspector [data-choice-style='layout']");
+        if (layoutSelect) layoutSelect.value = "custom";
+      }
+      else if (key === "layout") style.layout = t.value;
+      markDirty();
+      if (key === "layout") renderInspector();
+      return;
+    }
+
+    if (t.dataset.rulePart && t.dataset.condPath && node) {
+      const condition = ensureCondition(node, t.dataset.condPath);
+      const rule = condition.rules[Number(t.dataset.rule)];
+      if (rule) {
+        const part = t.dataset.rulePart;
+        rule[part] = part === "value" ? t.value : t.value;
+        markDirty();
+        renderEdges();
+      }
+      return;
+    }
+
+    if (t.dataset.condMode && node) {
+      const condition = ensureCondition(node, t.dataset.condMode);
+      condition.mode = t.value;
+      markDirty();
+      renderEdges();
+      return;
+    }
+
+    if (t.dataset.case != null && t.dataset.caseField && node && node.type === "switch") {
+      const item = node.cases[Number(t.dataset.case)];
+      if (item) item[t.dataset.caseField] = t.value;
+      markDirty();
+      renderEdges();
+      return;
+    }
+
+    if (t.dataset.field && node) {
+      const field = t.dataset.field;
+      if (field === "code") {
+        node.code = t.value;
+        updateNodeDom(node);
+      } else if (field === "title") {
+        node.title = t.value;
+        updateNodeDom(node);
+      } else if (field === "owner") {
+        node.owner = t.value;
+      } else if (field === "note") {
+        node.note = t.value;
+      } else if (field === "in" || field === "out") {
+        node[field] = Number(t.value) || 0;
+        renderTimeline();
+        renderEdges();
+      } else if (field === "choice-prompt" && node.choice) {
+        node.choice.prompt = t.value;
+      } else if (field === "next-cond-label" || field === "next-cond-note") {
+        if (!node.nextCondition) node.nextCondition = { label: "", note: "", status: "todo" };
+        node.nextCondition[field === "next-cond-label" ? "label" : "note"] = t.value;
+        renderEdges();
+      }
+      markDirty();
+      return;
+    }
+
+    if (t.dataset.line != null && node) {
+      const index = Number(t.dataset.line);
+      const field = t.dataset.lineField;
+      const line = node.lines[index];
+      if (!line) return;
+      line[field] = field === "t" ? Number(t.value) || 0 : t.value;
+      markDirty();
+      renderTimeline();
+      return;
+    }
+
+    if (t.dataset.option != null && node && node.type === "choice") {
+      const index = Number(t.dataset.option);
+      const opt = node.choice.options[index];
+      if (!opt) return;
+      if (t.dataset.optionField === "text") {
+        opt.text = t.value;
+        renderEdges();
+        renderTimeline();
+      }
+      markDirty();
+      return;
+    }
+
+    if (t.dataset.copt != null && node && node.type === "choice") {
+      const opt = node.choice.options[Number(t.dataset.copt)];
+      if (!opt) return;
+      if (!opt.require) opt.require = { label: "", note: "", tags: [], status: "todo", owner: "" };
+      const field = t.dataset.coptField;
+      opt.require[field] = field === "tags" ? t.value.split(",").map((s) => s.trim()).filter(Boolean) : t.value;
+      updateNodeDom(node);
+      renderEdges();
+      markDirty();
+      return;
+    }
+
+    if (t.dataset.condField && node) {
+      if (!node.condition) node.condition = { label: "", note: "", tags: [], status: "todo", owner: "" };
+      const field = t.dataset.condField;
+      node.condition[field] = field === "tags" ? t.value.split(",").map((s) => s.trim()).filter(Boolean) : t.value;
+      updateNodeDom(node);
+      markDirty();
+      return;
+    }
+  }
+
+  function onInspectorChange(e) {
+    const t = e.target;
+    const node = selectedNode();
+    if (!node) return;
+    if (t.dataset.choiceStyle && node.choice) {
+      const style = choiceStyle(node);
+      const key = t.dataset.choiceStyle;
+      if (key === "layout") {
+        style.layout = t.value;
+        markDirty();
+        renderInspector();
+      } else if (key === "textColor") {
+        style.textColor = t.value;
+        markDirty();
+      }
+      return;
+    }
+    if (t.dataset.rulePart && t.dataset.condPath) {
+      const condition = ensureCondition(node, t.dataset.condPath);
+      const rule = condition.rules[Number(t.dataset.rule)];
+      if (rule) rule[t.dataset.rulePart] = t.value;
+      markDirty();
+      renderEdges();
+      return;
+    }
+    if (t.dataset.condMode) {
+      const condition = ensureCondition(node, t.dataset.condMode);
+      condition.mode = t.value;
+      markDirty();
+      renderEdges();
+      return;
+    }
+    if (t.dataset.case != null && t.dataset.caseField === "next" && node.type === "switch") {
+      const item = node.cases[Number(t.dataset.case)];
+      if (item) item.next = t.value || null;
+      markDirty();
+      renderCanvas();
+      return;
+    }
+    if (t.dataset.field === "trueNext") {
+      node.trueNext = t.value || null;
+      markDirty();
+      renderCanvas();
+      renderInspector();
+    } else if (t.dataset.field === "falseNext") {
+      node.falseNext = t.value || null;
+      markDirty();
+      renderCanvas();
+      renderInspector();
+    } else if (t.dataset.field === "defaultNext") {
+      node.defaultNext = t.value || null;
+      markDirty();
+      renderCanvas();
+      renderInspector();
+    } else if (t.dataset.field === "status") {
+      node.status = t.value;
+      markDirty();
+      renderCanvas();
+    } else if (t.dataset.field === "chapter") {
+      node.chapter = t.value;
+      markDirty();
+      renderAll();
+    } else if (t.dataset.field === "next") {
+      if (t.value === "__branch_end__") {
+        const branch = createNodeAt("branch_end", node.x + 300, node.y);
+        node.next = branch.id;
+        state.selectedNode = branch.id;
+        markDirty();
+        renderAll();
+      } else {
+        node.next = t.value || null;
+        markDirty();
+        renderCanvas();
+        renderInspector();
+      }
+    } else if (t.dataset.field === "returnTo") {
+      node.returnTo = t.value || null;
+      markDirty();
+      renderCanvas();
+      renderInspector();
+    } else if (t.dataset.field === "next-cond-status") {
+      if (!node.nextCondition) node.nextCondition = { label: "", note: "", status: "todo" };
+      node.nextCondition.status = t.value;
+      markDirty();
+      renderCanvas();
+    } else if (t.dataset.field === "ending") {
+      node.ending = t.value;
+      markDirty();
+      renderInspector();
+    } else if (t.dataset.optionField === "target" && node.type === "choice") {
+      const opt = node.choice.options[Number(t.dataset.option)];
+      if (opt) {
+        opt.target = t.value;
+        markDirty();
+        renderCanvas();
+      }
+    } else if (t.dataset.coptField === "status" && node.type === "choice") {
+      const opt = node.choice.options[Number(t.dataset.copt)];
+      if (opt && opt.require) {
+        opt.require.status = t.value;
+        markDirty();
+        renderCanvas();
+      }
+    } else if (t.dataset.condField === "status") {
+      if (node.condition) node.condition.status = t.value;
+      markDirty();
+    }
+  }
+
+  function updateNodeDom(node) {
+    const card = document.querySelector('.node-card[data-node="' + node.id + '"]');
+    if (card) {
+      const title = card.querySelector(".node-title");
+      if (title) title.textContent = node.code || node.id;
+      const dot = card.querySelector(".status-dot");
+      if (dot) dot.className = "status-dot " + node.status;
+    }
+    const row = document.querySelector('.tree-node[data-node="' + node.id + '"]');
+    if (row) {
+      const title = row.querySelector(".tree-title");
+      if (title) title.textContent = node.code || node.id;
+      const dot = row.querySelector(".status-dot");
+      if (dot) dot.className = "status-dot " + node.status;
+    }
+    const tl = document.querySelector(".tl-title span");
+    if (tl) tl.textContent = node.code || node.id;
+  }
+
+  // ------------------------------------------------------------- sidebar events
+
+  function onSidebarClick(e) {
+    const sideAction = e.target.closest("[data-side-action]");
+    if (sideAction) {
+      if (sideAction.dataset.sideAction === "add-chapter") openChapterModal();
+      else if (sideAction.dataset.sideAction === "add-node") openNodeMenu(sideAction);
+      return;
+    }
+    const addInChapter = e.target.closest("[data-add-chapter-node]");
+    if (addInChapter) {
+      openNodeMenu(addInChapter, addInChapter.dataset.addChapterNode);
+      return;
+    }
+    const nodeBtn = e.target.closest("[data-node]");
+    if (nodeBtn) {
+      selectNode(nodeBtn.dataset.node, true);
+      return;
+    }
+    const cat = e.target.closest("[data-asset-type]");
+    if (cat) {
+      state.assetType = cat.dataset.assetType;
+      if (state.view !== "assets") switchView("assets");
+      else renderAll();
+      return;
+    }
+  }
+
+  function onSidebarInput(e) {
+    if (e.target.id === "side-search") {
+      state.sideQuery = e.target.value;
+      renderSidebar();
+      const input = $("#side-search");
+      if (input) {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+    }
+  }
+
+  function selectNode(id, center, skipCanvas) {
+    if (!getNode(id)) return;
+    state.selectedNode = id;
+    if (getNode(id).chapter) state.activeChapter = getNode(id).chapter;
+    state.inspectorTab = "node";
+    renderSidebar();
+    if (!skipCanvas) renderCanvas();
+    renderTimeline();
+    renderInspector();
+    renderTop();
+    if (center) centerNode(id, true);
+  }
+
+  // ------------------------------------------------------------- node menu / CRUD
+
+  function openNodeMenu(anchor, chapterId) {
+    const menu = $("#node-menu");
+    const rect = anchor.getBoundingClientRect();
+    state.newNodeChapter = chapterId || null;
+    state.newNodePosition = null;
+    state.menuOpenedAt = Date.now();
+    menu.hidden = false;
+    menu.style.left = Math.min(window.innerWidth - 230, Math.max(10, rect.left - 150)) + "px";
+    menu.style.top = Math.min(window.innerHeight - 210, rect.bottom + 6) + "px";
+  }
+
+  function openNodeMenuAt(clientX, clientY, worldX, worldY, chapterId) {
+    const menu = $("#node-menu");
+    state.newNodeChapter = chapterId || null;
+    state.newNodePosition = { x: worldX - NODE_W / 2, y: worldY - NODE_H / 2 };
+    state.menuOpenedAt = Date.now();
+    menu.hidden = false;
+    menu.style.left = Math.min(window.innerWidth - 230, Math.max(10, clientX - 80)) + "px";
+    menu.style.top = Math.min(window.innerHeight - 210, Math.max(10, clientY - 20)) + "px";
+  }
+
+  function closeNodeMenu() {
+    $("#node-menu").hidden = true;
+  }
+
+  function openFieldModal(returnToSettings) {
+    const existing = new Set((P.fields || []).map((field) => field.id));
+    let index = 1;
+    while (existing.has("field_" + index)) index += 1;
+    showModal({
+      kicker: "CONDITION FIELD",
+      title: "新建条件字段",
+      sub: "字段会加入项目字段库，可用于 IF、Switch 和选项条件。",
+      narrow: true,
+      body:
+        '<div class="field"><label>字段名称</label><input class="input" id="new-field-label" placeholder="例如：信任 / 路线 / 是否拿到信"></div>' +
+        '<div class="field-row"><div class="field"><label>类型</label><select class="select" id="new-field-type">' +
+        '<option value="number">数字</option><option value="text">文本</option><option value="boolean">布尔</option><option value="enum">枚举</option>' +
+        "</select></div>" +
+        '<div class="field"><label>默认值</label><input class="input" id="new-field-default" placeholder="0 / false / 空"></div></div>' +
+        '<div class="field"><label>枚举选项（逗号分隔，仅枚举）</label><input class="input" id="new-field-options" placeholder="灯塔, 邮局"></div>',
+      footer: '<div class="modal-actions"><button class="ghost-btn" data-modal-close>取消</button><button class="build-btn" id="create-field" style="flex:0 0 auto">创建字段</button></div>',
+    });
+    $("#create-field").addEventListener("click", () => {
+      const label = ($("#new-field-label").value || "").trim() || "新字段";
+      const type = $("#new-field-type").value;
+      const raw = ($("#new-field-default").value || "").trim();
+      const field = {
+        id: "field_" + index,
+        label,
+        type,
+        default: type === "number" ? Number(raw) || 0 : type === "boolean" ? raw === "true" : raw,
+        options: type === "enum" ? ($("#new-field-options").value || "").split(",").map((item) => item.trim()).filter(Boolean) : [],
+      };
+      P.fields = P.fields || [];
+      P.fields.push(field);
+      markDirty();
+      closeModal();
+      if (returnToSettings) openProjectSettings();
+      else renderInspector();
+      toast("已创建字段：" + label);
+    });
+  }
+
+  function openNextTypeMenu(anchor, source, port) {
+    const menu = $("#next-type-menu");
+    if (!menu || !source) return;
+    const rect = anchor.getBoundingClientRect();
+    state.nextSourceId = source.id;
+    state.nextPort = port || "out";
+    state.nextPosition = null;
+    state.nextMenuOpenedAt = Date.now();
+    menu.hidden = false;
+    menu.style.left = Math.min(window.innerWidth - 210, Math.max(10, rect.left - 70)) + "px";
+    menu.style.top = Math.min(window.innerHeight - 280, rect.bottom + 6) + "px";
+  }
+
+  function openNextTypeMenuAt(clientX, clientY, source, port, worldX, worldY) {
+    const menu = $("#next-type-menu");
+    if (!menu || !source) return;
+    state.nextSourceId = source.id;
+    state.nextPort = port || "out";
+    state.nextPosition = { x: worldX, y: worldY };
+    state.nextMenuOpenedAt = Date.now();
+    menu.hidden = false;
+    menu.style.left = Math.min(window.innerWidth - 210, Math.max(10, clientX - 60)) + "px";
+    menu.style.top = Math.min(window.innerHeight - 280, Math.max(10, clientY - 20)) + "px";
+  }
+
+  function closeNextTypeMenu() {
+    const menu = $("#next-type-menu");
+    if (menu) menu.hidden = true;
+    state.nextSourceId = null;
+    state.nextPort = null;
+    state.nextPosition = null;
+  }
+
+  function chooseNextType(type) {
+    const source = getNode(state.nextSourceId);
+    if (!source) {
+      closeNextTypeMenu();
+      return;
+    }
+    const x = state.nextPosition ? state.nextPosition.x : source.x + NODE_W + 140;
+    const y = state.nextPosition ? state.nextPosition.y : source.y;
+    const port = state.nextPort || "out";
+    closeNextTypeMenu();
+    const created = createNodeAt(type, x, y, source.chapter);
+    if (!created) return;
+    state.activeChapter = created.chapter;
+    connectNodes(source.id, created.id, port);
+    state.selectedNode = created.id;
+    renderAll();
+    centerNode(created.id, true);
+    toast("已新建" + (TYPE_LABEL[type] || "节点") + "并连接");
+  }
+
+  function openProjectSettings() {
+    const startOptions =
+      '<option value="">（未设置）</option>' +
+      P.nodes
+        .map((n) => '<option value="' + n.id + '"' + (n.id === P.meta.settings.entry ? " selected" : "") + ">" + esc((n.code || n.id) + (n.title ? " · " + n.title : "") + " · " + n.id) + "</option>")
+        .join("");
+
+    const fieldRows = (P.fields || [])
+      .map((field, index) =>
+        '<div class="setting-list-row">' +
+        '<span class="setting-index">' + String(index + 1).padStart(2, "0") + "</span>" +
+        '<span class="setting-field-label">' + esc(field.label || field.id) + "</span>" +
+        '<span class="setting-count">' + esc(field.type || "text") + " · " + esc(field.id) + "</span>" +
+        '<button class="icon-btn danger" data-delete-field="' + esc(field.id) + '" title="删除字段">×</button>' +
+        "</div>"
+      )
+      .join("");
+
+    const endingRows = P.endings
+      .map((ending, i) => {        const used = P.nodes.filter((n) => n.ending === ending.id).length;
+        return (
+          '<div class="setting-list-block">' +
+          '<div class="setting-list-row">' +
+          '<span class="setting-index">' + String(i + 1).padStart(2, "0") + "</span>" +
+          '<input class="input" data-ending-id="' + esc(ending.id) + '" data-ending-field="title" value="' + esc(ending.title) + '">' +
+          '<select class="select" data-ending-id="' + esc(ending.id) + '" data-ending-field="rank">' +
+          ["TRUE END", "NORMAL END", "BAD END", "END"].map((rank) =>
+            '<option value="' + rank + '"' + (ending.rank === rank ? " selected" : "") + ">" + rank + "</option>"
+          ).join("") +
+          "</select>" +
+          '<button class="icon-btn danger" data-delete-ending="' + esc(ending.id) + '" title="删除结局">×</button>' +
+          "</div>" +
+          '<input class="input" style="margin-top:7px" data-ending-id="' + esc(ending.id) + '" data-ending-field="image" value="' + esc(ending.image || "") + '" placeholder="解锁插画路径 / URL（可空）">' +
+          '<textarea class="textarea" data-ending-id="' + esc(ending.id) + '" data-ending-field="desc" placeholder="结局描述">' + esc(ending.desc || "") + "</textarea>" +
+          '<div class="setting-hint">被 ' + used + " 个节点使用 · ID " + esc(ending.id) + "</div>" +
+          "</div>"
+        );
+      })
+      .join("");
+
+    showModal({
+      kicker: "PROJECT",
+      title: "项目设置",
+      sub: "项目标题、章节、结局都会自动保存到浏览器本地。",
+      wide: true,
+      body:
+        '<div class="settings-block"><div class="section-head"><h3>基本信息</h3></div>' +
+        '<div class="field"><label>项目标题</label><input class="input" data-project-field="title" value="' + esc(P.meta.title) + '"></div>' +
+        '<div class="field"><label>副标题</label><input class="input" data-project-field="subtitle" value="' + esc(P.meta.subtitle || "") + '"></div>' +
+        '<div class="field"><label>起始节点</label><select class="select" data-project-field="entry">' + startOptions + "</select></div>" +
+        "</div>" +
+        '<div class="settings-block"><div class="section-head"><h3>条件字段</h3><button class="mini-btn" data-project-act="add-field">＋ 字段</button></div>' +
+        '<div class="setting-list">' + (fieldRows || '<div class="empty-hint">还没有条件字段；也可以在 IF / Switch 检查器里直接新建。</div>') + "</div></div>" +
+        '<div class="settings-block"><div class="section-head"><h3>结局</h3><button class="mini-btn" data-project-act="add-ending">＋ 结局</button></div>' +
+        '<div class="setting-list">' + (endingRows || '<div class="empty-hint">还没有结局</div>') + "</div></div>" +
+        '<div class="settings-block"><div class="section-head"><h3>Oracle 数据库</h3></div>' +
+        '<div class="settings-actions"><button class="ghost-btn" data-project-act="db-save">保存到数据库</button>' +
+        '<button class="ghost-btn" data-project-act="db-load">从数据库加载</button>' +
+        '<span class="setting-hint">浏览数据请打开本地 DBeaver，可双击项目目录中的「数据库浏览器.bat」。</span></div>' +
+        '<p class="setting-hint">保存会把当前工程写入本地 Oracle 的 23 张 FMV_* 表；视频字节暂以元数据导入。</p></div>' +
+        '<div class="settings-block"><div class="section-head"><h3>工程文件</h3></div>' +
+        '<div class="settings-actions"><button class="ghost-btn" data-project-act="export">导出工程 .zip</button>' +
+        '<button class="ghost-btn" data-project-act="import">导入工程 .zip</button>' +
+        '<button class="ghost-btn" data-project-act="demo">导出可玩 Demo</button></div>' +
+        '<p class="setting-hint">导出包含 project.json、本地视频和 README；接收者用同一个编辑器「导入工程」即可打开。</p></div>' +
+        '<div class="settings-block"><div class="section-head"><h3>项目操作</h3></div>' +
+        '<div class="settings-actions"><button class="ghost-btn" data-project-act="blank">新建空白项目</button>' +
+        '<button class="ghost-btn" data-project-act="sample">载入示例项目（示例 · 可删除）</button></div>' +
+        '<p class="setting-hint">新建空白会覆盖当前本地工程；示例项目只用于看功能。</p></div>',
+    });
+    bindProjectSettings();
+  }
+
+  function bindProjectSettings() {
+    const root = $("#modal-root");
+    $$("[data-project-field]", root).forEach((input) => {
+      input.addEventListener("input", () => {
+        const field = input.dataset.projectField;
+        if (field === "title") {
+          P.meta.title = input.value;
+          $("#project-title").textContent = input.value || "未命名影游项目";
+          document.title = (input.value || "未命名影游项目") + " · 影游编辑器";
+        } else if (field === "subtitle") {
+          P.meta.subtitle = input.value;
+        } else if (field === "entry") {
+          P.meta.settings.entry = input.value;
+        }
+        markDirty();
+      });
+      input.addEventListener("change", () => {
+        if (input.dataset.projectField === "entry") {
+          P.meta.settings.entry = input.value;
+          markDirty();
+        }
+      });
+    });
+
+    $$("[data-chapter-field]", root).forEach((input) => {
+      input.addEventListener("input", () => {
+        const chapter = P.chapters.find((c) => c.id === input.dataset.chapterId);
+        if (chapter) chapter.title = input.value;
+        markDirty();
+        renderSidebar();
+      });
+    });
+
+    $$("[data-delete-chapter]", root).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.deleteChapter;
+        const used = P.nodes.filter((n) => n.chapter === id).length;
+        if (used) {
+          toast("这个章节还有 " + used + " 个节点，先把节点移到其他章节");
+          return;
+        }
+        P.chapters = P.chapters.filter((c) => c.id !== id);
+        if (state.activeChapter === id) state.activeChapter = P.chapters[0] ? P.chapters[0].id : null;
+        markDirty();
+        openProjectSettings();
+        renderSidebar();
+      });
+    });
+
+    $$("[data-ending-field]", root).forEach((input) => {
+      input.addEventListener("input", () => {
+        const ending = P.endings.find((e) => e.id === input.dataset.endingId);
+        if (ending) ending[input.dataset.endingField] = input.value;
+        markDirty();
+      });
+    });
+
+    $$("[data-delete-ending]", root).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.deleteEnding;
+        const used = P.nodes.filter((n) => n.ending === id).length;
+        if (used) {
+          toast("有 " + used + " 个结局节点在使用它");
+          return;
+        }
+        P.endings = P.endings.filter((e) => e.id !== id);
+        markDirty();
+        openProjectSettings();
+      });
+    });
+
+    $$("[data-delete-field]", root).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        P.fields = (P.fields || []).filter((field) => field.id !== btn.dataset.deleteField);
+        markDirty();
+        openProjectSettings();
+      });
+    });
+
+    $$("[data-project-act]", root).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const act = btn.dataset.projectAct;
+        if (act === "add-chapter") {
+          const id = nextChapterId();
+          P.chapters.push({ id, title: "新章节", order: P.chapters.length + 1 });
+          state.activeChapter = id;
+          markDirty();
+          openProjectSettings();
+          renderSidebar();
+        } else if (act === "add-field") {
+          openFieldModal(true);
+        } else if (act === "add-ending") {
+          const id = nextEndingId();
+          P.endings.push({ id, title: "新结局", rank: "END", desc: "", image: null });
+          markDirty();
+          openProjectSettings();
+        } else if (act === "blank") {
+          confirmProjectReplace("blank");
+        } else if (act === "sample") {
+          confirmProjectReplace("sample");
+        } else if (act === "export") {
+          exportProject();
+        } else if (act === "demo") {
+          exportDemo();
+        } else if (act === "import") {
+          const input = $("#project-upload");
+          if (input) input.click();
+        } else if (act === "db-save") {
+          saveToDatabase();
+        } else if (act === "db-load") {
+          loadFromDatabase();
+        }
+      });
+    });
+  }
+
+  function confirmProjectReplace(kind) {
+    const sample = kind === "sample";
+    showModal({
+      kicker: sample ? "LOAD SAMPLE" : "NEW PROJECT",
+      title: sample ? "载入示例项目？" : "新建空白项目？",
+      sub: sample ? "会覆盖当前本地工程，示例数据只用于体验功能。" : "当前工程会被覆盖；建议先确认已经不需要。",
+      narrow: true,
+      body:
+        '<p class="confirm-body" style="font-size:11px;line-height:1.8;color:var(--muted)">' +
+        (sample ? "示例包含 9 个节点、2 个结局和 18 个素材记录。" : "会清空节点、章节、素材记录和结局，只保留一个空章节。") +
+        "</p>",
+      footer:
+        '<div class="modal-actions"><button class="ghost-btn" data-modal-close>取消</button>' +
+        '<button class="build-btn" id="confirm-project" style="flex:0 0 auto">' + (sample ? "载入示例" : "新建空白") + "</button></div>",
+    });
+    $("#confirm-project").addEventListener("click", () => {
+      P = sample ? JSON.parse(JSON.stringify(SAMPLE_PROJECT)) : createBlankProject();
+      normalizeLegacySceneDurations();
+      P.meta.settings = P.meta.settings || {};
+      if (!P.fields && P.variables && P.variables.length) {
+        P.fields = P.variables.map((variable) => ({
+          id: variable.name,
+          label: variable.name,
+          type: variable.type === "int" ? "number" : variable.type === "bool" ? "boolean" : variable.type === "enum" ? "enum" : "text",
+          default: variable.default,
+          options: variable.values || [],
+        }));
+      }
+      P.nodes.forEach((n) => { n.nextCondition = n.nextCondition || null; });
+      state.selectedNode = (P.nodes[0] && P.nodes[0].id) || null;
+      state.selectedAsset = null;
+      state.newNodeChapter = null;
+      state.view = "story";
+      state.inspectorTab = "node";
+      state.zoom = 0.72;
+      state.pan = { x: 40, y: 100 };
+      state.builds = [];
+      saveProject();
+      closeModal();
+      $("#project-title").textContent = P.meta.title;
+      document.title = P.meta.title + " · 影游编辑器";
+      renderAll();
+      toast(sample ? "已载入示例项目" : "已新建空白项目");
+    });
+  }
+
+  function openChapterModal() {
+    showModal({
+      kicker: "CHAPTER",
+      title: "新建章节",
+      sub: "章节只改变项目管理方式，不影响现有节点和连线。",
+      narrow: true,
+      body:
+        '<div class="field"><label>章节标题</label><input class="input" id="chapter-name" value="新章节"></div>' +
+        '<p class="save-hint" style="font-size:9px;color:var(--faint);line-height:1.7">创建后可以在左侧章节右侧的＋添加节点；节点的所属章节也可以随时修改。</p>',
+      footer:
+        '<div class="modal-actions"><button class="ghost-btn" data-modal-close>取消</button>' +
+        '<button class="build-btn" id="create-chapter" style="flex:0 0 auto">创建章节</button></div>',
+    });
+    const input = $("#chapter-name");
+    if (input) {
+      input.focus();
+      input.select();
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") $("#create-chapter").click();
+      });
+    }
+    const btn = $("#create-chapter");
+    if (btn) {
+      btn.addEventListener("click", () => {
+        const titleInput = $("#chapter-name");
+        const title = (titleInput && titleInput.value.trim()) || "新章节";
+        const id = nextChapterId();
+        P.chapters.push({
+          id,
+          title,
+          order: P.chapters.length + 1,
+          desc: "",
+        });
+        state.activeChapter = id;
+        markDirty();
+        closeModal();
+        renderAll();
+        toast("已创建章节「" + title + "」");
+      });
+    }
+  }
+
+  function addNode(type) {
+    closeNodeMenu();
+    const viewport = $("#canvas-viewport");
+    const rect = viewport.getBoundingClientRect();
+    const x = state.newNodePosition
+      ? Math.round(state.newNodePosition.x)
+      : Math.round((rect.width / 2 - state.pan.x) / state.zoom - NODE_W / 2);
+    const y = state.newNodePosition
+      ? Math.round(state.newNodePosition.y)
+      : Math.round((rect.height / 2 - state.pan.y) / state.zoom - NODE_H / 2);
+    const id = nextNodeId();
+    const chapterId = null;
+    const finalChapter = null;
+    const base = {
+      id,
+      type,
+      code: "N" + (P.nodes.length + 1),
+      title: "",
+      chapter: finalChapter,
+      x,
+      y,
+      clipId: null,
+      in: 0,
+      out: type === "choice" ? 0 : 8,
+      status: "draft",
+      next: null,
+      nextCondition: null,
+      choice: null,
+      condition: type === "if" ? { mode: "all", rules: [] } : null,
+    };
+    if (type === "choice") base.choice = { prompt: "选择……", timeout: 0, options: [] };
+    if (type === "ending") base.ending = P.endings[0] ? P.endings[0].id : null;
+    if (type === "branch_end") base.returnTo = null;
+    if (type === "if") {
+      base.trueNext = null;
+      base.falseNext = null;
+    }
+    if (type === "switch") {
+      base.cases = [{ id: "case_1", label: "Case 1", mode: "all", rules: [], next: null }];
+      base.defaultNext = null;
+    }
+    P.nodes.push(base);
+    if (!P.meta.settings.entry) P.meta.settings.entry = id;
+    state.newNodeChapter = null;
+    state.newNodePosition = null;
+    state.activeChapter = finalChapter;
+    markDirty();
+    state.selectedNode = id;
+    state.inspectorTab = "node";
+    renderAll();
+    centerNode(id, true);
+    toast("已添加" + (TYPE_LABEL[type] || "节点"));
+  }
+
+  function confirmDeleteNode(node) {
+    showModal({
+      kicker: "DELETE NODE",
+      title: "删除节点？",
+      sub: "原型中会同时移除指向它的连接。真实版本还会检查存档兼容。",
+      body: '<p style="font-size:11px;line-height:1.8;color:var(--muted)">节点：<b style="color:var(--text)">' +
+        esc(node.code || node.id) + " · " + esc(node.id) + "</b><br>删除后，引用它的选项和下一节点会变成空值。</p>",
+      footer: '<button class="ghost-btn" data-modal-close>取消</button><button class="build-btn" id="confirm-delete" style="flex:0 0 auto">删除</button>',
+    });
+    $("#confirm-delete").addEventListener("click", () => {
+      P.nodes = P.nodes.filter((n) => n.id !== node.id);
+      P.nodes.forEach((n) => {
+        if (n.next === node.id) n.next = null;
+        if (n.trueNext === node.id) n.trueNext = null;
+        if (n.falseNext === node.id) n.falseNext = null;
+        if (n.defaultNext === node.id) n.defaultNext = null;
+        (n.cases || []).forEach((item) => {
+          if (item.next === node.id) item.next = null;
+        });
+        ((n.choice && n.choice.options) || []).forEach((opt) => {
+          if (opt.target === node.id) opt.target = null;
+        });
+      });
+      if (P.meta.settings.entry === node.id) {
+        P.meta.settings.entry = P.nodes[0] ? P.nodes[0].id : "";
+      }
+      state.selectedNode = P.nodes[0] ? P.nodes[0].id : null;
+      closeModal();
+      renderAll();
+      toast("节点已删除");
+    });
+  }
+
+  function openClipPicker(node) {
+    const videos = P.assets.filter((a) => a.type === "video");
+    showModal({
+      kicker: "ASSIGN CLIP",
+      title: "选择视频素材",
+      sub: videos.length ? "从素材库选择，或继续导入本地视频。" : "素材库还没有视频，先导入一个本地视频。",
+      wide: true,
+      body:
+        '<div class="clip-picker-actions"><button class="build-btn" data-upload-clip>＋ 导入本地视频</button>' +
+        '<span class="setting-hint">支持 mp4 / mov / webm；导入后自动读取时长和封面。</span></div>' +
+        (videos.length
+          ? '<div class="asset-grid">' + videos.map((a) =>
+              '<button class="asset-card' + (node.clipId === a.id ? " is-selected" : "") + '" data-pick-clip="' + esc(a.id) + '">' +
+              '<div class="asset-thumb" style="background-image:url(&quot;' + esc(a.poster || "") + '&quot;)">' +
+              '<span class="asset-type">VIDEO</span><span class="asset-duration">' + fmt(a.duration) + "s</span></div>" +
+              '<div class="asset-card-body"><div class="asset-name">' + esc(a.name) + "</div>" +
+              '<div class="asset-meta"><span>' + esc(a.resolution) + "</span><span>" + esc(a.version) + "</span></div></div></button>"
+            ).join("") + "</div>"
+          : '<div class="empty-hint" style="padding:26px">还没有视频素材<br><button class="mini-btn" data-upload-clip>导入本地视频</button></div>'),
+    });
+    $$("[data-upload-clip]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.pendingClipNode = node.id;
+        closeModal();
+        const input = $("#video-upload");
+        if (input) input.click();
+      });
+    });
+    $$("[data-pick-clip]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const asset = getAsset(btn.dataset.pickClip);
+        node.clipId = btn.dataset.pickClip;
+        if (asset) {
+          node.in = 0;
+          node.out = Number(asset.duration) || Number(node.out) || 8;
+        }
+        markDirty();
+        closeModal();
+        renderAll();
+        toast("已绑定视频，默认使用完整时长");
+      });
+    });
+  }
+
+  // ------------------------------------------------------------- assets view
+
+  async function importChoiceSkin(file) {
+    if (!file || !file.type.startsWith("image/")) {
+      toast("请选择 PNG / WebP / JPEG 图片");
+      return;
+    }
+    const node = getNode(state.choiceSkinNode);
+    if (!node || node.type !== "choice") {
+      toast("请选择一个选项节点");
+      return;
+    }
+    const data = await imageFileToDataUrl(file, 900, 360);
+    if (!data) {
+      toast("图片读取失败");
+      return;
+    }
+    const style = choiceStyle(node);
+    style.image = data;
+    style.imageFit = "stretch";
+    state.choiceSkinNode = null;
+    markDirty();
+    renderInspector();
+    toast("按钮底图已更新；透明区域会保留");
+  }
+
+  function imageFileToDataUrl(file, maxWidth, maxHeight) {
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(file);
+      const image = new Image();
+      image.onload = () => {
+        const scale = Math.min(1, maxWidth / image.width, maxHeight / image.height);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
+        canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        resolve(canvas.toDataURL("image/png"));
+      };
+      image.onerror = () => {
+        URL.revokeObjectURL(url);
+        resolve(null);
+      };
+      image.src = url;
+    });
+  }
+
+  async function importVideos(files) {
+    const videos = files.filter(
+      (file) =>
+        (file.type && file.type.indexOf("video/") === 0) ||
+        /\.(mp4|mov|webm|m4v|avi|mkv)$/i.test(file.name || "")
+    );
+    if (!videos.length) {
+      state.pendingClipNode = null;
+      toast("请选择视频文件");
+      return;
+    }
+    const node = selectedNode();
+    let first = null;
+    for (const file of videos) {
+      const meta = await readVideoMeta(file);
+      const asset = {
+        id: nextClipId(),
+        type: "video",
+        name: file.name.replace(/\.[^.]+$/, ""),
+        file: meta.url,
+        poster: meta.poster,
+        duration: meta.duration,
+        resolution: meta.width ? meta.width + " × " + meta.height : "—",
+        width: meta.width,
+        height: meta.height,
+        fps: null,
+        status: "draft",
+        version: "v001",
+        usedBy: [],
+        tags: ["本地导入"],
+        note: "本地文件：" + file.name + "（已保存到浏览器本地）",
+        local: true,
+        fileName: file.name,
+      };
+      await putMediaBlob(asset.id, file);
+      P.assets.unshift(asset);
+      if (!first) first = asset;
+    }
+    if (!first) {
+      toast("没有可用的视频");
+      return;
+    }
+    if (state.view === "assets") state.selectedAsset = first.id;
+    const bindNode = getNode(state.pendingClipNode) || node;
+    if (bindNode && (!bindNode.clipId || state.pendingClipNode)) {
+      bindNode.clipId = first.id;
+      bindNode.in = 0;
+      bindNode.out = Number(first.duration) || 8;
+      if (!first.usedBy) first.usedBy = [];
+      if (!first.usedBy.includes(bindNode.id)) first.usedBy.push(bindNode.id);
+      state.pendingClipNode = null;
+      toast("已导入 " + videos.length + " 个视频，并绑定到「" + (bindNode.code || bindNode.id) + "」");
+    } else {
+      toast("已导入 " + videos.length + " 个视频到素材库");
+    }
+    markDirty();
+    renderAll();
+  }
+
+  function readVideoMeta(file) {
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(file);
+      const video = document.createElement("video");
+      let settled = false;
+      const finish = (poster) => {
+        if (settled) return;
+        settled = true;
+        resolve({
+          url: url,
+          poster: poster || "",
+          duration: Number(video.duration) || 0,
+          width: video.videoWidth || 0,
+          height: video.videoHeight || 0,
+        });
+      };
+      video.preload = "metadata";
+      video.muted = true;
+      video.src = url;
+      video.addEventListener("error", () => finish(null), { once: true });
+      video.addEventListener("loadedmetadata", () => {
+        const duration = Number(video.duration) || 0;
+        const seek = Math.min(Math.max(0.1, duration * 0.3), Math.max(0.1, duration - 0.1));
+        video.currentTime = seek;
+        video.addEventListener("seeked", () => {
+          try {
+            const canvas = document.createElement("canvas");
+            canvas.width = 320;
+            canvas.height = 180;
+            canvas.getContext("2d").drawImage(video, 0, 0, 320, 180);
+            finish(canvas.toDataURL("image/jpeg", 0.7));
+          } catch (_) {
+            finish(null);
+          }
+        }, { once: true });
+        setTimeout(() => finish(null), 1500);
+      }, { once: true });
+      setTimeout(() => finish(null), 5000);
+    });
+  }
+
+  function showMissingMediaModal(missingVideos) {
+    showModal({
+      kicker: "PACKAGE",
+      title: "缺少本地视频，无法打包",
+      sub: "以下视频在当前浏览器里没有实际文件，只会得到不能播放的坏包。",
+      body: '<div class="setting-list">' + missingVideos.map((name) =>
+        '<div class="readonly-row"><span>' + esc(name) + "</span><b>缺少文件</b></div>"
+      ).join("") + "</div>" +
+        '<p class="setting-hint" style="margin-top:10px">请先通过「导入视频」重新选择这些文件，确认本地 Demo 能播放后再打包。Netlify 只托管静态文件，不会代替本地视频。</p>',
+      footer: '<div class="modal-actions"><button class="build-btn" data-modal-close>知道了</button></div>',
+    });
+  }
+
+  function videoFileExtension(asset) {
+    const name = String((asset && (asset.fileName || asset.file)) || "");
+    const clean = name.split("?")[0].split("#")[0];
+    const ext = (clean.split(".").pop() || "").toLowerCase();
+    if (["mp4", "webm", "mov", "m4v", "ogv", "ogg"].includes(ext)) return ext;
+    const mime = String((asset && asset.mime) || "").toLowerCase();
+    if (mime.includes("webm")) return "webm";
+    if (mime.includes("quicktime")) return "mov";
+    if (mime.includes("ogg")) return "ogv";
+    return "mp4";
+  }
+
+  async function exportDemo(mode) {
+    const netlify = mode === "netlify";
+    if (!window.FMVZip || !window.FMVDemoBuild) {
+      toast("Demo 构建组件没有加载");
+      return;
+    }
+    if (!P.nodes.length) {
+      toast("先添加剧情节点，再导出 Demo");
+      return;
+    }
+    clearTimeout(state.dirtyTimer);
+    saveProject();
+    toast("正在构建可玩 Demo…");
+    try {
+      const base = new URL("../", document.baseURI);
+      const shellFiles = [
+        "index.html",
+        "css/style.css",
+        "js/app.js",
+        "js/audio.js",
+        "js/engine.js",
+        "js/demo-build.js",
+        "js/local-project.js",
+        "js/logic.js",
+        "js/storage.js",
+      ];
+      const files = [];
+      for (const name of shellFiles) {
+        const res = await fetch(new URL(name, base));
+        if (!res.ok) throw new Error("找不到 Demo 文件：" + name);
+        files.push({ name, data: new Uint8Array(await res.arrayBuffer()) });
+      }
+
+      const story = window.FMVDemoBuild.buildStory(P);
+      const indexHtml = window.FMVDemoBuild.customizeHtml(
+        new TextDecoder().decode(files.find((file) => file.name === "index.html").data),
+        story
+      );
+      files.find((file) => file.name === "index.html").data = new TextEncoder().encode(indexHtml);
+      files.push({ name: "data/story.js", data: window.FMVDemoBuild.storyScript(story) });
+
+      let mediaCount = 0;
+      let totalMediaBytes = 0;
+      const missingVideos = [];
+      const usedClipIds = new Set((P.nodes || []).map((node) => node.clipId).filter(Boolean));
+      for (const asset of P.assets || []) {
+        if (asset.type !== "video" || !usedClipIds.has(asset.id)) continue;
+        let blob = null;
+        if (asset.file && asset.file.indexOf("blob:") === 0) {
+          try {
+            blob = await fetch(asset.file).then((r) => r.blob());
+          } catch (_) {}
+        }
+        if (!blob) blob = await getMediaBlob(asset.id);
+        if (!blob && asset.file && asset.file.indexOf("blob:") !== 0) {
+          try {
+            const res = await fetch(new URL(asset.file, document.baseURI));
+            if (res.ok) blob = await res.blob();
+          } catch (_) {}
+        }
+        if (!blob) {
+          missingVideos.push(asset.code || asset.name || asset.id);
+          continue;
+        }
+        const ext = videoFileExtension(asset);
+        files.push({
+          name: "assets/videos/" + asset.id + "." + ext,
+          data: new Uint8Array(await blob.arrayBuffer()),
+        });
+        mediaCount += 1;
+        totalMediaBytes += blob.size || 0;
+      }
+      if (missingVideos.length) {
+        showMissingMediaModal(missingVideos);
+        return;
+      }
+
+      files.push({
+        name: "_headers",
+        data:
+          "/assets/videos/*\n  Cache-Control: public, max-age=31536000, immutable\n" +
+          "/assets/posters/*\n  Cache-Control: public, max-age=31536000, immutable\n" +
+          "/data/*\n  Cache-Control: public, max-age=0, must-revalidate\n" +
+          "/index.html\n  Cache-Control: public, max-age=0, must-revalidate\n",
+      });
+
+      files.push({
+        name: "README.txt",
+        data:
+          "影游编辑器生成的 Netlify 静态站压缩包\n\n" +
+          "上传方式：打开 https://app.netlify.com/drop，把本 zip 直接拖入页面。\n" +
+          "Netlify 会自动解压 index.html、css、js、data、assets。\n" +
+          "只打包实际被节点引用的视频；未引用视频不会进入 zip。\n" +
+          "视频建议 H.264 / AAC，720p，2–4 Mbps；4K 或高码率会明显拖慢首播。\n" +
+          "zip 内已附带 _headers，视频使用长期缓存。\n" +
+          "不要只上传 index.html，也不要双击本地 index.html。\n\n" +
+          "项目：" + (P.meta.title || "未命名") + "\n" +
+          "视频：" + mediaCount + "\n",
+      });
+
+      const zip = window.FMVZip.create(files);
+      const safeTitle = (P.meta.title || "fmv-demo").replace(/[\\/:*?"<>|]/g, "_");
+      downloadBlob(zip, safeTitle + (netlify ? "-netlify.zip" : "-demo.zip"));
+      const mb = (zip.size / 1024 / 1024).toFixed(1);
+      const mediaMb = (totalMediaBytes / 1024 / 1024).toFixed(1);
+      toast((netlify ? "Netlify 压缩包已生成：" : "Demo 已导出：") + mb + " MB · 视频 " + mediaMb + " MB" +
+        (totalMediaBytes > 50 * 1024 * 1024 ? "，视频较大，建议压缩后再上传" : ""));
+    } catch (err) {
+      toast("Demo 构建失败：" + (err.message || "需要与 Demo 同站部署"));
+    }
+  }
+
+  async function exportProject() {
+    if (!window.FMVZip) {
+      toast("导出组件没有加载");
+      return;
+    }
+    clearTimeout(state.dirtyTimer);
+    saveProject();
+    const project = serializeProject();
+    const files = [
+      {
+        name: "project.json",
+        data: JSON.stringify(
+          Object.assign({}, project, {
+            format: "fmv-editor-project",
+            formatVersion: 1,
+            exportedAt: new Date().toISOString(),
+          }),
+          null,
+          2
+        ),
+      },
+    ];
+
+    for (const asset of P.assets || []) {
+      if (!asset.file && !asset.local) continue;
+      let blob = null;
+      if (asset.file && asset.file.indexOf("blob:") === 0) {
+        try {
+          blob = await fetch(asset.file).then((r) => r.blob());
+        } catch (_) {}
+      }
+      if (!blob) blob = await getMediaBlob(asset.id);
+      if (!blob && asset.file && asset.file.indexOf("blob:") !== 0) {
+        try {
+          const res = await fetch(asset.file);
+          if (res.ok) blob = await res.blob();
+        } catch (_) {}
+      }
+      if (!blob) continue;
+      const name = asset.fileName || asset.file || asset.name + ".mp4";
+      const ext = (name.split(".").pop() || "mp4").toLowerCase();
+      files.push({
+        name: "media/" + asset.id + "." + ext,
+        data: new Uint8Array(await blob.arrayBuffer()),
+      });
+    }
+
+    files.push({
+      name: "README.txt",
+      data:
+        "影游编辑器工程包\n\n" +
+        "1. 打开编辑器（例如 /demo/editor/）\n" +
+        "2. 点顶部项目名或齿轮 → 项目设置 → 导入工程 .zip\n" +
+        "3. 选择本文件即可恢复项目；本地视频在 media/ 目录里\n\n" +
+        "导出时间：" + new Date().toLocaleString("zh-CN") + "\n",
+    });
+
+    const zip = window.FMVZip.create(files);
+    const safeTitle = (P.meta.title || "project").replace(/[\\/:*?"<>|]/g, "_");
+    downloadBlob(zip, safeTitle + ".fmvproj.zip");
+    toast("工程已导出（" + files.length + " 个文件）");
+  }
+
+  function downloadBlob(blob, filename) {
+    const a = document.createElement("a");
+    const url = URL.createObjectURL(blob);
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  async function importProjectFile(file) {
+    let files;
+    try {
+      files = window.FMVZip.parse(new Uint8Array(await file.arrayBuffer()));
+    } catch (err) {
+      toast("导入失败：" + (err.message || "不是有效的工程包"));
+      return;
+    }
+    const projectBytes = files["project.json"];
+    if (!projectBytes) {
+      toast("工程包里没有 project.json");
+      return;
+    }
+    let data;
+    try {
+      data = JSON.parse(new TextDecoder().decode(projectBytes));
+    } catch (_) {
+      toast("project.json 解析失败");
+      return;
+    }
+    if (!data || !data.meta || !Array.isArray(data.nodes)) {
+      toast("不是影游编辑器工程");
+      return;
+    }
+
+    const pendingMedia = [];
+    for (const asset of data.assets || []) {
+      const prefix = "media/" + asset.id + ".";
+      const key = Object.keys(files).find((name) => name.indexOf(prefix) === 0);
+      if (key) {
+        asset.local = true;
+        asset.fileName = key.split("/").pop();
+        delete asset.file;
+        pendingMedia.push({ asset, bytes: files[key] });
+      } else if (asset.local) {
+        asset.missing = true;
+      }
+    }
+
+    showModal({
+      kicker: "IMPORT PROJECT",
+      title: "导入工程？",
+      sub: "当前本地工程会被覆盖，导入后可继续编辑。",
+      narrow: true,
+      body:
+        '<div class="build-summary">' +
+        '<div><span>项目</span><b>' + esc(data.meta.title || "未命名") + "</b></div>" +
+        "<div><span>节点</span><b>" + (data.nodes.length || 0) + "</b></div>" +
+        "<div><span>章节</span><b>" + ((data.chapters || []).length || 0) + "</b></div>" +
+        "<div><span>本地视频</span><b>" + pendingMedia.length + "</b></div></div>" +
+        '<p class="setting-hint">示例素材如果引用外部路径，需要目标编辑器里也有同样的 assets 目录。</p>',
+      footer:
+        '<div class="modal-actions"><button class="ghost-btn" data-modal-close>取消</button>' +
+        '<button class="build-btn" id="confirm-import" style="flex:0 0 auto">导入并覆盖</button></div>',
+    });
+
+    $("#confirm-import").addEventListener("click", async () => {
+      for (const item of pendingMedia) {
+        const blob = new Blob([item.bytes], { type: item.asset.mime || "video/mp4" });
+        await putMediaBlob(item.asset.id, blob);
+        item.asset.local = true;
+        delete item.asset.file;
+        delete item.asset.missing;
+      }
+      P = data;
+      P.meta.settings = P.meta.settings || {};
+      P.chapters = P.chapters || [];
+      P.endings = P.endings || [];
+      P.variables = P.variables || [];
+      P.assets = P.assets || [];
+      P.nodes = P.nodes || [];
+      saveProject();
+      closeModal();
+      location.reload();
+    });
+  }
+
+  function renderAssets() {
+    const root = $("#view-assets");
+    const q = state.assetQuery.trim().toLowerCase();
+    const assets = P.assets.filter((a) => {
+      if (state.assetType !== "all" && a.type !== state.assetType) return false;
+      if (!q) return true;
+      return (a.name + " " + a.id + " " + (a.tags || []).join(" ")).toLowerCase().includes(q);
+    });
+    const totalSize = P.assets.filter((a) => a.type === "video").length;
+    root.innerHTML =
+      '<div class="view-head"><div><h1>素材库</h1><p>视频、图片、字体、音频、UI 组件都在这里登记。导入的视频只保留本次会话的本地引用。</p></div>' +
+      '<div class="head-stat">' + P.assets.length + " 个资产<br>" + totalSize + " 个视频 · 本地路径<br>" +
+      '<button class="btn primary" data-action="import-video" style="margin-top:8px">导入视频</button></div></div>' +
+      '<div class="asset-toolbar">' +
+      [["all", "全部"], ["video", "视频"], ["image", "图片"], ["font", "字体"], ["audio", "音频"], ["ui", "UI"]]
+        .map(([id, label]) => '<button class="filter-chip' + (state.assetType === id ? " is-active" : "") +
+          '" data-asset-type="' + id + '">' + label + "</button>").join("") +
+      '<input class="asset-search" id="asset-search" placeholder="搜索素材 / 标签" value="' + esc(state.assetQuery) + '">' +
+      "</div>" +
+      '<div class="asset-grid">' +
+      (assets.length ? assets.map(assetCard).join("") : '<div class="asset-empty">没有符合条件的素材</div>') +
+      "</div>";
+
+    $$("#view-assets [data-asset]").forEach((card) => {
+      card.addEventListener("click", () => {
+        state.selectedAsset = card.dataset.asset;
+        renderAssets();
+        renderInspector();
+      });
+    });
+  }
+
+  function assetCard(asset) {
+    const selected = state.selectedAsset === asset.id;
+    const clip = asset.type === "video" || asset.type === "image";
+    let thumb = "";
+    let extra = "";
+    if (clip) {
+      thumb = asset.poster || asset.file || "";
+    } else if (asset.type === "font") {
+      const family = asset.family || "serif";
+      extra = '<span class="font-specimen" style="font-family:\'' + esc(family) + "',serif\">Aa 港</span>";
+    } else if (asset.type === "audio") {
+      extra = '<span class="audio-wave">' + Array.from({ length: 18 }, (_, i) =>
+        '<i style="height:' + (5 + ((i * 37 + 11) % 24)) + 'px"></i>').join("") + "</span>";
+    } else {
+      extra = '<span class="ui-swatch">' + esc(asset.states ? "六态" : "UI") + "</span>";
+    }
+    return (
+      '<button class="asset-card type-' + esc(asset.type) + (selected ? " is-selected" : "") + '" data-asset="' + esc(asset.id) + '">' +
+      '<span class="asset-thumb"' + (thumb ? ' style="background-image:url(&quot;' + esc(thumb) + '&quot;)"' : "") + ">" +
+      '<span class="asset-type">' + (ASSET_LABEL[asset.type] || asset.type).toUpperCase() + "</span>" +
+      '<span class="asset-status status-dot ' + esc(asset.status) + '"></span>' +
+      (asset.duration ? '<span class="asset-duration">' + fmt(asset.duration) + "s</span>" : "") +
+      extra + "</span>" +
+      '<span class="asset-card-body"><span class="asset-name">' + esc(asset.name) + "</span>" +
+      '<span class="asset-meta"><span>' + esc(asset.id) + "</span><span>" + esc(asset.version || "") + "</span></span>" +
+      '<span class="asset-use">' + ((asset.usedBy || []).length ? "被 " + asset.usedBy.length + " 处引用" : "未被引用") + "</span></span>" +
+      "</button>"
+    );
+  }
+
+  function renderAssetInspector(insp, asset) {
+    const preview = asset.type === "video" && asset.file
+      ? '<video src="' + esc(asset.file) + '" poster="' + esc(asset.poster || "") + '" muted autoplay loop playsinline></video>'
+      : asset.type === "image" && asset.file
+      ? '<img src="' + esc(asset.file) + '" alt="' + esc(asset.name) + '">'
+      : asset.type === "font"
+      ? '<div class="preview-fallback" style="font-family:\'' + esc(asset.family || "serif") + "',serif;font-size:38px;color:var(--text)\">Aa 港风</div>"
+      : asset.type === "audio"
+      ? '<div class="preview-fallback"><span class="audio-wave">' + Array.from({ length: 28 }, (_, i) =>
+          '<i style="height:' + (8 + ((i * 53 + 17) % 42)) + 'px"></i>').join("") + "</span></div>"
+      : '<div class="preview-fallback"><span class="ui-swatch" style="width:120px;height:44px">选项皮肤</span></div>';
+
+    const meta = [
+      ["类型", ASSET_LABEL[asset.type] || asset.type],
+      ["状态", statusLabel(asset.status)],
+      ["版本", asset.version || "—"],
+      ["时长", asset.duration ? fmt(asset.duration) + "s" : "—"],
+      ["尺寸", asset.resolution || (asset.width ? asset.width + " × " + asset.height : "—")],
+      ["引用", (asset.usedBy || []).length + " 处"],
+    ];
+
+    insp.innerHTML =
+      '<div class="insp-head"><div class="insp-head-left"><span class="type-pill">' + (ASSET_LABEL[asset.type] || asset.type).toUpperCase() +
+      "</span><code>" + esc(asset.id) + "</code></div></div>" +
+      '<div class="insp-scroll">' +
+      '<div class="asset-preview">' + preview + "</div>" +
+      '<div class="asset-title-line"><h2>' + esc(asset.name) + "</h2><span class=\"tag " + (asset.status === "todo" ? "" : "gold") + "\">" +
+      statusLabel(asset.status) + "</span></div>" +
+      '<div class="meta-grid">' +
+      meta.map(([k, v]) => '<div class="meta-item"><span>' + k + "</span><b>" + esc(v) + "</b></div>").join("") +
+      "</div>" +
+      '<div class="section"><div class="section-head"><h3>版本</h3><button class="mini-btn" data-act="replace-version">替换</button></div>' +
+      '<div class="version-row"><span>当前版本</span><b>' + esc(asset.version || "—") + "</b></div>" +
+      '<div class="version-row"><span>源文件</span><b>' + (asset.file ? "本地路径" : "未绑定") + "</b></div>" +
+      '<div class="version-row"><span>授权 / 来源</span><b>' + esc(asset.license || (asset.type === "font" ? "待确认" : "自制")) + "</b></div>" +
+      "</div>" +
+      '<div class="section"><div class="section-head"><h3>使用位置</h3></div>' +
+      ((asset.usedBy || []).length
+        ? asset.usedBy.map((id) => {
+            const node = getNode(id);
+            return '<div class="usage-row"><button data-locate-node="' + esc(id) + '">' + esc(node ? (node.code || node.id) + " · " + id : id) + "</button><span class=\"tag\">节点</span></div>";
+          }).join("")
+        : '<div class="empty-hint">还没有节点引用</div>') +
+      "</div>" +
+      '<div class="section"><div class="section-head"><h3>标签</h3></div><div class="tag-list">' +
+      (asset.tags || []).map((t) => '<span class="tag">' + esc(t) + "</span>").join("") + "</div></div>" +
+      (asset.note ? '<div class="section"><div class="section-head"><h3>备注</h3></div><p style="font-size:9px;line-height:1.8;color:var(--muted);margin:0">' + esc(asset.note) + "</p></div>" : "") +
+      '<div class="section"><div class="section-head"><h3>操作</h3></div><div style="display:flex;gap:6px;flex-wrap:wrap">' +
+      '<button class="ghost-btn" data-act="locate-asset">在剧情中定位</button>' +
+      '<button class="ghost-btn" data-act="replace-version">上传新版本</button></div></div>' +
+      "</div>";
+
+    $$("[data-locate-node]", insp).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchView("story");
+        selectNode(btn.dataset.locateNode, true);
+      });
+    });
+  }
+
+  // ------------------------------------------------------------- style
+
+  function renderStyle() {
+    const root = $("#view-style");
+    const theme = getTheme(state.themeId);
+    const poster = getAsset("img_cg_pier").file;
+    const states = ["normal", "hover", "pressed", "disabled", "locked", "timed"];
+    const stateClass = "is-" + state.choiceState;
+    root.innerHTML =
+      '<div class="view-head"><div><h1>样式与界面</h1><p>选项皮肤、字体、颜色 token 统一管理；真实版本导出 CSS 变量给播放器。</p></div>' +
+      '<div class="head-stat">' + esc(theme.name) + "<br>6 种选项状态</div></div>" +
+      '<div class="style-wrap">' +
+      '<div class="style-stage"><div class="style-frame" id="style-frame" style="background-image:url(&quot;' + esc(poster) + '&quot;);' +
+      '--theme-accent:' + esc(theme.accent) + ";--theme-panel:" + esc(theme.panel) + ";--theme-text:" + esc(theme.text) +
+      ";--theme-choice-bg:" + esc(theme.choiceBg) + ";--theme-choice-border:" + esc(theme.choiceBorder) +
+      ";--theme-hover:" + esc(theme.hoverBg) + ";--theme-locked:" + esc(theme.locked) + '">' +
+      '<div class="style-vignette"></div>' +
+      '<div class="style-subtitle"><small>沈砚</small><span>上船，或者忘了我。</span></div>' +
+      '<div class="style-choice-panel"><div class="style-prompt">船梯就在脚下。</div>' +
+      '<div class="style-choice ' + (state.choiceState !== "normal" ? stateClass : "") + '">跟他上船<span class="mini-arrow">→</span></div>' +
+      '<div class="style-choice is-locked" style="opacity:.55">留在码头<span class="mini-arrow">×</span></div>' +
+      "</div></div>" +
+      '<p class="save-hint" style="margin-top:10px;color:var(--faint);font-size:8px;line-height:1.7">预览使用真实视频帧（暂停在 3.2s）· 选项状态：' +
+      state.choiceState + "</p></div>" +
+      '<div class="style-side">' +
+      '<div class="style-block"><h3>选项状态</h3><div class="state-grid">' +
+      states.map((s) => '<button class="state-btn' + (state.choiceState === s ? " is-active" : "") + '" data-choice-state="' + s + '">' +
+        ({ normal: "默认", hover: "悬停", pressed: "按下", disabled: "禁用", locked: "锁定", timed: "限时" }[s]) + "</button>").join("") +
+      "</div></div>" +
+      '<div class="style-block"><h3>主题</h3>' +
+      P.themes.map((t) => '<button class="theme-card' + (t.id === state.themeId ? " is-active" : "") + '" data-theme="' + esc(t.id) + '">' +
+        '<span class="theme-swatch" style="background:' + esc(t.accent) + '"></span><span class="theme-info"><b>' + esc(t.name) +
+        "</b><span>" + esc(t.desc) + "</span></span></button>").join("") +
+      "</div>" +
+      '<div class="style-block"><h3>字体</h3>' +
+      '<div class="font-sample"><b>' + esc(P.meta.title) + '</b><span>' + esc(theme.fontTitle) + " · 400</span><p>正文：上船，或者忘了我。</p></div>" +
+      '<div class="font-sample"><b style="font-family:var(--ui);font-size:16px;letter-spacing:.02em">港风枪战 UI</b><span>' + esc(theme.fontBody) + " · 400</span><p style=\"font-size:8px\">字幕 / 选项 / 系统提示</p></div>" +
+      "</div></div></div>";
+  }
+
+  function renderThemeInspector(insp, theme) {
+    const fontOptions = P.assets.filter((a) => a.type === "font");
+    insp.innerHTML =
+      '<div class="insp-head"><div class="insp-head-left"><span class="type-pill">THEME</span><code>' + esc(theme.id) + "</code></div></div>" +
+      '<div class="insp-scroll"><h2 class="insp-title">' + esc(theme.name) + "</h2>" +
+      '<p class="insp-sub">' + esc(theme.desc) + "</p>" +
+      '<div class="section"><div class="section-head"><h3>颜色 Token</h3></div>' +
+      colorField("accent", "强调色", theme.accent) +
+      colorField("panel", "面板底色", theme.panel) +
+      colorField("text", "正文颜色", theme.text) +
+      colorField("choiceBg", "选项底色", theme.choiceBg, "#081014") +
+      "</div>" +
+      '<div class="section"><div class="section-head"><h3>字体</h3></div>' +
+      '<div class="field"><label>标题字体</label><select class="select" data-theme-field="fontTitle">' +
+      fontOptions.map((f) => '<option value="' + esc(f.family) + '"' + (f.family === theme.fontTitle ? " selected" : "") + ">" + esc(f.name) + "</option>").join("") +
+      "</select></div>" +
+      '<div class="field"><label>正文字体</label><select class="select" data-theme-field="fontBody">' +
+      fontOptions.map((f) => '<option value="' + esc(f.family) + '"' + (f.family === theme.fontBody ? " selected" : "") + ">" + esc(f.name) + "</option>").join("") +
+      "</select></div></div>" +
+      '<div class="section"><div class="section-head"><h3>选项皮肤</h3></div>' +
+      '<div class="readonly-row"><span>状态数</span><b>6</b></div>' +
+      '<div class="readonly-row"><span>九宫格</span><b>已配置</b></div>' +
+      '<div class="readonly-row"><span>字体授权</span><b>SIL OFL</b></div>' +
+      '<div class="readonly-row"><span>导出</span><b>CSS / JSON</b></div>' +
+      '<div style="margin-top:10px"><button class="ghost-btn" data-act="export-style" style="width:100%">导出样式 Token（原型）</button></div>' +
+      "</div></div>";
+  }
+
+  function colorField(key, label, value, colorValue) {
+    return '<div class="field"><label>' + label + "</label>" +
+      '<div style="display:flex;gap:6px;align-items:center">' +
+      '<input type="color" value="' + esc(colorValue || value) + '" data-theme-field="' + key + '" style="width:30px;height:26px;padding:0;border:1px solid var(--line);background:#080f12">' +
+      '<input class="input" data-theme-field="' + key + '" value="' + esc(value) + '"></div></div>';
+  }
+
+  function applyThemeVars() {
+    const frame = $("#style-frame");
+    if (!frame) return;
+    const theme = getTheme(state.themeId);
+    frame.style.setProperty("--theme-accent", theme.accent);
+    frame.style.setProperty("--theme-panel", theme.panel);
+    frame.style.setProperty("--theme-text", theme.text);
+    frame.style.setProperty("--theme-choice-bg", theme.choiceBg);
+    frame.style.setProperty("--theme-choice-border", theme.choiceBorder);
+    frame.style.setProperty("--theme-hover", theme.hoverBg);
+    frame.style.setProperty("--theme-locked", theme.locked);
+  }
+
+  // ------------------------------------------------------------- build
+
+  function renderBuild() {
+    const root = $("#view-build");
+    const issues = getIssues();
+    const errors = issues.filter((i) => i.severity === "error").length;
+    const warns = issues.length - errors;
+    const clips = P.assets.filter((a) => a.type === "video").length;
+    const checks = [
+      ["剧情图完整", errors === 0, errors ? errors + " 个错误" : "通过"],
+      ["素材引用", clips >= P.nodes.length ? true : false, clips + " 个视频 / " + P.nodes.length + " 个节点"],
+      ["时长越界", warns === 0, warns ? warns + " 个提醒" : "通过"],
+      ["结局覆盖", true, P.endings.length + " 个结局"],
+      ["字体授权", true, "SIL OFL"],
+      ["存档兼容", true, "节点 ID 稳定"],
+    ];
+    root.innerHTML =
+      '<div class="view-head"><div><h1>快捷打包</h1><p>生成可直接上传到 Netlify 的静态站压缩包；包含 index.html、css、js、data、assets。</p></div>' +
+      '<div class="head-stat">target: Netlify<br>format: zip</div></div>' +
+      '<div class="build-grid">' +
+      statCard("节点", P.nodes.length, "跨 " + P.chapters.length + " 章") +
+      statCard("视频素材", clips, "本地引用") +
+      statCard("总时长", Math.round(totalDuration()) + "s", "节点片段合计") +
+      statCard("校验", issues.length, errors + " 错误 / " + warns + " 提醒") +
+      "</div>" +
+      '<div class="build-panel"><div class="build-main"><h2>Web 静态包</h2><p>输出 index.html、css、js、data、assets 与 media/manifest.json；可直接上传到静态托管。</p>' +
+      '<div class="check-list">' +
+      checks.map(([label, ok, meta]) => '<div class="check-row ' + (ok ? "ok" : "warn") + '"><i>' + (ok ? "✓" : "!") + "</i><span>" +
+        label + "</span><em>" + meta + "</em></div>").join("") +
+      "</div>" +
+      '<div class="build-actions"><button class="build-btn" data-action="package-netlify">生成 Netlify 压缩包</button>' +
+      '<button class="ghost-btn" data-action="validate">查看问题</button></div></div>' +
+      '<div class="build-side"><h2 style="font-size:14px;margin:0 0 8px">打包目标</h2>' +
+      '<div class="check-row ok"><i>✓</i><span>Netlify Drop</span><em>zip</em></div>' +
+      '<div class="check-row"><i>·</i><span>Cloudflare Pages</span><em>兼容</em></div>' +
+      '<div class="check-row"><i>·</i><span>Nginx</span><em>兼容</em></div>' +
+      '<div class="side-note" style="margin:14px 0 0">真实构建会锁定 story hash + media manifest hash，避免“素材被换掉但版本没变”。</div></div></div>' +
+      '<div class="build-history"><h3>构建历史（原型）</h3><table class="history-table"><thead><tr><th>版本</th><th>时间</th><th>目标</th><th>状态</th><th>hash</th></tr></thead><tbody>' +
+      state.builds.map((b) => "<tr><td>" + esc(b.version) + "</td><td>" + esc(b.time) + "</td><td>" + esc(b.target) +
+        "</td><td><span class=\"tag " + (b.status === "已发布" ? "gold" : "") + "\">" + esc(b.status) + "</span></td><td>" + esc(b.hash) + "</td></tr>").join("") +
+      "</tbody></table></div>";
+  }
+
+  function statCard(label, value, sub) {
+    return '<div class="stat-card"><span>' + esc(label) + "</span><b>" + esc(value) + "</b><small>" + esc(sub) + "</small></div>";
+  }
+
+  function renderBuildInspector(insp) {
+    const issues = getIssues();
+    insp.innerHTML =
+      '<div class="insp-head"><div class="insp-head-left"><span class="type-pill">BUILD</span><code>0.1.0</code></div></div>' +
+      '<div class="insp-scroll"><h2 class="insp-title">打包检查</h2><p class="insp-sub">检查通过后可在本地生成 Netlify zip。</p>' +
+      '<div class="section"><div class="section-head"><h3>阻断项</h3></div>' +
+      (issues.filter((i) => i.severity === "error").length
+        ? issues.filter((i) => i.severity === "error").map((i) => '<div class="readonly-row"><span>' + esc(i.title) + "</span><b>" + esc(i.nodeId) + "</b></div>").join("")
+        : '<div class="empty-hint">没有 error</div>') +
+      "</div>" +
+      '<div class="section"><div class="section-head"><h3>输出</h3></div>' +
+      '<div class="readonly-row"><span>story.json</span><b>运行时</b></div>' +
+      '<div class="readonly-row"><span>media.json</span><b>manifest</b></div>' +
+      '<div class="readonly-row"><span>assets/</span><b>相对路径</b></div></div>' +
+      '<div class="side-note" style="margin:16px 0 0">导出前建议先处理「仅标注条件」和「素材超出节点时长」，避免上线后分支不可用。</div>' +
+      "</div>";
+  }
+
+  // ------------------------------------------------------------- modals
+
+  function showModal(opts) {
+    const root = $("#modal-root");
+    root.innerHTML =
+      '<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true">' +
+      '<header class="modal-head"><div><p class="modal-kicker">' + esc(opts.kicker || "MODAL") + "</p>" +
+      "<h2>" + esc(opts.title || "") + "</h2>" + (opts.sub ? '<p class="modal-sub">' + esc(opts.sub) + "</p>" : "") + "</div>" +
+      '<button class="modal-close" data-modal-close aria-label="关闭">×</button></header>' +
+      '<div class="modal-body">' + (opts.body || "") + "</div></section></div>";
+    const backdrop = root.querySelector(".modal-backdrop");
+    backdrop.addEventListener("mousedown", (e) => {
+      if (e.target === backdrop) closeModal();
+    });
+    $$("[data-modal-close]", root).forEach((btn) => btn.addEventListener("click", closeModal));
+    if (opts.wide) root.querySelector(".modal").classList.add("wide");
+    if (opts.narrow) root.querySelector(".modal").classList.add("narrow");
+    if (opts.footer) {
+      const body = root.querySelector(".modal-body");
+      body.insertAdjacentHTML("beforeend", opts.footer);
+      $$("[data-modal-close]", body).forEach((btn) => btn.addEventListener("click", closeModal));
+    }
+  }
+
+  function closeModal() {
+    $("#modal-root").innerHTML = "";
+    document.querySelectorAll(".pt-frame-hold").forEach((hold) => hold.remove());
+    state.playtest = null;
+    state.playtestAdvancing = false;
+  }
+
+  function openValidate() {
+    const issues = getIssues();
+    showModal({
+      kicker: "VALIDATE",
+      title: "剧情与素材校验",
+      sub: issues.length ? "点击一条问题，直接定位到对应节点。" : "没有发现问题。",
+      wide: true,
+      body:
+        (issues.length
+          ? '<div class="issue-list">' + issues.map((issue, i) =>
+              '<button class="issue-row" data-issue="' + i + '"><span class="issue-sev ' + issue.severity + '">' +
+              (issue.severity === "error" ? "ERROR" : "WARN") + "</span><span class=\"issue-text\"><b>" + esc(issue.title) +
+              "</b><span>" + esc(issue.detail) + "</span></span><span class=\"issue-node\">" + esc(issue.nodeId || "—") + "</span></button>"
+            ).join("") + "</div>"
+          : '<div class="empty-hint">所有检查通过</div>') +
+        '<div class="modal-actions"><button class="ghost-btn" data-modal-close>关闭</button>' +
+        '<button class="build-btn" style="flex:0 0 auto" data-action="validate-fix">一键修复（原型）</button></div>',
+    });
+    $$("[data-issue]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const issue = issues[Number(btn.dataset.issue)];
+        if (!issue || !issue.nodeId) return;
+        closeModal();
+        switchView("story");
+        selectNode(issue.nodeId, true);
+      });
+    });
+  }
+
+  async function openLocalDemo() {
+    const target = new URL("../?local=1", document.baseURI);
+    const win = window.open("", "fmv-local-demo");
+    saveProject();
+    clearTimeout(state.dbTimer);
+    state.dbDirty = true;
+    await pushProjectToDatabase();
+    while (state.dbSaving) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (win) win.location.href = target.href;
+    else window.open(target.href, "fmv-local-demo");
+  }
+
+  function openExportMenu() {
+    showModal({
+      kicker: "EXPORT",
+      title: "导出",
+      sub: "工程包给别人继续编辑；Netlify 包用于拖拽发布。",
+      narrow: true,
+      body:
+        '<div class="pause-actions" style="display:grid;gap:8px">' +
+        '<button class="pause-btn" data-export-act="project"><b>导出工程 .zip</b><span>PROJECT</span></button>' +
+        '<button class="pause-btn" data-export-act="demo"><b>导出可玩 Demo</b><span>PLAYABLE</span></button>' +
+        '<button class="pause-btn" data-export-act="netlify"><b>生成 Netlify 压缩包</b><span>NETLIFY</span></button>' +
+        "</div>" +
+        '<p class="setting-hint" style="margin-top:10px">工程包包含 project.json；Netlify 包可直接拖到 app.netlify.com/drop。</p>',
+    });
+    $$("[data-export-act]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const act = btn.dataset.exportAct;
+        closeModal();
+        if (act === "project") exportProject();
+        else if (act === "demo") exportDemo();
+        else exportDemo("netlify");
+      });
+    });
+  }
+
+  function openBuildModal() {
+    const issues = getIssues();
+    const errors = issues.filter((i) => i.severity === "error").length;
+    showModal({
+      kicker: "BUILD",
+      title: "生成 Web 构建",
+      sub: "原型模拟：校验、manifest、拷贝、打包。不会写入真实文件。",
+      body:
+        '<div class="build-summary">' +
+        "<div><span>节点</span><b>" + P.nodes.length + "</b></div>" +
+        "<div><span>视频</span><b>" + P.assets.filter((a) => a.type === "video").length + "</b></div>" +
+        "<div><span>错误</span><b>" + errors + "</b></div>" +
+        "<div><span>输出</span><b>dist/site.zip</b></div></div>" +
+        '<div class="build-progress"><i id="build-fill"></i></div>' +
+        '<p id="build-status" class="save-hint" style="color:var(--faint);font-size:9px;line-height:1.8">' +
+        (errors ? "仍有 " + errors + " 个错误；真实构建会阻断，原型可继续演示。" : "准备就绪。") + "</p>" +
+        '<div class="modal-actions"><button class="ghost-btn" data-modal-close>取消</button>' +
+        '<button class="build-btn" id="start-build" style="flex:0 0 auto">开始构建</button></div>',
+    });
+    const start = $("#start-build");
+    if (start) start.addEventListener("click", runBuildSimulation);
+  }
+
+  function runBuildSimulation() {
+    const fill = $("#build-fill");
+    const status = $("#build-status");
+    const btn = $("#start-build");
+    if (!fill || !status || !btn) return;
+    btn.disabled = true;
+    btn.textContent = "构建中…";
+    const steps = ["校验剧情图…", "生成 media manifest…", "收集素材…", "写入构建目录…", "完成"];
+    let i = 0;
+    fill.style.width = "10%";
+    const timer = setInterval(() => {
+      i += 1;
+      fill.style.width = Math.min(100, 10 + i * 22) + "%";
+      status.textContent = steps[Math.min(i, steps.length - 1)];
+      if (i >= 4) {
+        clearInterval(timer);
+        state.builds.unshift({
+          version: "0.1.1",
+          time: "2026-10-27 01:20",
+          target: "Web",
+          status: "已发布",
+          hash: Math.random().toString(16).slice(2, 8),
+        });
+        status.textContent = "构建完成（原型）。真实版本会输出 zip。";
+        btn.textContent = "完成";
+        toast("构建完成 · 0.1.1");
+        if (state.view === "build") renderBuild();
+      }
+    }, 420);
+  }
+
+  // ------------------------------------------------------------- playtest
+
+  function defaultFlags() {
+    const flags = {};
+    (P.fields || []).forEach((field) => {
+      flags[field.id] = field.default != null ? field.default : field.type === "number" ? 0 : field.type === "boolean" ? false : "";
+    });
+    return flags;
+  }
+
+  function playtestNext(node) {
+    if (!node || node.type !== "scene" || !node.next) return null;
+    if (!conditionMatches(node.nextCondition, state.playtest.flags)) return null;
+    return getNode(node.next);
+  }
+
+  function capturePlaytestFrame(video) {
+    if (!video) return null;
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth || 640;
+      canvas.height = video.videoHeight || 360;
+      canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/jpeg", 0.86);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function holdPlaytestFrame(video) {
+    const stage = $(".pt-stage");
+    const frame = capturePlaytestFrame(video);
+    if (!stage || !frame) return null;
+    const rect = stage.getBoundingClientRect();
+    const hold = document.createElement("div");
+    hold.className = "pt-frame-hold" + (video.classList.contains("is-portrait") ? " is-portrait" : "");
+    hold.style.left = rect.left + "px";
+    hold.style.top = rect.top + "px";
+    hold.style.width = rect.width + "px";
+    hold.style.height = rect.height + "px";
+    hold.style.backgroundImage = 'url("' + frame + '")';
+    document.body.appendChild(hold);
+    return hold;
+  }
+
+  function releasePlaytestHold(hold) {
+    if (!hold) return;
+    hold.style.opacity = "0";
+    setTimeout(() => hold.remove(), 220);
+  }
+
+  function playtestNodeTargets(node) {
+    const targets = [];
+    if (node.next) targets.push(node.next);
+    if (node.trueNext) targets.push(node.trueNext);
+    if (node.falseNext) targets.push(node.falseNext);
+    if (node.defaultNext) targets.push(node.defaultNext);
+    ((node.choice && node.choice.options) || []).forEach((option) => option.target && targets.push(option.target));
+    (node.cases || []).forEach((item) => item.next && targets.push(item.next));
+    if (node.returnTo) targets.push(node.returnTo);
+    return targets;
+  }
+
+  function playtestSceneGraph() {
+    const trail = (state.playtest && state.playtest.trail) || [];
+    const path = state.playtest ? pathFromEntry(state.playtest.nodeId) : [];
+    path.forEach((id) => {
+      const node = getNode(id);
+      if (node && node.type === "scene") playtestVisited.add(id);
+    });
+    savePlaytestVisited();
+    const visited = new Set(playtestVisited);
+    const scenes = [...playtestVisited].filter((id) => {
+      const node = getNode(id);
+      return node && node.type === "scene";
+    });
+    const edges = [];
+    scenes.forEach((sceneId) => {
+      const found = [];
+      const seen = new Set();
+      const walk = (id) => {
+        if (!id || seen.has(id)) return;
+        seen.add(id);
+        const node = getNode(id);
+        if (!node) return;
+        if (node.type === "scene" || node.type === "ending" || node.type === "branch_end") {
+          if (node.type === "scene" && visited.has(id) && id !== sceneId) found.push(id);
+          return;
+        }
+        playtestNodeTargets(node).forEach(walk);
+      };
+      const node = getNode(sceneId);
+      if (node) playtestNodeTargets(node).forEach(walk);
+      found.forEach((to) => {
+        if (!edges.some((edge) => edge.from === sceneId && edge.to === to)) edges.push({ from: sceneId, to });
+      });
+    });
+    const start = path.find((id) => {
+      const node = getNode(id);
+      return node && node.type === "scene";
+    }) || scenes[0];
+    const depth = new Map(start ? [[start, 0]] : []);
+    const queue = start ? [start] : [];
+    while (queue.length) {
+      const id = queue.shift();
+      edges.filter((edge) => edge.from === id).forEach((edge) => {
+        if (!depth.has(edge.to)) {
+          depth.set(edge.to, depth.get(id) + 1);
+          queue.push(edge.to);
+        }
+      });
+    }
+    scenes.forEach((id) => {
+      if (!depth.has(id)) depth.set(id, Math.max(0, ...depth.values()) + 1);
+    });
+    const ordered = scenes.slice().sort((a, b) => {
+      const da = depth.get(a) || 0;
+      const db = depth.get(b) || 0;
+      if (da !== db) return da - db;
+      return (getNode(a).title || a).localeCompare(getNode(b).title || b);
+    });
+    return { scenes: ordered, edges, depth };
+  }
+
+  function renderPlaytestTree(node, expanded) {
+    const panel = $("#pt-story-tree");
+    if (!panel) return;
+    const graph = playtestSceneGraph();
+    const currentPath = pathFromEntry(state.playtest.nodeId);
+    const currentSceneId = [...currentPath].reverse().find((id) => {
+      const item = getNode(id);
+      return item && item.type === "scene";
+    });
+    const currentDepth = currentSceneId != null ? graph.depth.get(currentSceneId) : null;
+    const all = graph.scenes.filter((id) => currentDepth == null || (graph.depth.get(id) || 0) <= currentDepth);
+    const maxDepth = all.length ? Math.max(...all.map((id) => graph.depth.get(id) || 0)) : 0;
+    const firstVisibleDepth = expanded ? 0 : Math.max(0, maxDepth - 2);
+    const visibleIds = all.filter((id) => (graph.depth.get(id) || 0) >= firstVisibleDepth);
+    const visible = new Set(visibleIds);
+    const depthValues = visibleIds.map((id) => graph.depth.get(id) || 0);
+    const minDepth = depthValues.length ? Math.min(...depthValues) : 0;
+    const maxVisibleDepth = depthValues.length ? Math.max(...depthValues) : 0;
+    const rows = new Map();
+    visibleIds.forEach((id) => {
+      const depth = graph.depth.get(id) || 0;
+      if (!rows.has(depth)) rows.set(depth, []);
+      rows.get(depth).push(id);
+    });
+    const mobileTree = window.innerWidth < 700;
+    const cardW = mobileTree ? 138 : 176;
+    const cardH = mobileTree ? 56 : 62;
+    const gapX = mobileTree ? 34 : 58;
+    const gapY = mobileTree ? 16 : 24;
+    const width = (maxVisibleDepth - minDepth + 1) * (cardW + gapX);
+    const maxRows = Math.max(1, ...[...rows.values()].map((list) => list.length));
+    const height = maxRows * (cardH + gapY);
+    const positions = new Map();
+    visibleIds.forEach((id) => {
+      const depth = graph.depth.get(id) || 0;
+      const list = rows.get(depth) || [];
+      positions.set(id, {
+        x: (depth - minDepth) * (cardW + gapX),
+        y: list.indexOf(id) * (cardH + gapY) + (height - list.length * (cardH + gapY)) / 2,
+      });
+    });
+    const edgeHtml = graph.edges.filter((edge) => visible.has(edge.from) && visible.has(edge.to)).map((edge) => {
+      const from = positions.get(edge.from);
+      const to = positions.get(edge.to);
+      if (!from || !to) return "";
+      const sx = from.x + cardW;
+      const sy = from.y + cardH / 2;
+      const ex = to.x;
+      const ey = to.y + cardH / 2;
+      const mid = sx + (ex - sx) / 2;
+      return '<path class="story-edge" d="M ' + sx + " " + sy + " C " + mid + " " + sy + ", " + mid + " " + ey + ", " + ex + " " + ey + '"></path>';
+    }).join("");
+    const currentNode = state.playtest && state.playtest.nodeId;
+    const nodesHtml = visibleIds.map((id) => {
+      const item = getNode(id);
+      const pos = positions.get(id);
+      const current = id === currentNode;
+      return '<button class="story-node' + (current ? " is-current" : "") + '" type="button" data-pt-tree-jump="' + esc(id) + '" style="left:' + pos.x + "px;top:" + pos.y + "px;width:" + cardW + "px;height:" + cardH + 'px">' +
+        '<span class="story-node-index">' + (current ? "CURRENT · SCENE" : "SCENE") + "</span><b>" + esc(item.code || item.id) + "</b><small>" + esc(id) + "</small></button>";
+    }).join("");
+    const more = !expanded && all.length > 3
+      ? '<button class="story-tree-more" type="button" data-pt-tree-expand>显示全部 ' + all.length + ' 个已抵达节点</button>'
+      : "";
+    panel.innerHTML =
+      '<div class="pt-story-tree-card"><p class="deadend-kicker">' + (node.type === "ending" ? "ENDING" : "BRANCH END") + "</p>" +
+      '<h3>' + esc(node.type === "ending" ? "结局 · " + (node.code || node.id) : "已抵达的剧情树") + "</h3>" +
+      '<p class="pt-tree-hint">从左到右是时间轴；同一时间的不同分支自上而下排列。默认显示最近 3 个节点；点击节点回到那里。</p>' +
+      '<div class="story-tree-canvas" style="width:' + width + "px;height:" + height + 'px">' +
+      '<svg class="story-tree-edges" width="' + width + '" height="' + height + '">' + edgeHtml + "</svg>" +
+      nodesHtml + "</div>" + more +
+      '<button class="story-tree-more" type="button" data-pt-tree-close>退出试玩</button></div>';
+    panel.hidden = false;
+  }
+
+  function showPlaytestTree(node, expanded) {
+    renderPlaytestTree(node, Boolean(expanded));
+  }
+
+  function showPlaytestDeadend() {
+    const overlay = $("#pt-deadend");
+    if (overlay) overlay.hidden = false;
+  }
+
+  function returnPlaytest() {
+    if (!state.playtest) return;
+    const choiceId = state.playtest.lastChoice;
+    const scene = choiceId ? previousNodeFor(choiceId) : null;
+    const target = scene || getNode(P.meta.settings.entry) || P.nodes[0];
+    if (!target) return;
+    state.playtest.nodeId = target.id;
+    renderPlaytest();
+  }
+
+  function advancePlaytest(node, video) {
+    const next = playtestNext(node);
+    if (!next) {
+      state.playtestAdvancing = false;
+      return;
+    }
+    state.playtestAdvancing = true;
+    const hold = holdPlaytestFrame(video);
+    state.playtest.nodeId = next.id;
+    renderPlaytest();
+    const nextVideo = $("#pt-video");
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      state.playtestAdvancing = false;
+      releasePlaytestHold(hold);
+    };
+    if (nextVideo) {
+      nextVideo.addEventListener("playing", release, { once: true });
+      setTimeout(release, 1000);
+    } else {
+      setTimeout(release, 120);
+    }
+  }
+
+  function openPlaytest() {
+    if (!P.nodes.length) {
+      toast("先添加至少一个剧情节点");
+      return;
+    }
+    const start = state.selectedNode || P.meta.settings.entry || P.nodes[0].id;
+    const seeded = playtestTrailFor(start);
+    state.playtest = { nodeId: start, flags: defaultFlags(), hops: 0, lastChoice: seeded.lastChoice, trail: seeded.trail };
+    renderPlaytest();
+  }
+
+  function renderPlaytest() {
+    if (!state.playtest) return;
+    let node = getNode(state.playtest.nodeId);
+    if (!node) return;
+    if (!state.playtest.trail) state.playtest.trail = [];
+    if (!state.playtest.trail.includes(node.id)) state.playtest.trail.push(node.id);
+    markPlaytestVisited(node.id);
+    if (node.type === "if" || node.type === "switch") {
+      if ((state.playtest.hops = (state.playtest.hops || 0) + 1) > 50) {
+        toast("逻辑节点循环，已停止");
+        return;
+      }
+      let target = null;
+      if (node.type === "if") {
+        target = conditionMatches(node.condition, state.playtest.flags) ? node.trueNext : node.falseNext;
+      } else {
+        const hit = (node.cases || []).find((item) => conditionMatches(item.condition, state.playtest.flags));
+        target = hit ? hit.next : node.defaultNext;
+      }
+      if (!target) {
+        toast("逻辑节点没有可走的输出");
+        return;
+      }
+      state.playtest.nodeId = target;
+      renderPlaytest();
+      return;
+    }
+    state.playtest.hops = 0;
+    const clip = getClip(node);
+    const ending = node.type === "ending" ? P.endings.find((e) => e.id === node.ending) : null;
+    const options = (node.choice && node.choice.options) || [];
+    const flags = state.playtest.flags;
+    const lines = node.lines || [];
+    const dialogueLines = lines.filter((line) => String(line.text || "").trim());
+    const lastLine = dialogueLines[dialogueLines.length - 1];
+
+    const previous = node.type === "choice" && !clip ? previousNodeFor(node.id) : null;
+    const previousClip = previous ? getClip(previous) : null;
+    const stageClip = clip || previousClip;
+    const freezePrevious = !clip && Boolean(previousClip);
+    const mediaPortrait = isPortraitMedia(stageClip);
+    const mediaClass = mediaPortrait ? " is-portrait" : "";
+    const stageMedia = clip && clip.file
+      ? '<video id="pt-video" class="' + mediaClass.trim() + '" src="' + esc(clip.file) + '" poster="' + esc(clip.poster || "") + '" autoplay playsinline></video>'
+      : freezePrevious && previousClip.file
+      ? '<video id="pt-prev-video" class="' + mediaClass.trim() + '" src="' + esc(previousClip.file) + '" poster="' + esc(previousClip.poster || "") + '" muted playsinline></video>'
+      : stageClip && stageClip.poster
+      ? '<img class="' + mediaClass.trim() + '" src="' + esc(stageClip.poster) + '" alt="">'
+      : '<div style="position:absolute;inset:0;background:radial-gradient(circle at 50% 40%,#17282d,#050a0c)"></div>';
+    const transport = clip && clip.file
+      ? '<div class="pt-transport"><button type="button" data-pt-ff>快进 +5s</button><button type="button" data-pt-skip>跳过</button></div>'
+      : "";
+
+    $("#modal-root").innerHTML =
+      '<div class="playtest-overlay">' +
+      '<div class="pt-top"><div class="pt-top-left"><b>试玩模式</b><span>假数据 · ' + esc(P.meta.title) + "</span></div>" +
+      '<div class="pt-top-right"><button class="pt-close" data-pt-close>×</button></div></div>' +
+      '<div class="pt-main"><div class="pt-stage-wrap"><div class="pt-stage">' + stageMedia + transport +
+      '<span class="pt-node-label">' + esc(node.id) + " · " + esc(node.type.toUpperCase()) + " · " + fmt(durationOf(node)) + "s</span>" +
+      '<div class="pt-deadend" id="pt-deadend" hidden><div><p>END OF PATH</p><h3>剧情到这里结束了</h3><button type="button" data-pt-return>返回</button></div></div>' +
+      '<div class="pt-story-tree" id="pt-story-tree" hidden></div>' +
+      (ending
+        ? '<div class="pt-ending"><p class="rank">' + esc(ending.rank) + '</p><h2>' + esc(ending.title) + "</h2><p>" + esc(ending.desc) +
+          '</p><button class="ghost-btn" data-pt-restart>重新开始</button></div>'
+        : (lastLine
+          ? '<div class="pt-subtitle">' + (lastLine.who ? "<small>" + esc(lastLine.who) + "</small>" : "") +
+            "<p>" + esc(lastLine.text) + "</p></div>"
+          : "") +
+          (options.length
+            ? '<div class="pt-choices">' + options.map((opt, i) => {
+                const locked = !conditionMatches(opt.condition || opt.require, flags);
+                return '<button class="pt-choice' + (locked ? " is-locked" : "") + '" data-pt-choice="' + i + '">' +
+                  "<span style=\"color:var(--text);font-size:11px\">" + esc(opt.text) + "</span>" +
+                  "<span>" + (locked ? esc((opt.condition && conditionSummary(opt.condition)) || (opt.require && opt.require.label) || "条件不足") : "→") + "</span></button>";
+              }).join("") + "</div>"
+            : "")) +
+      "</div></div>" +
+      '<aside class="pt-side"><h3>运行时状态</h3><div class="pt-node-info"><b>' + esc(node.code || node.id) + "</b><span>" + esc(node.id) + "</span></div>" +
+      '<h3>变量 Flags</h3>' +
+      Object.keys(flags).map((k) => '<div class="flag-row"><span>' + esc(k) + "</span><b>" + esc(flags[k]) + "</b></div>").join("") +
+      '<div class="pt-actions">' +
+      (Object.keys(flags).length
+        ? Object.keys(flags).map((key) => '<button class="pt-action" data-pt-flag="' + esc(key) + '">' + esc(key) + " +1</button>").join("")
+        : '<span class="setting-hint">项目还没有条件字段</span>') +
+      '<button class="pt-action" data-pt-reset>重置试玩</button>' +
+      '<button class="pt-action" data-pt-close>退出试玩</button></div>' +
+      '<p style="margin:12px 0 0;font-size:8px;line-height:1.8;color:var(--faint)">条件标注：' +
+      esc(options.map((o) => (o.require ? o.require.label : "无")).join(" / ") || "无") +
+      "</p></aside></div></div>";
+
+    const video = $("#pt-video");
+    if (video) {
+      video.muted = false;
+      video.volume = 1;
+      video.play().catch(() => {});
+      const startAt = Number(node.in) || 0;
+      const endAt = Math.max(startAt, Math.min(Number(node.out) || video.duration || 0, video.duration || Number(node.out) || 0));
+      const play = () => video.play().catch(() => {});
+      video.addEventListener("loadedmetadata", () => {
+        try { video.currentTime = startAt; } catch (_) {}
+        play();
+      }, { once: true });
+      const finishScene = () => {
+        if (node.type !== "scene" || state.playtestAdvancing) return;
+        if (playtestNext(node)) advancePlaytest(node, video);
+        else showPlaytestTree(node, false);
+      };
+      video.addEventListener("ended", finishScene);
+      video.addEventListener("timeupdate", () => {
+        if (endAt > 0 && video.currentTime >= endAt - 0.04) {
+          video.pause();
+          finishScene();
+        }
+      });
+      const ff = $("[data-pt-ff]");
+      if (ff) {
+        ff.addEventListener("click", () => {
+          if (!endAt) return;
+          try { video.currentTime = Math.min(endAt - 0.05, video.currentTime + 5); } catch (_) {}
+          play();
+        });
+      }
+      const skip = $("[data-pt-skip]");
+      if (skip) {
+        skip.addEventListener("click", () => {
+          if (!endAt) return;
+          try { video.currentTime = Math.max(startAt, endAt - 2); } catch (_) {}
+          play();
+        });
+      }
+    }
+    const previousVideo = $("#pt-prev-video");
+    if (previousVideo && previousClip) {
+      previousVideo.addEventListener("loadedmetadata", () => {
+        const end = Math.min(
+          Number(previousClip.duration) || previousVideo.duration || 0,
+          Number(previous && previous.out) || previousVideo.duration || 0
+        );
+        try { previousVideo.currentTime = Math.max(0, end - 0.05); } catch (_) {}
+        previousVideo.pause();
+      }, { once: true });
+    }
+    if (node.type === "branch_end" || node.type === "ending") {
+      showPlaytestTree(node, false);
+    }
+  }
+
+  function compareValue(actual, op, expected) {
+    const a = actual == null ? "" : actual;
+    const b = expected == null ? "" : expected;
+    if (op === "==") return String(a) === String(b);
+    if (op === "!=") return String(a) !== String(b);
+    if (op === "contains") return String(a).indexOf(String(b)) !== -1;
+    const an = Number(a) || 0;
+    const bn = Number(b) || 0;
+    if (op === ">") return an > bn;
+    if (op === ">=") return an >= bn;
+    if (op === "<") return an < bn;
+    if (op === "<=") return an <= bn;
+    return false;
+  }
+
+  function conditionMatches(condition, flags) {
+    if (!condition) return true;
+    const rules = condition.rules || [];
+    if (!rules.length) {
+      const source = condition.expr || condition.label || "";
+      const match = /([a-zA-Z_][\w]*)\s*(?:≥|>=)\s*(\d+)/.exec(source);
+      if (match) return (Number(flags[match[1]]) || 0) >= Number(match[2]);
+      return true;
+    }
+    const check = (rule) => compareValue(flags[rule.field], rule.op || "==", rule.value);
+    return condition.mode === "any" ? rules.some(check) : rules.every(check);
+  }
+
+  function meetsRequire(require, flags) {
+    if (!require) return true;
+    return conditionMatches(require, flags);
+  }
+
+  function choosePlaytest(index) {
+    if (!state.playtest) return;
+    const node = getNode(state.playtest.nodeId);
+    const option = node && node.choice && node.choice.options[index];
+    if (!option) return;
+    if (!conditionMatches(option.condition || option.require, state.playtest.flags)) {
+      toast("条件不足：" + ((option.condition && conditionSummary(option.condition)) || (option.require && option.require.label) || ""));
+      return;
+    }
+    Object.keys(option.add || {}).forEach((key) => {
+      state.playtest.flags[key] = (Number(state.playtest.flags[key]) || 0) + Number(option.add[key] || 0);
+    });
+    Object.keys(option.set || {}).forEach((key) => {
+      state.playtest.flags[key] = option.set[key];
+    });
+    state.playtest.lastChoice = node.id;
+    if (option.target) {
+      state.playtest.nodeId = option.target;
+      renderPlaytest();
+    }
+  }
+
+  // ------------------------------------------------------------- global events
+
+  function onGlobalClick(e) {
+    const modalClose = e.target.closest("[data-modal-close]");
+    if (modalClose) closeModal();
+
+    const viewTab = e.target.closest("[data-view]");
+    if (viewTab) switchView(viewTab.dataset.view);
+
+    const action = e.target.closest("[data-action]");
+    if (action) {
+      const act = action.dataset.action;
+      if (act === "validate") openValidate();
+      else if (act === "validate-fix") {
+        closeModal();
+        toast("原型：真实版本会提供一键修复建议");
+      } else if (act === "project-settings") openProjectSettings();
+      else if (act === "playtest") openPlaytest();
+      else if (act === "db-save") saveToDatabase();
+      else if (act === "local-demo") openLocalDemo();
+      else if (act === "export") openExportMenu();
+      else if (act === "build") openBuildModal();
+      else if (act === "package-netlify") exportDemo("netlify");
+      else if (act === "import-video") {
+        const input = $("#video-upload");
+        if (input) input.click();
+      }
+      else if (act === "add-node") openNodeMenu(action);
+      else if (act === "undo" || act === "redo") toast("原型占位：撤销 / 重做栈待接入");
+      else if (act === "zoom-in") zoomBy(1.14);
+      else if (act === "zoom-out") zoomBy(0.88);
+      else if (act === "fit") fitView();
+      else if (act === "layout") toast("原型占位：自动布局会按章节重新排布");
+      else if (act === "toggle-timeline") {
+        const timeline = $("#timeline");
+        const open = timeline.hidden;
+        timeline.hidden = !open;
+        state.timelineOpen = open;
+        if (open) renderTimeline();
+      }
+      else if (act === "add-chapter") openChapterModal();
+      else if (act === "delete-node") {
+        const node = selectedNode();
+        if (node) confirmDeleteNode(node);
+      }
+      return;
+    }
+
+    const ptClose = e.target.closest("[data-pt-close]");
+    if (ptClose) {
+      closeModal();
+      return;
+    }
+    const ptRestart = e.target.closest("[data-pt-restart]");
+    if (ptRestart) {
+      const seeded = playtestTrailFor(P.meta.settings.entry);
+      state.playtest = { nodeId: P.meta.settings.entry, flags: defaultFlags(), hops: 0, lastChoice: seeded.lastChoice, trail: seeded.trail };
+      renderPlaytest();
+      return;
+    }
+    const ptChoice = e.target.closest("[data-pt-choice]");
+    if (ptChoice) {
+      choosePlaytest(Number(ptChoice.dataset.ptChoice));
+      return;
+    }
+    const ptReturn = e.target.closest("[data-pt-return]");
+    if (ptReturn && state.playtest) {
+      returnPlaytest();
+      return;
+    }
+    const ptTreeJump = e.target.closest("[data-pt-tree-jump]");
+    if (ptTreeJump && state.playtest) {
+      state.playtest.nodeId = ptTreeJump.dataset.ptTreeJump;
+      renderPlaytest();
+      return;
+    }
+    const ptTreeExpand = e.target.closest("[data-pt-tree-expand]");
+    if (ptTreeExpand && state.playtest) {
+      showPlaytestTree(getNode(state.playtest.nodeId), true);
+      return;
+    }
+    if (e.target.closest("[data-pt-tree-close]")) {
+      closeModal();
+      return;
+    }
+    const ptNext = e.target.closest("[data-pt-next]");
+    if (ptNext && state.playtest) {
+      const node = getNode(state.playtest.nodeId);
+      if (node && node.next) {
+        state.playtest.nodeId = node.next;
+        renderPlaytest();
+      }
+      return;
+    }
+    const ptFlag = e.target.closest("[data-pt-flag]");
+    if (ptFlag && state.playtest) {
+      const key = ptFlag.dataset.ptFlag;
+      state.playtest.flags[key] = (Number(state.playtest.flags[key]) || 0) + 1;
+      renderPlaytest();
+      return;
+    }
+    const ptReset = e.target.closest("[data-pt-reset]");
+    if (ptReset) {
+      const seeded = playtestTrailFor(P.meta.settings.entry);
+      state.playtest = { nodeId: P.meta.settings.entry, flags: defaultFlags(), hops: 0, lastChoice: seeded.lastChoice, trail: seeded.trail };
+      renderPlaytest();
+      return;
+    }
+
+    const nextType = e.target.closest("[data-next-type]");
+    if (nextType) {
+      chooseNextType(nextType.dataset.nextType);
+      return;
+    }
+
+    const addType = e.target.closest("[data-add-type]");
+    if (addType) {
+      addNode(addType.dataset.addType);
+      return;
+    }
+
+    if (
+      Date.now() - (state.nextMenuOpenedAt || 0) > 220 &&
+      !e.target.closest("#next-type-menu") &&
+      !e.target.closest('[data-act="new-next"]')
+    ) {
+      closeNextTypeMenu();
+    }
+
+    if (
+      Date.now() - (state.menuOpenedAt || 0) > 220 &&
+      !e.target.closest("#node-menu") &&
+      !e.target.closest("[data-add-chapter-node]") &&
+      !e.target.closest('[data-side-action="add-node"]') &&
+      !e.target.closest('[data-action="add-node"]')
+    ) {
+      closeNodeMenu();
+    }
+
+    const replace = e.target.closest('[data-act="replace-version"]');
+    if (replace) toast("原型：真实版本会打开版本上传 / 替换向导");
+    const exportStyle = e.target.closest('[data-act="export-style"]');
+    if (exportStyle) toast("原型：会生成 theme.json + CSS 变量");
+  }
+
+  function onModalClick(e) {
+    if (e.target.classList && e.target.classList.contains("modal-backdrop")) closeModal();
+  }
+
+  function onKeyDown(e) {
+    if (e.key === "Escape") {
+      if (state.connect) {
+        clearConnection();
+      } else if ($("#modal-root").innerHTML) {
+        closeModal();
+      } else {
+        closeNodeMenu();
+      }
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      clearTimeout(state.dirtyTimer);
+      saveProject();
+      toast("已保存到浏览器本地");
+    }
+  }
+})();
