@@ -2,6 +2,7 @@
  * Read the normalized Oracle schema back into the editor's project JSON shape.
  * This is the bridge used by /api/project and the local Demo.
  */
+import "./db-env.mjs";
 import oracledb from "oracledb";
 
 oracledb.outFormat = oracledb.OUT_FORMAT_OBJECT;
@@ -9,7 +10,7 @@ oracledb.fetchAsString = [oracledb.CLOB];
 
 const cfg = {
   user: process.env.FMV_DB_USER || "fmv_editor",
-  password: process.env.FMV_DB_PASSWORD || "CONFIGURE_ORACLE_PASSWORD",
+  password: process.env.FMV_DB_PASSWORD,
   connectString: process.env.FMV_DB_CONNECT || "127.0.0.1:1521/FREEPDB1",
 };
 

@@ -63,7 +63,7 @@ Port:       1521
 Service:    FREEPDB1
 
 App user:   fmv_editor
-Password:   CONFIGURE_ORACLE_PASSWORD
+Password:   FMV_DB_PASSWORD (environment or the ignored .env file)
 ```
 
 这些是本地开发默认值，可用环境变量覆盖：

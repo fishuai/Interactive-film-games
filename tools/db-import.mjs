@@ -4,7 +4,8 @@
  *
  *   node tools/db-import.mjs path\to\project.json
  *
- * This is a one-way import for the current editor format.
+ * This is a one-way import "./db-env.mjs";
+import for the current editor format.
  * It replaces the project with the same PROJECT_ID.
  */
 import fs from "node:fs/promises";
@@ -24,7 +25,7 @@ if (!file) {
 
 const cfg = {
   user: process.env.FMV_DB_USER || "fmv_editor",
-  password: process.env.FMV_DB_PASSWORD || "CONFIGURE_ORACLE_PASSWORD",
+  password: process.env.FMV_DB_PASSWORD,
   connectString: process.env.FMV_DB_CONNECT || "127.0.0.1:1521/FREEPDB1",
 };
 

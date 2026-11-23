@@ -9,6 +9,7 @@
  *   node tools/db.mjs counts
  *   node tools/db.mjs query "SELECT * FROM FMV_PROJECTS"
  */
+import "./db-env.mjs";
 import oracledb from "oracledb";
 
 oracledb.outFormat = oracledb.OUT_FORMAT_OBJECT;
@@ -17,7 +18,7 @@ oracledb.autoCommit = false;
 
 const cfg = {
   user: process.env.FMV_DB_USER || "fmv_editor",
-  password: process.env.FMV_DB_PASSWORD || "CONFIGURE_ORACLE_PASSWORD",
+  password: process.env.FMV_DB_PASSWORD,
   connectString: process.env.FMV_DB_CONNECT || "127.0.0.1:1521/FREEPDB1",
 };
 

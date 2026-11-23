@@ -6,6 +6,7 @@
  *   node tools/serve.mjs
  *   node tools/serve.mjs --port 8080 --open
  */
+import "./db-env.mjs";
 import http from "node:http";
 import os from "node:os";
 import { createReadStream, statSync, existsSync } from "node:fs";
@@ -81,7 +82,7 @@ function sendJson(res, status, data) {
 
 const DB_CONFIG = {
   user: process.env.FMV_DB_USER || "fmv_editor",
-  password: process.env.FMV_DB_PASSWORD || "CONFIGURE_ORACLE_PASSWORD",
+  password: process.env.FMV_DB_PASSWORD,
   connectString: process.env.FMV_DB_CONNECT || "127.0.0.1:1521/FREEPDB1",
 };
 

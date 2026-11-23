@@ -4,13 +4,14 @@
  * DESTRUCTIVE: the schema script drops and recreates FMV_* tables.
  * Run only on a new local database.
  */
+import "./db-env.mjs";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const CONTAINER = process.env.FMV_ORACLE_CONTAINER || "fog-harbor-oracle";
+const CONTAINER = process.env.FMV_ORACLE_CONTAINER || "interactive-film-games-oracle";
 const USER = process.env.FMV_DB_USER || "fmv_editor";
-const PASSWORD = process.env.FMV_DB_PASSWORD || "CONFIGURE_ORACLE_PASSWORD";
+const PASSWORD = process.env.FMV_DB_PASSWORD;
 const SCHEMA = resolve(fileURLToPath(new URL("../db/00_schema.sql", import.meta.url)));
 const USER_SQL = resolve(fileURLToPath(new URL("../db/00_user.sql", import.meta.url)));
 const REMOTE = "/tmp/fmv_00_schema.sql";
@@ -36,7 +37,7 @@ for (const [source, target] of [[SCHEMA, REMOTE], [USER_SQL, REMOTE_USER]]) {
 console.log("Ensuring app schema owner...");
 const userResult = run([
   "exec", CONTAINER, "bash", "-lc",
-  `sqlplus -S system/${PASSWORD}@localhost:1521/FREEPDB1 @${REMOTE_USER}`,
+  `sqlplus -S system/${PASSWORD}@localhost:1521/FREEPDB1 @${REMOTE_USER} ${PASSWORD}`,
 ], true);
 if (userResult.status !== 0) {
   console.error("Could not create/verify FMV_EDITOR.");

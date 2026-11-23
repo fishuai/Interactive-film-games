@@ -3,6 +3,7 @@
  * Start the local Oracle Database Free container.
  * No Navicat / SQL Developer needed; SQL*Plus lives inside the container.
  */
+import "./db-env.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import oracledb from "oracledb";
@@ -11,7 +12,7 @@ const CONTAINER = process.env.FMV_ORACLE_CONTAINER || "interactive-film-games-or
 const IMAGE = process.env.FMV_ORACLE_IMAGE || "container-registry.oracle.com/database/free:latest";
 const VOLUME = process.env.FMV_ORACLE_VOLUME || "fog-harbor-oracle-data";
 const PORT = process.env.FMV_ORACLE_PORT || "1521";
-const PASSWORD = process.env.FMV_ORACLE_PASSWORD || "CONFIGURE_ORACLE_PASSWORD";
+const PASSWORD = process.env.FMV_ORACLE_PASSWORD || process.env.FMV_DB_PASSWORD;
 const APP_USER = process.env.FMV_DB_USER || "fmv_editor";
 const IS_GVENZL = IMAGE.includes("gvenzl");
 
@@ -134,7 +135,6 @@ console.log("Oracle is ready.");
 console.log(`  Host:      127.0.0.1:${PORT}`);
 console.log(`  Service:   FREEPDB1`);
 console.log(`  App user:  ${APP_USER}`);
-console.log(`  Password:  ${PASSWORD}`);
 console.log("");
 console.log("Next:");
 console.log("  db-setup.bat        create the schema");
