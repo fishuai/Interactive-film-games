@@ -596,8 +596,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .node-thumb {
   position: relative;
   height: 49px;
-  background-size: cover;
+  background-size: contain;
   background-position: center;
+  background-repeat: no-repeat;
+  background-color: #181818;
   border-bottom: 1px solid rgba(0, 0, 0, 0.35);
 }
 .node-thumb::after {
@@ -623,10 +625,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .node-card[data-type="choice"] .node-type { color: var(--gold); border-color: rgba(55, 148, 255, 0.45); }
 .node-card[data-type="ending"] .node-type { color: var(--red); border-color: rgba(244, 135, 113, 0.45); }
 
+.node-indicators { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .node-warning {
-  position: absolute;
-  z-index: 2;
-  right: 7px; top: 7px;
+  cursor: default;
   width: 12px; height: 12px;
   display: grid; place-items: center;
   border-radius: 50%;
@@ -1163,6 +1164,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   border-bottom: 1px solid var(--line-soft);
   overflow: hidden;
 }
+.asset-thumb.is-portrait {
+  width: min(100%, 144px);
+  margin-inline: auto;
+  aspect-ratio: var(--asset-ratio, 9 / 16);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+}
 .asset-thumb::after {
   content: "";
   position: absolute; inset: 0;
@@ -1594,7 +1602,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 /* portrait media: keep the node thumbnail vertical */
 .node-card.is-portrait { display: grid; grid-template-columns: 76px minmax(0, 1fr); min-height: 132px; }
-.node-card.is-portrait .node-thumb { height: 100%; min-height: 132px; background-size: contain; background-repeat: no-repeat; background-color: #000; border-bottom: 0; border-right: 1px solid rgba(0,0,0,.45); }
+.node-card.is-portrait .node-thumb {
+  height: 100%;
+  min-height: 132px;
+  background-size:
+    min(100%, calc(132px * var(--node-media-ratio, 0.5625)))
+    min(100%, calc(76px / var(--node-media-ratio, 0.5625)));
+  border-bottom: 0;
+  border-right: 1px solid rgba(0,0,0,.45);
+}
 .node-card.is-portrait .node-body { grid-column: 2; grid-row: 1; }
 
 

@@ -447,6 +447,16 @@
     return Boolean(match && Number(match[2]) > Number(match[1]));
   }
 
+  function assetThumbnailAttrs(asset, poster) {
+    const portrait = asset.type === "video" && isPortraitMedia(asset);
+    const width = Number(asset.width);
+    const height = Number(asset.height);
+    const ratio = portrait && width > 0 && height > 0 ? "--asset-ratio:" + width + "/" + height + ";" : "";
+    const background = poster ? "background-image:url(&quot;" + esc(poster) + "&quot;)" : "";
+    const style = ratio || background ? ' style="' + ratio + background + '"' : "";
+    return ' class="asset-thumb' + (portrait ? " is-portrait" : "") + '"' + style;
+  }
+
   function pointsToNode(node, targetId) {
     if (!node || !targetId) return false;
     return node.next === targetId ||
@@ -662,8 +672,8 @@
         });
       }
 
-      if (node.type === "scene" && !node.next) {
-        issues.push({ severity: "error", nodeId: node.id, title: "场景没有下一节点", detail: node.id });
+      if (node.type === "scene" && node.next && !nodeIds.has(node.next)) {
+        issues.push({ severity: "error", nodeId: node.id, title: "场景指向的下一节点不存在", detail: node.id + " → " + node.next });
       }
 
       if (node.type === "if") {
@@ -983,10 +993,14 @@
       .map((node) => {
         const clip = getClip(node);
         const portrait = isPortraitMedia(clip);
-        const issue = issuesForNode(node.id).length > 0;
+        const issues = issuesForNode(node.id);
+        const issueHint = issues.map((issue) =>
+          (issue.severity === "error" ? "错误：" : "警告：") + issue.title + " — " + issue.detail
+        ).join("\n");
         const selected = node.id === state.selectedNode;
+        const ratio = portrait && clip.width > 0 && clip.height > 0 ? "--node-media-ratio:" + clip.width / clip.height + ";" : "";
         const thumb = clip && (clip.poster || clip.file)
-          ? ' style="background-image:url(&quot;' + esc(clip.poster || clip.file) + '&quot;)"'
+          ? ' style="' + ratio + 'background-image:url(&quot;' + esc(clip.poster || clip.file) + '&quot;)"'
           : "";
         const ports = nodePorts(node);
         const outPorts = ports
@@ -1004,12 +1018,13 @@
           '<span class="port in" data-port="in" title="输入"></span>' + outPorts +
           '<div class="node-thumb' + (thumb ? "" : " no-thumb") + (portrait ? " is-portrait" : "") + (node.type === "if" || node.type === "switch" ? " is-logic" : "") + '"' + thumb + ">" +
           '<span class="node-type">' + TYPE_LABEL[node.type] + "</span>" +
-          (issue ? '<span class="node-warning" title="有校验问题">!</span>' : "") +
           '<span class="node-logic-mark">' + (node.type === "if" ? "IF" : node.type === "switch" ? "⇄" : "") + "</span>" +
           "</div>" +
           '<div class="node-body">' +
           '<div class="node-title-row"><span class="node-title">' + esc(node.code || node.id) + "</span>" +
-          '<span class="status-dot ' + esc(node.status) + '"></span></div>' +
+          '<span class="node-indicators"><span class="status-dot ' + esc(node.status) + '"></span>' +
+          (issueHint ? '<span class="node-warning" title="' + esc(issueHint) + '" aria-label="' + esc(issueHint) + '">!</span>' : "") +
+          '</span></div>' +
           '<div class="node-meta"><span class="node-code">' + esc(node.id) + "</span><span class=\"node-dur\">" +
           (node.type === "if" || node.type === "switch" || node.type === "branch_end" ? "logic" : fmt(durationOf(node)) + "s") + "</span></div>" +
           '<div class="node-sub">' + nodeSub(node, clip) + "</div>" +
@@ -2739,8 +2754,8 @@
         (videos.length
           ? '<div class="asset-grid">' + videos.map((a) =>
               '<button class="asset-card' + (node.clipId === a.id ? " is-selected" : "") + '" data-pick-clip="' + esc(a.id) + '">' +
-              '<div class="asset-thumb" style="background-image:url(&quot;' + esc(a.poster || "") + '&quot;)">' +
-              '<span class="asset-type">VIDEO</span><span class="asset-duration">' + fmt(a.duration) + "s</span></div>" +
+              '<span' + assetThumbnailAttrs(a, a.poster) + '>' +
+              '<span class="asset-type">VIDEO</span><span class="asset-duration">' + fmt(a.duration) + "s</span></span>" +
               '<div class="asset-card-body"><div class="asset-name">' + esc(a.name) + "</div>" +
               '<div class="asset-meta"><span>' + esc(a.resolution) + "</span><span>" + esc(a.version) + "</span></div></div></button>"
             ).join("") + "</div>"
@@ -2903,9 +2918,10 @@
         video.addEventListener("seeked", () => {
           try {
             const canvas = document.createElement("canvas");
-            canvas.width = 320;
-            canvas.height = 180;
-            canvas.getContext("2d").drawImage(video, 0, 0, 320, 180);
+            const scale = Math.min(1, 320 / Math.max(video.videoWidth, video.videoHeight));
+            canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+            canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+            canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
             finish(canvas.toDataURL("image/jpeg", 0.7));
           } catch (_) {
             finish(null);
@@ -3255,7 +3271,7 @@
     }
     return (
       '<button class="asset-card type-' + esc(asset.type) + (selected ? " is-selected" : "") + '" data-asset="' + esc(asset.id) + '">' +
-      '<span class="asset-thumb"' + (thumb ? ' style="background-image:url(&quot;' + esc(thumb) + '&quot;)"' : "") + ">" +
+      '<span' + assetThumbnailAttrs(asset, thumb) + ">" +
       '<span class="asset-type">' + (ASSET_LABEL[asset.type] || asset.type).toUpperCase() + "</span>" +
       '<span class="asset-status status-dot ' + esc(asset.status) + '"></span>' +
       (asset.duration ? '<span class="asset-duration">' + fmt(asset.duration) + "s</span>" : "") +
