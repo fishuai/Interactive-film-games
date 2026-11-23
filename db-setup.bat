@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Fog Harbor DB Setup
+title Interactive-film-games DB Setup
 chcp 65001 >nul
 cd /d "%~dp0"
 where node >nul 2>nul

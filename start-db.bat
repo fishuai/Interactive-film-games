@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Fog Harbor Oracle DB
+title Interactive-film-games Oracle DB
 cd /d "%~dp0"
 where node >nul 2>nul
 if errorlevel 1 goto :no_node

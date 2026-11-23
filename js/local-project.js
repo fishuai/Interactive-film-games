@@ -5,11 +5,12 @@
  * 编辑器保存的工程在 localStorage；本地视频在 IndexedDB。
  * 本文件把编辑器工程转成 FMV_STORY，并替换本地视频为 Blob URL。
  *
- * 非 ?local=1 时完全不执行，线上公开 Demo 继续使用 data/story.js。
+ * 本机默认启用。独立导出包含 data/story.js，直接使用打包剧情。
  */
 (function () {
   "use strict";
 
+  if (window.FMV_STORY) return;
   const params = new URLSearchParams(window.location.search);
   const force = params.get("local");
   if (force === "0") return;

@@ -286,8 +286,7 @@
     const title = escapeHtml(story.title || "影游 Demo");
     let out = String(html);
     out = out.replace(/<title>[\s\S]*?<\/title>/, "<title>" + title + " · 影游</title>");
-    out = out.replace(/\s+src="assets\/videos\/menu\.mp4"/g, "");
-    out = out.replace(/\s+poster="assets\/posters\/menu\.jpg"/g, "");
+    out = out.replace('<script src="js/demo-build.js"></script>', '<script src="data/story.js"></script>\n$&');
     out = out.replace(/(<p class="boot-title">)[^<]*(<\/p>)/, "$1" + title + "$2");
     out = out.replace(/(<p class="title-en">)[^<]*(<\/p>)/, "$1" + escapeHtml(story.titleEn || "") + "$2");
     out = out.replace(/(<h1 class="title-cn">)[^<]*(<\/h1>)/, "$1" + title + "$2");

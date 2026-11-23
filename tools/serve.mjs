@@ -347,9 +347,7 @@ async function isGameServer(p) {
     const res = await fetch(`http://127.0.0.1:${p}/`, { signal: AbortSignal.timeout(1200) });
     if (!res.ok) return false;
     const text = await res.text();
-    return text.includes("FOG HARBOR LETTERS") ||
-      text.includes("雾港来信") ||
-      text.includes("INTERACTIVE FILM") ||
+    return text.includes("INTERACTIVE FILM") ||
       text.includes("影游项目");
   } catch (_) {
     return false;

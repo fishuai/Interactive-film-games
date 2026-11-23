@@ -11,7 +11,7 @@ import { dirname, join, resolve } from "node:path";
 import vm from "node:vm";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const storyPath = join(ROOT, "data", "story.js");
+const bundle = process.argv[2] && resolve(process.argv[2]);
 const logicPath = join(ROOT, "js", "logic.js");
 
 const logicSandbox = { window: {}, module: { exports: {} }, console };
@@ -19,19 +19,33 @@ vm.createContext(logicSandbox);
 vm.runInContext(readFileSync(logicPath, "utf8"), logicSandbox, { filename: logicPath });
 const L = logicSandbox.module.exports;
 
-const sandbox = { window: {}, console };
-vm.createContext(sandbox);
-vm.runInContext(readFileSync(storyPath, "utf8"), sandbox, { filename: storyPath });
-const story = sandbox.window.FMV_STORY;
+let story;
+let checks = {};
+if (bundle) {
+  const storyPath = join(bundle, "data", "story.js");
+  const sandbox = { window: {}, console };
+  vm.createContext(sandbox);
+  vm.runInContext(readFileSync(storyPath, "utf8"), sandbox, { filename: storyPath });
+  story = sandbox.window.FMV_STORY;
+  checks = {
+    fileExists: (path) => existsSync(resolve(bundle, path)),
+    posterExists: (path) => path.startsWith("data:") || existsSync(resolve(bundle, path)),
+  };
+} else {
+  const origin = process.env.FMV_URL || "http://127.0.0.1:5173/";
+  const response = await fetch(new URL("/api/story", origin)).catch(() => null);
+  if (!response?.ok) {
+    console.error("无法读取本地剧情。请启动编辑器与 Oracle，或传入已解压的试玩目录。");
+    process.exit(1);
+  }
+  story = await response.json();
+}
 if (!story) {
-  console.error("data/story.js 没有导出 window.FMV_STORY");
+  console.error("未找到可校验的剧情。");
   process.exit(1);
 }
 
-const fileExists = (p) => existsSync(resolve(ROOT, p));
-const posterExists = (p) => existsSync(resolve(ROOT, p));
-
-const result = L.validateStory(story, { fileExists, posterExists });
+const result = L.validateStory(story, checks);
 
 const nodeEntries = Object.entries(story.nodes);
 const types = nodeEntries.reduce((acc, [, n]) => {
@@ -86,5 +100,5 @@ if (story.endings.length !== reachableEndings.length) {
   console.log("提示：有条件分支的结局，静态检查按「忽略条件」计算，实际可达性请用游戏内调试跳转验证。");
 }
 
-console.log("✓ 校验通过：剧情图、节点引用与媒体文件都存在。");
+console.log(bundle ? "✓ 剧情和发布包媒体校验通过。" : "✓ 本地剧情结构校验通过。媒体文件请通过独立试玩包校验。");
 console.log("");

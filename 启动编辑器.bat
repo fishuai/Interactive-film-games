@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Fog Harbor Editor
+title Interactive-film-games Editor
 
 cd /d "%~dp0"
 
@@ -9,7 +9,7 @@ if errorlevel 1 goto :no_node
 
 echo.
 echo   ============================================
-echo     Fog Harbor Editor
+echo     Interactive-film-games Editor
 echo   ============================================
 echo.
 echo   Editor:

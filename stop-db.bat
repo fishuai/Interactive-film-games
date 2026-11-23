@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Fog Harbor DB Stop
+title Interactive-film-games DB Stop
 docker stop interactive-film-games-oracle
 if errorlevel 1 (
   echo.

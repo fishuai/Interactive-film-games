@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Fog Harbor DB Import
+title Interactive-film-games DB Import
 cd /d "%~dp0"
 where node >nul 2>nul
 if errorlevel 1 goto :no_node

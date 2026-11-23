@@ -12,7 +12,7 @@ if errorlevel 1 (
   exit /b 1
 )
 echo.
-echo   Starting FOG HARBOR LETTERS...
+echo   Starting Interactive-film-games...
 echo   The browser will open automatically.
 echo.
 if "%FMV_NO_OPEN%"=="1" (

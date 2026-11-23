@@ -6,7 +6,6 @@
 (function () {
   "use strict";
 
-  const SAMPLE_PROJECT = JSON.parse(JSON.stringify(window.MOCK_PROJECT || {}));
   let P = null;
 
   const STORAGE_KEY = "fmv.editor.project.v1";
@@ -2392,9 +2391,8 @@
         '<button class="ghost-btn" data-project-act="demo">导出可玩 Demo</button></div>' +
         '<p class="setting-hint">导出包含 project.json、本地视频和 README；接收者用同一个编辑器「导入工程」即可打开。</p></div>' +
         '<div class="settings-block"><div class="section-head"><h3>项目操作</h3></div>' +
-        '<div class="settings-actions"><button class="ghost-btn" data-project-act="blank">新建空白项目</button>' +
-        '<button class="ghost-btn" data-project-act="sample">载入示例项目（示例 · 可删除）</button></div>' +
-        '<p class="setting-hint">新建空白会覆盖当前本地工程；示例项目只用于看功能。</p></div>',
+        '<div class="settings-actions"><button class="ghost-btn" data-project-act="blank">新建空白项目</button></div>' +
+        '<p class="setting-hint">新建空白会覆盖当前本地工程。</p></div>',
     });
     bindProjectSettings();
   }
@@ -2496,9 +2494,7 @@
           markDirty();
           openProjectSettings();
         } else if (act === "blank") {
-          confirmProjectReplace("blank");
-        } else if (act === "sample") {
-          confirmProjectReplace("sample");
+          confirmProjectReplace();
         } else if (act === "export") {
           exportProject();
         } else if (act === "demo") {
@@ -2515,35 +2511,22 @@
     });
   }
 
-  function confirmProjectReplace(kind) {
-    const sample = kind === "sample";
+  function confirmProjectReplace() {
     showModal({
-      kicker: sample ? "LOAD SAMPLE" : "NEW PROJECT",
-      title: sample ? "载入示例项目？" : "新建空白项目？",
-      sub: sample ? "会覆盖当前本地工程，示例数据只用于体验功能。" : "当前工程会被覆盖；建议先确认已经不需要。",
+      kicker: "NEW PROJECT",
+      title: "新建空白项目？",
+      sub: "当前工程会被覆盖；建议先确认已经不需要。",
       narrow: true,
       body:
         '<p class="confirm-body" style="font-size:11px;line-height:1.8;color:var(--muted)">' +
-        (sample ? "示例包含 9 个节点、2 个结局和 18 个素材记录。" : "会清空节点、章节、素材记录和结局，只保留一个空章节。") +
+        "会清空节点、章节、素材记录和结局，只保留一个空章节。" +
         "</p>",
       footer:
         '<div class="modal-actions"><button class="ghost-btn" data-modal-close>取消</button>' +
-        '<button class="build-btn" id="confirm-project" style="flex:0 0 auto">' + (sample ? "载入示例" : "新建空白") + "</button></div>",
+        '<button class="build-btn" id="confirm-project" style="flex:0 0 auto">新建空白</button></div>',
     });
     $("#confirm-project").addEventListener("click", () => {
-      P = sample ? JSON.parse(JSON.stringify(SAMPLE_PROJECT)) : createBlankProject();
-      normalizeLegacySceneDurations();
-      P.meta.settings = P.meta.settings || {};
-      if (!P.fields && P.variables && P.variables.length) {
-        P.fields = P.variables.map((variable) => ({
-          id: variable.name,
-          label: variable.name,
-          type: variable.type === "int" ? "number" : variable.type === "bool" ? "boolean" : variable.type === "enum" ? "enum" : "text",
-          default: variable.default,
-          options: variable.values || [],
-        }));
-      }
-      P.nodes.forEach((n) => { n.nextCondition = n.nextCondition || null; });
+      P = createBlankProject();
       state.selectedNode = (P.nodes[0] && P.nodes[0].id) || null;
       state.selectedAsset = null;
       state.newNodeChapter = null;
@@ -2557,7 +2540,7 @@
       $("#project-title").textContent = P.meta.title;
       document.title = P.meta.title + " · 影游编辑器";
       renderAll();
-      toast(sample ? "已载入示例项目" : "已新建空白项目");
+      toast("已新建空白项目");
     });
   }
 
@@ -3143,7 +3126,7 @@
         "<div><span>节点</span><b>" + (data.nodes.length || 0) + "</b></div>" +
         "<div><span>章节</span><b>" + ((data.chapters || []).length || 0) + "</b></div>" +
         "<div><span>本地视频</span><b>" + pendingMedia.length + "</b></div></div>" +
-        '<p class="setting-hint">示例素材如果引用外部路径，需要目标编辑器里也有同样的 assets 目录。</p>',
+        '<p class="setting-hint">如果工程引用外部媒体路径，迁移时也需要复制这些文件。</p>',
       footer:
         '<div class="modal-actions"><button class="ghost-btn" data-modal-close>取消</button>' +
         '<button class="build-btn" id="confirm-import" style="flex:0 0 auto">导入并覆盖</button></div>',
@@ -3297,7 +3280,7 @@
   function renderStyle() {
     const root = $("#view-style");
     const theme = getTheme(state.themeId);
-    const poster = getAsset("img_cg_pier").file;
+    const poster = (getClip(selectedNode()) || {}).poster || "";
     const states = ["normal", "hover", "pressed", "disabled", "locked", "timed"];
     const stateClass = "is-" + state.choiceState;
     root.innerHTML =
@@ -3309,12 +3292,12 @@
       ";--theme-choice-bg:" + esc(theme.choiceBg) + ";--theme-choice-border:" + esc(theme.choiceBorder) +
       ";--theme-hover:" + esc(theme.hoverBg) + ";--theme-locked:" + esc(theme.locked) + '">' +
       '<div class="style-vignette"></div>' +
-      '<div class="style-subtitle"><small>沈砚</small><span>上船，或者忘了我。</span></div>' +
-      '<div class="style-choice-panel"><div class="style-prompt">船梯就在脚下。</div>' +
-      '<div class="style-choice ' + (state.choiceState !== "normal" ? stateClass : "") + '">跟他上船<span class="mini-arrow">→</span></div>' +
-      '<div class="style-choice is-locked" style="opacity:.55">留在码头<span class="mini-arrow">×</span></div>' +
+      '<div class="style-subtitle"><small>角色</small><span>字幕预览</span></div>' +
+      '<div class="style-choice-panel"><div class="style-prompt">请选择一个选项。</div>' +
+      '<div class="style-choice ' + (state.choiceState !== "normal" ? stateClass : "") + '">选项 A<span class="mini-arrow">→</span></div>' +
+      '<div class="style-choice is-locked" style="opacity:.55">选项 B<span class="mini-arrow">×</span></div>' +
       "</div></div>" +
-      '<p class="save-hint" style="margin-top:10px;color:var(--faint);font-size:8px;line-height:1.7">预览使用真实视频帧（暂停在 3.2s）· 选项状态：' +
+      '<p class="save-hint" style="margin-top:10px;color:var(--faint);font-size:8px;line-height:1.7">选项状态：' +
       state.choiceState + "</p></div>" +
       '<div class="style-side">' +
       '<div class="style-block"><h3>选项状态</h3><div class="state-grid">' +
@@ -3327,8 +3310,8 @@
         "</b><span>" + esc(t.desc) + "</span></span></button>").join("") +
       "</div>" +
       '<div class="style-block"><h3>字体</h3>' +
-      '<div class="font-sample"><b>' + esc(P.meta.title) + '</b><span>' + esc(theme.fontTitle) + " · 400</span><p>正文：上船，或者忘了我。</p></div>" +
-      '<div class="font-sample"><b style="font-family:var(--ui);font-size:16px;letter-spacing:.02em">港风枪战 UI</b><span>' + esc(theme.fontBody) + " · 400</span><p style=\"font-size:8px\">字幕 / 选项 / 系统提示</p></div>" +
+      '<div class="font-sample"><b>' + esc(P.meta.title) + '</b><span>' + esc(theme.fontTitle) + " · 400</span><p>正文预览</p></div>" +
+      '<div class="font-sample"><b style="font-family:var(--ui);font-size:16px;letter-spacing:.02em">界面文字预览</b><span>' + esc(theme.fontBody) + " · 400</span><p style=\"font-size:8px\">字幕 / 选项 / 系统提示</p></div>" +
       "</div></div></div>";
   }
 

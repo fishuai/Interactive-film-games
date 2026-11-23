@@ -2,10 +2,16 @@
  * UI shell for the FMV engine: menus, save/load, settings, backlog,
  * gallery, chapter select, ending cards, keyboard & touch controls.
  */
-(function () {
+(async function () {
   "use strict";
 
-  let story = window.FMV_STORY;
+  if (window.FMV_LOCAL_PROJECT_READY) await window.FMV_LOCAL_PROJECT_READY.catch(() => {});
+  const story = window.FMV_STORY;
+  if (!story || !story.start) {
+    document.body.innerHTML =
+      '<main style="padding:40px"><h1>没有可试玩的工程</h1><p>请从编辑器打开已有工程，或导出独立试玩包。</p><a href="editor-prototype/">返回编辑器</a></main>';
+    return;
+  }
   const L = window.FMVLogic;
 
   const $ = (sel, root) => (root || document).querySelector(sel);
@@ -109,12 +115,6 @@
   // =================================================================== boot
 
   function init() {
-    story = window.FMV_STORY;
-    if (!story) {
-      document.body.innerHTML =
-        '<div style="padding:40px;color:#eee;font-family:sans-serif">缺少剧情数据：data/story.js 或 /api/project 没有返回。</div>';
-      return;
-    }
     cacheElements();
     if (story.menu && story.menu.video) {
       el.menuVideo.src = story.menu.video;
@@ -2272,18 +2272,9 @@
 
   // =================================================================== init
 
-  function boot() {
-    const ready = window.FMV_LOCAL_PROJECT_READY;
-    if (ready && typeof ready.then === "function") {
-      ready.then(init).catch(init);
-      return;
-    }
-    init();
-  }
-
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", boot);
+    document.addEventListener("DOMContentLoaded", init, { once: true });
   } else {
-    boot();
+    init();
   }
 })();

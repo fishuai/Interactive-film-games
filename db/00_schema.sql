@@ -1,4 +1,4 @@
--- Fog Harbor / FMV editor schema
+-- Interactive-film-games / FMV editor schema
 -- Oracle Database Free 23ai
 -- One table per sub-function; no JSON business payload.
 -- Run as FMV_EDITOR (or SYS with ALTER SESSION SET CURRENT_SCHEMA = FMV_EDITOR).

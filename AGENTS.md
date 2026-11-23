@@ -1,4 +1,4 @@
-# Fog Harbor AI Development Contract
+# Interactive-film-games AI Development Contract
 
 本文件是这个仓库的 AI 开发总约束。任何子部门、子 agent、代码生成任务都必须先读本文件，再加载对应 `skills/<role>/SKILL.md`。
 

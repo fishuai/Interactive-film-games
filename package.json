@@ -10,10 +10,9 @@
     "open:suite": "node tools/serve.mjs --open --open-path /dist/fmv-suite/",
     "serve:lan": "node tools/serve.mjs --host 0.0.0.0 --open",
     "validate": "node tools/validate.mjs",
-    "test": "node tools/validate.mjs && node tools/e2e.mjs",
+    "test": "node tools/e2e.mjs",
     "package": "node tools/package.mjs",
-    "build:demo": "node tools/project-to-demo.mjs",
-    "assets": "py tools/make_assets.py && node tools/make_videos.mjs"
+    "build:demo": "node tools/project-to-demo.mjs"
   },
   "keywords": [
     "fmv",

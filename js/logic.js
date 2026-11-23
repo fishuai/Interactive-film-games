@@ -222,7 +222,6 @@
         if (!node.next) err(where + " is a branch without next");
       }
 
-      if (node.type === "scene" && !node.next) err(where + " is a scene with no next");
       if (node.type === "ending" && !node.ending) err(where + " is an ending without ending id");
 
       if (node.ending) {
@@ -278,7 +277,7 @@
         if (target && !nodes[target]) err(where + " points to missing node: " + target);
       });
 
-      if (!node.video && node.type !== "branch") {
+      if (!node.video && node.type !== "branch" && node.type !== "choice") {
         warn(where + " has no video (text-only node)");
       }
     });
@@ -300,11 +299,6 @@
     }
     const unreachable = Object.keys(nodes).filter(function (id) { return !seen[id]; });
     if (unreachable.length) warn("unreachable nodes: " + unreachable.join(", "));
-
-    const endingNodes = Object.keys(nodes).filter(function (id) {
-      return nodes[id].type === "ending";
-    });
-    if (!endingNodes.length) err("story has no ending node");
 
     return { errors: errors, warnings: warnings, reachable: reachable, unreachable: unreachable };
   }

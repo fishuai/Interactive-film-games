@@ -12,7 +12,6 @@
  *   index.html            套件入口
  *   demo/                 之前的影游 Demo
  *   demo/editor/          现在的编辑器
- *   demo/assets/          Demo 素材，编辑器示例也复用这里
  */
 import { cpSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, dirname, relative, sep } from "node:path";
@@ -26,7 +25,7 @@ const SUITE = join(DIST, "fmv-suite");
 function copyGame() {
   const target = join(SUITE, "demo");
   mkdirSync(target, { recursive: true });
-  ["index.html", "css", "js", "data", "assets"].forEach((item) => {
+  ["index.html", "css", "js"].forEach((item) => {
     cpSync(join(ROOT, item), join(target, item), { recursive: true });
   });
 }
@@ -110,7 +109,6 @@ const DEPLOY = `影游套件 · 部署说明
 一、这个目录是什么
 - demo/            之前的影游 Demo
 - demo/editor/     现在的编辑器
-- demo/assets/     Demo 素材；编辑器的示例工程也复用这里的素材
 
 二、怎么发给别人看
 1. 把整个目录上传到任意静态托管（Netlify / Cloudflare Pages / OSS / Nginx）。
@@ -146,8 +144,8 @@ Netlify 新项目可能是 Private 或开启了站点密码，这不是工程密
 然后访问 /dist/fmv-suite/
 
 六、注意
-- 编辑器默认空白项目；项目设置里可以载入示例项目。
-- Demo 与编辑器共用 demo/assets；不要把 demo/assets 单独删掉。
+- 编辑器可以导入工程包，在同一浏览器打开本地试玩。
+- 对外发布请使用编辑器导出的独立试玩包。
 `;
 
 function walk(dir) {
