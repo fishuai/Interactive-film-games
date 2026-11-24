@@ -2365,17 +2365,14 @@
     toast("已新建" + (TYPE_LABEL[type] || "节点") + "并连接");
   }
 
-  function openWalletSettings() {
+  function mountWalletSettings(container, reportStatus) {
     const wallet = P.meta.settings.wallet || {};
     const number = (key, label, value, min, max) =>
       '<label class="field">' + label + '<input class="input" name="' + key + '" type="number" required min="' +
       min + '" max="' + max + '" value="' + esc(wallet[key] ?? value) + '"></label>';
     const color = (key, label, value) =>
       '<label class="field">' + label + '<input name="' + key + '" type="color" value="' + esc(wallet[key] || value) + '"></label>';
-    showModal({
-      title: "Demo 金额样式",
-      wide: true,
-      body: '<form id="wallet-settings" class="wallet-editor"><div><div class="wallet-preview" aria-label="9:16 竖屏预览">' +
+    container.innerHTML = '<form id="wallet-settings" class="wallet-editor"><div><div class="wallet-preview" aria-label="9:16 竖屏预览">' +
         '<button type="button" class="wallet-preview-badge" aria-label="金额框，使用方向键移动">+¥25 · 余额 ¥125</button></div>' +
         '<p class="setting-hint">拖动金额框定位，也可使用方向键微调。</p></div><div class="field-row">' +
         number("initial", "初始金额", 0, -999999999, 999999999) +
@@ -2383,10 +2380,8 @@
         number("fadeIn", "淡入（毫秒）", 180, 0, 5000) + number("hold", "停留（毫秒）", 1200, 0, 10000) +
         number("fadeOut", "淡出（毫秒）", 250, 0, 5000) +
         color("background", "底框颜色", "#252526") + color("text", "文字颜色", "#ffffff") + color("border", "边框颜色", "#606060") +
-        '</div></form>',
-      footer: '<button class="ghost-btn" data-modal-close>取消</button><button class="build-btn" type="submit" form="wallet-settings">保存</button>',
-    });
-    const form = $("#wallet-settings");
+        '<button class="build-btn" type="submit" form="wallet-settings">保存金额设置</button></div></form>';
+    const form = $("#wallet-settings", container);
     const screen = $(".wallet-preview", form);
     const badge = $(".wallet-preview-badge", screen);
     const position = wallet.position || "bottom-right";
@@ -2435,10 +2430,16 @@
       event.preventDefault();
       const settings = Object.fromEntries(new FormData(event.currentTarget));
       for (const key of ["initial", "fontSize", "radius", "fadeIn", "hold", "fadeOut"]) settings[key] = Number(settings[key]);
+      const previous = P.meta.settings.wallet;
       P.meta.settings.wallet = { ...settings, x, y };
+      if (!saveProject()) {
+        P.meta.settings.wallet = previous;
+        reportStatus("保存未完成，请检查本地存储空间。");
+        return;
+      }
+      scheduleDbSave(0);
       activity.record("info", "更新金额样式");
-      markDirty();
-      closeModal();
+      reportStatus("已保存金额设置。");
     });
   }
 
@@ -4250,7 +4251,6 @@
         closeModal();
         toast("原型：真实版本会提供一键修复建议");
       } else if (act === "project-settings") openProjectSettings();
-      else if (act === "wallet-settings") openWalletSettings();
       else if (act === "button-layout") {
         if (saveProject()) window.FMVLayoutEditor.open(P.meta.settings.buttonLayout || {}, (layout) => {
           const previous = P.meta.settings.buttonLayout;
@@ -4261,7 +4261,7 @@
           }
           scheduleDbSave(0);
           return true;
-        });
+        }, mountWalletSettings);
       }
       else if (act === "playtest") openPlaytest();
       else if (act === "db-save") saveToDatabase();

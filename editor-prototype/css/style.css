@@ -1597,6 +1597,7 @@ button:focus:not(:focus-visible), video:focus, .pt-transport button:focus { outl
 .layout-editor::backdrop { background: rgba(0,0,0,.7); }
 .layout-editor > header { display: flex; align-items:center; justify-content: space-between; margin-bottom: 12px; }
 .layout-editor h2 { margin: 0; font-size: 16px; }
+.layout-page { display: grid; gap: 6px; margin-bottom: 12px; }
 .layout-editor-body { display: grid; grid-template-columns: auto minmax(210px, 1fr); gap: 18px; align-items: start; }
 .layout-phone { width: min(490px, calc((92dvh - 54px) * 390 / 844), 54vw); aspect-ratio: 390 / 844; margin-inline: auto; overflow: clip; outline: 1px solid var(--line); background:#04090b; }
 .layout-editor iframe { width: 390px; height: 844px; display:block; border:0; transform-origin: top left; }

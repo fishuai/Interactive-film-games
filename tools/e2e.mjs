@@ -57,7 +57,9 @@ try {
   await page.goto(new URL("editor-prototype/", base).href);
   await page.waitForSelector('.node-card[data-node="start"]');
   assert.equal(await page.$eval("[data-money-delta]", field => field.value), "-25");
-  await page.click('[data-action="wallet-settings"]');
+  assert.equal(await page.$('[data-action="wallet-settings"]'), null);
+  await page.click('[data-action="button-layout"]');
+  await page.select(".layout-editor [data-page]", "wallet");
   await page.waitForSelector(".wallet-preview-badge", { visible: true });
   assert.equal(await page.$eval(".wallet-preview-badge", badge => badge.style.left), "4%");
   await page.focus(".wallet-preview-badge");
@@ -65,7 +67,9 @@ try {
   await page.click('[form="wallet-settings"]');
   await page.waitForFunction(() =>
     JSON.parse(localStorage.getItem("fmv.editor.project.v1")).meta.settings.wallet.x === 5);
-  await page.click('[data-action="button-layout"]');
+  assert.ok(await page.$(".layout-editor[open]"));
+  assert.equal(await page.$eval(".layout-editor [data-page]", select => select.value), "wallet");
+  await page.select(".layout-editor [data-page]", "tree");
   await page.waitForFunction(() => document.querySelector(".layout-editor [data-control]")?.value.includes("data-story-toggle"));
   const preview = await (await page.$(".layout-editor iframe")).contentFrame();
   assert.ok(await preview.$("#deadend-root:not([hidden])"));

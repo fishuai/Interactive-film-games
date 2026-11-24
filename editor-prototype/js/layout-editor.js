@@ -1,13 +1,14 @@
 (function () {
   "use strict";
 
-  function open(original, save) {
+  function open(original, save, mountWallet) {
     const layout = { ...original };
     const dialog = document.createElement("dialog");
     dialog.className = "layout-editor";
     dialog.innerHTML = '<header><h2>Demo 页面布局</h2><button type="button" data-close>关闭</button></header>' +
+      '<label class="layout-page">页面<select data-page class="select"></select></label>' +
       '<div class="layout-editor-body"><div class="layout-phone"><iframe title="Demo 竖屏预览（390 × 844）"></iframe></div><div class="layout-editor-controls">' +
-      '<label>页面<select data-page class="select"></select></label><label>按钮<select data-control class="select"></select></label>' +
+      '<label>按钮<select data-control class="select"></select></label>' +
       '<div class="layout-editor-fields">' +
       [["x", "横向位置（%）", 0, 100], ["y", "纵向位置（%）", 0, 100], ["width", "宽度（px）", 24, 390],
        ["height", "高度（px）", 24, 693], ["opacity", "不透明度（%）", 10, 100]].map(([name, label, min, max]) =>
@@ -15,14 +16,16 @@
         '" max="' + max + '" step="1"></label>').join("") +
       '</div><label>按钮背景图<input type="file" data-border accept="image/png,image/jpeg,image/webp"></label>' +
       '<p class="setting-hint">拖动预览里的按钮定位。预览视口为 390 × 844，整体等比缩放。背景图建议使用透明 PNG。</p>' +
-      '<p role="status" data-status></p><div class="layout-editor-actions">' +
-      '<button type="button" data-undo disabled>撤销修改</button><button type="button" data-reset>恢复该按钮默认</button><button type="button" data-save>保存布局</button></div></div></div>';
+      '<div class="layout-editor-actions">' +
+      '<button type="button" data-undo disabled>撤销修改</button><button type="button" data-reset>恢复该按钮默认</button><button type="button" data-save>保存布局</button></div></div></div>' +
+      '<div data-wallet-panel hidden></div><p role="status" data-status></p>';
     const $ = (selector) => dialog.querySelector(selector);
     const frame = $("iframe");
     const page = $("[data-page]");
     const control = $("[data-control]");
     const fields = Array.from(dialog.querySelectorAll("input[type=number]"));
     const status = $("[data-status]");
+    const walletPanel = $("[data-wallet-panel]");
     let preview;
     let app;
     let controls = [];
@@ -42,6 +45,7 @@
       $("[data-undo]").disabled = false;
     }
     for (const [key, [label]] of Object.entries(window.FMVButtonLayout.pages)) page.add(new Option(label, key));
+    page.add(new Option("金额", "wallet"));
 
     function displayValues() {
       for (const field of fields) {
@@ -92,6 +96,14 @@
     }
 
     function loadPage() {
+      const editingWallet = page.value === "wallet";
+      $(".layout-editor-body").hidden = editingWallet;
+      walletPanel.hidden = !editingWallet;
+      if (editingWallet) {
+        status.textContent = "";
+        if (!walletPanel.firstElementChild) mountWallet(walletPanel, (message) => { status.textContent = message; });
+        return;
+      }
       preview = selected = selection = null;
       control.replaceChildren();
       status.textContent = "载入预览…";
@@ -102,10 +114,10 @@
 
     frame.addEventListener("load", async () => {
       const document = frame.contentDocument;
-      if (!document || !new URL(document.URL).searchParams.has("layoutPreview")) return;
+      if (page.value === "wallet" || !document || !new URL(document.URL).searchParams.has("layoutPreview")) return;
       for (let retry = 0; retry < 60 && !frame.contentWindow.FMVLayoutPreview; retry++) {
         await new Promise((resolve) => setTimeout(resolve, 50));
-        if (frame.contentDocument !== document || !dialog.open) return;
+        if (page.value === "wallet" || frame.contentDocument !== document || !dialog.open) return;
       }
       preview = frame.contentWindow.FMVLayoutPreview;
       if (!preview) {
