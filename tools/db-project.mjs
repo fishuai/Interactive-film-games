@@ -165,6 +165,7 @@ export async function loadProject(projectId) {
       const current = {
         id: node.NODE_ID,
         type: node.NODE_TYPE,
+        ...(node.MONEY_DELTA ? { moneyDelta: Number(node.MONEY_DELTA) } : {}),
         code: node.NODE_CODE || node.TITLE || node.NODE_ID,
         title: node.TITLE || "",
         chapter: null,
@@ -269,6 +270,8 @@ export async function loadProject(projectId) {
           resolution: settings.RESOLUTION || "1920 × 1080",
           fps: Number(settings.FPS) || 24,
           aspect: settings.ASPECT || "16:9",
+          ...(settings.WALLET_JSON ? { wallet: JSON.parse(settings.WALLET_JSON) } : {}),
+          ...(settings.BUTTON_LAYOUT_JSON ? { buttonLayout: JSON.parse(settings.BUTTON_LAYOUT_JSON) } : {}),
         },
       },
       chapters: [],

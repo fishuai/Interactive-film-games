@@ -23,26 +23,23 @@
   const STORE = "files";
 
   window.FMV_LOCAL_PROJECT_READY = (async () => {
-    let project = null;
+    const usable = (project) => project?.meta && Array.isArray(project.nodes);
+    let snapshot;
+    try { snapshot = JSON.parse(window.localStorage.getItem(KEY)); } catch (_) {}
+    let project = params.get("snapshot") === "1" && usable(snapshot) ? snapshot : null;
 
-    // Prefer the Oracle-backed project when the API is available.
+    // Ordinary local access prefers Oracle; editor preview uses its fresh snapshot.
     try {
-      const response = await fetch("/api/project", { cache: "no-store" });
-      if (response.ok) project = await response.json();
+      if (!project) {
+        const response = await fetch("/api/project", { cache: "no-store" });
+        if (response.ok) project = await response.json();
+      }
     } catch (_) {
       /* static hosting / DB offline: use local snapshot */
     }
 
-    if (!project || !project.meta || !Array.isArray(project.nodes)) {
-      try {
-        const raw = window.localStorage.getItem(KEY);
-        if (raw) project = JSON.parse(raw);
-      } catch (_) {
-        project = null;
-      }
-    }
-
-    if (!project || !project.meta || !Array.isArray(project.nodes)) return null;
+    if (!usable(project)) project = snapshot;
+    if (!usable(project)) return null;
 
     let story;
     try {

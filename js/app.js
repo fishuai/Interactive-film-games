@@ -5,13 +5,16 @@
 (async function () {
   "use strict";
 
-  const activity = window.FMVActivity.create("demo");
+  const previewPage = window.parent !== window
+    ? new URLSearchParams(location.search).get("layoutPreview") : null;
+  const activity = previewPage ? { record() {} } : window.FMVActivity.create("demo");
   if (window.FMV_LOCAL_PROJECT_READY) await window.FMV_LOCAL_PROJECT_READY.catch(() => {});
-  const story = window.FMV_STORY;
+  const story = window.FMV_STORY?.start || !previewPage ? window.FMV_STORY
+    : window.FMVDemoBuild.buildStory({ nodes: [{ id: "preview", type: "scene", code: "场景预览" }] });
   if (!story || !story.start) {
     activity.record("error", "没有可试玩的工程");
     document.body.innerHTML =
-      '<main style="padding:40px"><h1>没有可试玩的工程</h1><p>请从编辑器打开已有工程，或导出独立试玩包。</p><a href="editor-prototype/">返回编辑器</a> · <button class="activity-hud-button" type="button" data-open-activity>日志</button></main>';
+      '<main style="padding:40px"><h1>没有可试玩的工程</h1><p>请从编辑器打开已有工程，或导出独立试玩包。</p><a href="editor-prototype/">返回编辑器</a></main>';
     return;
   }
   const L = window.FMVLogic;
@@ -30,7 +33,7 @@
 
   const cssUrl = (value) => String(value || "").replace(/["\\\n]/g, "");
 
-  const storage = window.FMVStorage.createStorage(story.id);
+  const storage = window.FMVStorage.createStorage(story.id + (previewPage ? ".layout-preview" : ""));
   const VISITED_KEY = "fmv.visited.sceneIds.v2";
   let visitedScenes = new Set();
   try {
@@ -135,6 +138,13 @@
     document.title = story.title + " · 影游";
     if (debugMode) el.debugBadge.hidden = false;
     refreshMenu();
+    const layout = window.FMVButtonLayout.mount(el.app, story.buttonLayout);
+    if (previewPage) {
+      window.FMVLayoutPreview = layout;
+      el.boot.remove();
+      showLayoutPreview(previewPage);
+      return;
+    }
     window.__FMV__ = {
       engine: () => engine,
       storage: storage,
@@ -150,6 +160,36 @@
         if (el.boot && el.boot.parentNode) el.boot.parentNode.removeChild(el.boot);
       }, 1000);
     }, 900);
+  }
+
+  function showLayoutPreview(page) {
+    if (["menu", "gallery", "chapters", "load", "settings", "help"].includes(page)) showMenu();
+    else {
+      setScreen("game");
+      engine.node = story.nodes[story.start];
+      engine.state.nodeId = story.start;
+      if (engine.node.poster) {
+        el.video.poster = engine.node.poster;
+      }
+    }
+    if (page === "play") showPlayerControls(false);
+    else if (page === "tree") {
+      const scene = Object.values(story.nodes).filter((node) => node.type === "scene").at(-1);
+      if (scene) engine.state.nodeId = scene.id;
+      showStoryTree(engine.state.nodeId);
+    } else if (page === "choice") {
+      const choice = Object.values(story.nodes).find((node) => node.type === "choice");
+      const options = choice?.options || [{ text: "选项 A" }, { text: "选项 B" }];
+      onChoice({ prompt: choice?.prompt || "请选择", options: options.map((option, index) => ({ ...option, index })), choiceStyle: choice?.choiceStyle });
+    } else if (page === "ending") {
+      onEnding({ ending: story.endings[0] || { id: "preview", title: "结局预览" } });
+    } else if (page === "save" || page === "load") openSave(page);
+    else if (page === "pause") openPause();
+    else if (page === "settings") openSettings();
+    else if (page === "gallery") openGallery("endings");
+    else if (page === "chapters") openChapters();
+    else if (page === "backlog") openBacklog();
+    else if (page === "help") openHelp();
   }
 
   function cacheElements() {
@@ -225,6 +265,8 @@
   }
 
   function showMenu() {
+    clearTimeout(storyTreeTimer);
+    $("[data-story-toggle]").hidden = true;
     releaseStageFrame();
     if (el.deadendRoot) el.deadendRoot.hidden = true;
     closeAllModals();
@@ -347,7 +389,7 @@
         break;
       case "ending":
         activity.record("info", "达成结局", data.ending.title);
-        onEnding(data);
+        showStoryTreeAfterPause(sceneBeforeLastChoice() || fallbackCutoffScene(), data.ending, () => onEnding(data));
         break;
       case "time":
         onTime(data);
@@ -389,6 +431,9 @@
       case "auto":
         updateAutoUI(data.on);
         break;
+      case "money":
+        showWalletNotice(data);
+        break;
       case "deadend":
         activity.record("info", "剧情路径结束", engine?.state.nodeId);
         onDeadend();
@@ -396,7 +441,7 @@
       case "branchEnd":
         hidePlayerControls();
         hideChoice();
-        showStoryTree(data && data.target);
+        showStoryTreeAfterPause(data && data.target);
         break;
       case "error":
         activity.record("error", data.message || "剧情节点出错");
@@ -407,7 +452,48 @@
     }
   }
 
+  let walletAnimation;
+  function showWalletNotice({ delta, balance }) {
+    const notice = $("#wallet-notice");
+    const config = story.wallet || {};
+    const [vertical, horizontal] = (["top-right", "top-left", "bottom-right", "bottom-left"].includes(config.position)
+      ? config.position : "bottom-right").split("-");
+    if (Number.isFinite(config.x) && Number.isFinite(config.y)) {
+      const x = Math.max(0, Math.min(100, config.x));
+      const y = Math.max(0, Math.min(100, config.y));
+      notice.style.left = x + "%";
+      notice.style.top = y + "%";
+      notice.style.transform = "translate(-" + x + "%, -" + y + "%)";
+    } else {
+      const inset = Number(config.inset ?? 16) + "px";
+      notice.style.setProperty(vertical, inset);
+      notice.style.setProperty(horizontal, inset);
+    }
+    notice.style.backgroundColor = config.background || "#252526";
+    notice.style.color = config.text || "#ffffff";
+    notice.style.borderColor = config.border || "#606060";
+    notice.style.borderRadius = Number(config.radius ?? 8) + "px";
+    notice.style.fontSize = Number(config.fontSize ?? 18) + "px";
+    notice.textContent = (delta > 0 ? "+" : "−") + "¥" + Math.abs(delta).toLocaleString("zh-CN") +
+      " · 余额 ¥" + balance.toLocaleString("zh-CN");
+    notice.hidden = false;
+    walletAnimation?.cancel();
+    const fadeIn = Number(config.fadeIn ?? 180);
+    const hold = Number(config.hold ?? 1200);
+    const fadeOut = Number(config.fadeOut ?? 250);
+    const total = Math.max(1, fadeIn + hold + fadeOut);
+    walletAnimation = notice.animate([
+      { opacity: 0, offset: 0 },
+      { opacity: 1, offset: fadeIn / total },
+      { opacity: 1, offset: (fadeIn + hold) / total },
+      { opacity: 0, offset: 1 },
+    ], total);
+    walletAnimation.onfinish = () => { notice.hidden = true; };
+  }
+
   function onNode(data) {
+    clearTimeout(storyTreeTimer);
+    $("[data-story-toggle]").hidden = true;
     const node = data.node;
     markVisited(node.id);
     if (el.deadendRoot) el.deadendRoot.hidden = true;
@@ -508,8 +594,7 @@
     hidePlayerControls();
     hideSubtitle();
     hideChoice();
-    const cutoff = sceneBeforeLastChoice() || fallbackCutoffScene();
-    showStoryTree(cutoff);
+    showStoryTreeAfterPause(sceneBeforeLastChoice() || fallbackCutoffScene());
   }
 
   function storyTreeNodes() {
@@ -601,7 +686,19 @@
     return { scenes: ordered, edges, start, depth };
   }
 
+  let storyTreeTimer;
+  function showStoryTreeAfterPause(targetId, ending, beforeShow) {
+    clearTimeout(storyTreeTimer);
+    const nodeId = engine.state.nodeId;
+    storyTreeTimer = setTimeout(() => {
+      if (currentScreen !== "game" || engine.state.nodeId !== nodeId) return;
+      beforeShow?.();
+      showStoryTree(targetId, ending);
+    }, 1000);
+  }
+
   function showStoryTree(targetId, ending) {
+    $("[data-story-toggle]").hidden = true;
     ui.storyTreeTarget = targetId || null;
     ui.storyTreeEnding = ending || null;
     ui.storyTreeExpanded = false;
@@ -628,7 +725,7 @@
       if (!rows.has(depth)) rows.set(depth, []);
       rows.get(depth).push(id);
     });
-    const mobileTree = window.innerWidth < 700;
+    const mobileTree = $("#app").clientWidth < 700;
     const cardW = mobileTree ? 138 : 176;
     const cardH = mobileTree ? 56 : 62;
     const gapX = mobileTree ? 34 : 58;
@@ -680,7 +777,15 @@
       nodesHtml + "</div>" + more +
       (ending ? '<button class="story-tree-more" type="button" data-story-ending-title>回到标题</button>' : "") +
       "</div>";
-    el.deadendRoot.hidden = false;
+    setStoryTreeVisible(true);
+  }
+
+  function setStoryTreeVisible(visible) {
+    const toggle = $("[data-story-toggle]");
+    el.deadendRoot.hidden = !visible;
+    toggle.hidden = false;
+    toggle.textContent = visible ? "隐藏" : "显示";
+    toggle.setAttribute("aria-expanded", String(visible));
   }
 
   function jumpFromStoryTree(id) {
@@ -2164,6 +2269,7 @@
         ui.storyTreeExpanded = true;
         renderStoryTree();
       }
+      if (e.target.closest("[data-story-toggle]")) setStoryTreeVisible(el.deadendRoot.hidden);
       if (e.target.closest("[data-story-ending-title]")) showMenu();
     });
 
@@ -2213,6 +2319,10 @@
         closeModal();
         return;
       }
+      if (!el.deadendRoot.hidden) {
+        setStoryTreeVisible(false);
+        return;
+      }
       if (endingOpen) {
         showMenu();
         return;
@@ -2221,7 +2331,7 @@
       return;
     }
 
-    if (modalStack.length) return;
+    if (modalStack.length || !el.deadendRoot.hidden) return;
     if (endingOpen) return;
 
     const target = e.target;

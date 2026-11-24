@@ -9,13 +9,13 @@ import Logic from "../js/logic.js";
 const base = process.env.FMV_URL || "http://127.0.0.1:5173/";
 const chrome = process.env.CHROME_PATH || "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const project = {
-  meta: { id: "test-project", title: "互动流程测试", settings: { entry: "start" } },
+  meta: { id: "test-project", title: "互动流程测试", settings: { entry: "start", wallet: { initial: 100, position: "bottom-left", hold: 3000 } } },
   chapters: [{ id: "chapter", title: "测试章节" }],
   assets: [],
   fields: [{ id: "selected", label: "已选择", type: "number", default: 0 }],
   endings: [],
   nodes: [
-    { id: "start", type: "scene", code: "A", chapter: "chapter", in: 0, out: 2, next: "select" },
+    { id: "start", type: "scene", code: "A", chapter: "chapter", in: 0, out: 2, next: "select", moneyDelta: -25 },
     { id: "select", type: "choice", chapter: "chapter", choice: { options: [
       { text: "左侧路线", target: "left" },
       { text: "右侧路线", target: "right" },
@@ -44,7 +44,7 @@ try {
   assert.ok(existsSync(chrome), "找不到 Chrome，请设置 CHROME_PATH");
   browser = await puppeteer.launch({ executablePath: chrome, headless: true });
   const page = await browser.newPage();
-  await page.setViewport({ width: 1440, height: 900 });
+  await page.setViewport({ width: 1440, height: 900, isMobile: true, hasTouch: true });
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.setRequestInterception(true);
@@ -56,23 +56,96 @@ try {
 
   await page.goto(new URL("editor-prototype/", base).href);
   await page.waitForSelector('.node-card[data-node="start"]');
+  assert.equal(await page.$eval("[data-money-delta]", field => field.value), "-25");
+  await page.click('[data-action="wallet-settings"]');
+  await page.waitForSelector(".wallet-preview-badge", { visible: true });
+  assert.equal(await page.$eval(".wallet-preview-badge", badge => badge.style.left), "4%");
+  await page.focus(".wallet-preview-badge");
+  await page.keyboard.press("ArrowRight");
+  await page.click('[form="wallet-settings"]');
+  await page.waitForFunction(() =>
+    JSON.parse(localStorage.getItem("fmv.editor.project.v1")).meta.settings.wallet.x === 5);
+  await page.click('[data-action="button-layout"]');
+  await page.waitForFunction(() => document.querySelector(".layout-editor [data-control]")?.value.includes("data-story-toggle"));
+  const preview = await (await page.$(".layout-editor iframe")).contentFrame();
+  assert.ok(await preview.$("#deadend-root:not([hidden])"));
+  await page.locator('.layout-editor [name="x"]').fill("60");
+  await page.locator('.layout-editor [name="y"]').fill("20");
+  await page.locator('.layout-editor [name="width"]').fill("76");
+  await page.locator('.layout-editor [name="opacity"]').fill("75");
+  await page.$eval(".layout-editor [data-border]", async (input) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 216;
+    canvas.height = 120;
+    canvas.getContext("2d").strokeRect(1, 1, 28, 28);
+    const png = await new Promise((resolve) => canvas.toBlob(resolve));
+    const data = new DataTransfer();
+    data.items.add(new File([png], "border.png", { type: "image/png" }));
+    input.files = data.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await preview.waitForFunction(() => getComputedStyle(document.querySelector("[data-story-toggle]")).backgroundImage.startsWith("url("));
+  assert.deepEqual(await preview.$eval("[data-story-toggle]", (button) => {
+    const style = getComputedStyle(button);
+    return [style.backgroundSize, style.backgroundColor, style.borderTopColor];
+  }), ["contain", "rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
+  assert.deepEqual(await preview.evaluate(() => [innerWidth, innerHeight]), [390, 844]);
+  await page.click(".layout-editor [data-undo]");
+  assert.equal(await preview.$eval("[data-story-toggle]", button => button.style.backgroundImage), "");
+  await page.locator('.layout-editor [name="opacity"]').fill("70");
+  await page.click(".layout-editor [data-undo]");
+  assert.equal(await page.$eval('.layout-editor [name="opacity"]', field => field.value), "75");
+
+  await page.click(".layout-editor [data-save]");
+  assert.ok(await page.$(".layout-editor[open]"));
+  assert.equal(await page.$eval(".layout-editor [data-page]", page => page.value), "tree");
+  await page.click(".layout-editor [data-close]");
+  await page.waitForFunction(() =>
+    JSON.parse(localStorage.getItem("fmv.editor.project.v1")).meta.settings.buttonLayout?.["app/data-story-toggle="]?.x === 60);
   await page.click('.wb-brand[data-action="project-settings"]');
   await page.waitForSelector('[data-project-act="blank"]');
   assert.equal(await page.$('[data-project-act="sample"]'), null);
   console.log("✓ 编辑器加载测试工程，项目设置保留新建空白入口");
 
   await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
-  await page.goto(new URL("?local=1", base).href);
+  await page.goto(new URL("?local=1&snapshot=1", base).href);
   await page.waitForSelector("#screen-menu.is-active");
   assert.equal(await page.$eval(".title-cn", el => el.textContent), project.meta.title);
   await page.tap('#menu-nav [data-action="new"]');
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "start");
   await page.evaluate(() => window.__FMV__.engine().finishNode());
+  await page.waitForSelector("#wallet-notice", { visible: true });
+  assert.match(await page.$eval("#wallet-notice", notice => notice.textContent), /−¥25.*¥75/);
+  assert.equal(await page.evaluate(() => window.__FMV__.engine().state.flags.money), 75);
+  assert.equal(await page.$eval("#wallet-notice", notice => notice.style.left), "5%");
+  assert.equal(await page.$("[data-open-activity]"), null);
   await page.waitForSelector("#choice-list .choice-card", { visible: true });
   await page.tap("#choice-list .choice-card:nth-child(2)");
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
   await page.evaluate(() => window.__FMV__.engine().finishNode());
+  assert.equal(await page.$eval("#deadend-root", root => root.hidden), true);
   await page.waitForSelector("#deadend-root", { visible: true });
+  const toggle = "[data-story-toggle]";
+  await page.waitForFunction(() => document.querySelector("[data-story-toggle]").style.opacity === "0.75");
+  const bounds = await page.$eval(toggle, button => button.getBoundingClientRect().toJSON());
+  assert.ok(Math.abs(bounds.width - 76) < 1);
+  assert.ok(Math.abs(bounds.left - (390 - 76) * .60) < 2);
+  assert.equal(await page.$eval(toggle, button => getComputedStyle(button).opacity), "0.75");
+
+  assert.equal(await page.$eval(toggle, button => button.textContent), "隐藏");
+  await page.tap(toggle);
+  assert.equal(await page.$eval("#deadend-root", root => root.hidden), true);
+  assert.equal(await page.$eval(toggle, button => button.textContent), "显示");
+  assert.deepEqual(await page.$eval(toggle, button => button.getBoundingClientRect().toJSON()), bounds);
+  await page.focus(toggle);
+  await page.keyboard.press("Enter");
+  await page.waitForSelector("#deadend-root", { visible: true });
+  await page.setViewport({ width: 1440, height: 900, isMobile: true, hasTouch: true });
+  const frame = await page.$eval("#app", app => app.getBoundingClientRect().toJSON());
+  const overlay = await page.$eval("#deadend-root", root => root.getBoundingClientRect().toJSON());
+  assert.ok(Math.abs(frame.width / frame.height - 9 / 16) < 0.01);
+  assert.ok(Math.abs(frame.left - (1440 - frame.width) / 2) < 2);
+  assert.equal(overlay.width, frame.width);
   assert.deepEqual(errors, []);
   console.log("✓ 手机竖屏试玩从当前工程启动，可选择分支并在无后继场景结束");
 } finally {

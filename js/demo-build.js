@@ -199,6 +199,7 @@
         duration: asset ? duration : 2.5,
         start: asset ? startTime : 0,
         next,
+        ...(node.type === "scene" && Number(node.moneyDelta) ? { moneyDelta: Math.trunc(Number(node.moneyDelta)) } : {}),
       };
 
       if (out.type === "choice") {
@@ -250,6 +251,8 @@
       subtitle: meta.subtitle || "由影游编辑器生成",
       version: meta.version || "0.1.0",
       start,
+      ...(settings.wallet ? { wallet: settings.wallet } : {}),
+      ...(settings.buttonLayout ? { buttonLayout: settings.buttonLayout } : {}),
       menu: {
         video: firstVideo ? mediaPath(firstVideo) : "",
         poster: firstPoster,

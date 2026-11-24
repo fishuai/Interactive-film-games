@@ -22,7 +22,6 @@
 
   <!-- ============================================================ 主菜单 -->
   <section class="screen screen-menu" id="screen-menu" hidden aria-label="主菜单">
-    <button class="activity-hud-button activity-menu-button" type="button" data-open-activity>日志</button>
     <video class="menu-bg" id="menu-video" muted loop playsinline preload="metadata"></video>
     <div class="menu-veil" aria-hidden="true"></div>
     <div class="menu-grain" aria-hidden="true"></div>
@@ -102,13 +101,13 @@
       <div class="stage-vignette" aria-hidden="true"></div>
       <div class="stage-grain" aria-hidden="true"></div>
 
+      <output class="wallet-notice" id="wallet-notice" aria-live="polite" hidden></output>
       <header class="hud-top">
         <div class="chapter-chip">
           <span id="chapter-kicker">第一章</span>
           <b id="chapter-name">序章</b>
         </div>
         <div class="hud-right">
-          <button class="activity-hud-button" type="button" data-open-activity>日志</button>
           <span class="autosave" id="autosave">自动存档</span>
           <span class="debug-badge" id="debug-badge" hidden></span>
           <button class="round-btn" data-action="pause" aria-label="暂停菜单" title="暂停菜单 (Esc)">
@@ -171,6 +170,7 @@
 
   <div class="modal-root" id="modal-root"></div>
   <div class="ending-root" id="ending-root" hidden></div>
+  <button class="story-toggle" type="button" data-story-toggle aria-controls="deadend-root" aria-expanded="false" hidden>显示</button>
   <div class="deadend-root" id="deadend-root" hidden>
     <div class="deadend-card">
       <p class="deadend-kicker">END OF PATH</p>
@@ -187,6 +187,7 @@
 <script src="js/audio.js"></script>
 <script src="js/engine.js"></script>
 <script src="js/activity-log.js"></script>
+<script src="js/button-layout.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

@@ -1575,7 +1575,10 @@
             '<div class="field-row"><div class="field"><label>IN</label><input class="input" type="number" step="0.1" data-field="in" value="' + Number(node.in) + '"></div>' +
             '<div class="field"><label>OUT</label><input class="input" type="number" step="0.1" data-field="out" value="' + Number(node.out) + '"></div></div>');
 
-    const lines = "";
+    const money = node.type === "scene"
+      ? '<details class="insp-section" open><summary>金额结算</summary><div class="field"><label for="scene-money-delta">播放结束时增减金额</label><input id="scene-money-delta" class="input" type="number" step="1" data-money-delta value="' +
+        (Number(node.moneyDelta) || 0) + '"></div><p class="setting-hint">正数到账，负数扣款，0 不结算。</p></details>'
+      : "";
 
     const outputs =
       node.type === "scene"
@@ -1629,7 +1632,7 @@
       '<p class="insp-sub">' +
       (isLogic ? "逻辑节点" : isChoice ? ((node.choice && node.choice.options) || []).length + " 个选项" : "场景节点") + "</p>" +
       '<details class="insp-section" open><summary>内容</summary>' + content + "</details>" +
-      (isChoice ? choiceSection(node) : "") + logic + outputs + branchEnd + ending +
+      (isChoice ? choiceSection(node) : "") + logic + money + outputs + branchEnd + ending +
       "</div>";
   }
 
@@ -2063,6 +2066,12 @@
     const t = e.target;
     const node = selectedNode();
     if (!node) return;
+    if (t.hasAttribute("data-money-delta") && node.type === "scene") {
+      node.moneyDelta = Math.trunc(Number(t.value) || 0);
+      t.value = node.moneyDelta;
+      markDirty();
+      return;
+    }
     if (t.dataset.choiceStyle && node.choice) {
       const style = choiceStyle(node);
       const key = t.dataset.choiceStyle;
@@ -2354,6 +2363,83 @@
     renderAll();
     centerNode(created.id, true);
     toast("已新建" + (TYPE_LABEL[type] || "节点") + "并连接");
+  }
+
+  function openWalletSettings() {
+    const wallet = P.meta.settings.wallet || {};
+    const number = (key, label, value, min, max) =>
+      '<label class="field">' + label + '<input class="input" name="' + key + '" type="number" required min="' +
+      min + '" max="' + max + '" value="' + esc(wallet[key] ?? value) + '"></label>';
+    const color = (key, label, value) =>
+      '<label class="field">' + label + '<input name="' + key + '" type="color" value="' + esc(wallet[key] || value) + '"></label>';
+    showModal({
+      title: "Demo 金额样式",
+      wide: true,
+      body: '<form id="wallet-settings" class="wallet-editor"><div><div class="wallet-preview" aria-label="9:16 竖屏预览">' +
+        '<button type="button" class="wallet-preview-badge" aria-label="金额框，使用方向键移动">+¥25 · 余额 ¥125</button></div>' +
+        '<p class="setting-hint">拖动金额框定位，也可使用方向键微调。</p></div><div class="field-row">' +
+        number("initial", "初始金额", 0, -999999999, 999999999) +
+        number("fontSize", "字号（px）", 18, 12, 42) + number("radius", "圆角（px）", 8, 0, 40) +
+        number("fadeIn", "淡入（毫秒）", 180, 0, 5000) + number("hold", "停留（毫秒）", 1200, 0, 10000) +
+        number("fadeOut", "淡出（毫秒）", 250, 0, 5000) +
+        color("background", "底框颜色", "#252526") + color("text", "文字颜色", "#ffffff") + color("border", "边框颜色", "#606060") +
+        '</div></form>',
+      footer: '<button class="ghost-btn" data-modal-close>取消</button><button class="build-btn" type="submit" form="wallet-settings">保存</button>',
+    });
+    const form = $("#wallet-settings");
+    const screen = $(".wallet-preview", form);
+    const badge = $(".wallet-preview-badge", screen);
+    const position = wallet.position || "bottom-right";
+    let x = wallet.x ?? (position.endsWith("left") ? 4 : 96);
+    let y = wallet.y ?? (position.startsWith("top") ? 4 : 96);
+    const clamp = (value) => Math.max(0, Math.min(100, Math.round(value * 10) / 10));
+    const move = (nextX, nextY) => {
+      x = clamp(nextX);
+      y = clamp(nextY);
+      badge.style.left = x + "%";
+      badge.style.top = y + "%";
+      badge.style.transform = "translate(-" + x + "%, -" + y + "%)";
+    };
+    const updateStyle = () => {
+      badge.style.fontSize = form.elements.fontSize.value * 0.68 + "px";
+      badge.style.borderRadius = form.elements.radius.value + "px";
+      badge.style.backgroundColor = form.elements.background.value;
+      badge.style.borderColor = form.elements.border.value;
+      badge.style.color = form.elements.text.value;
+    };
+    let dragOffset;
+    badge.addEventListener("pointerdown", (event) => {
+      const box = badge.getBoundingClientRect();
+      dragOffset = { x: event.clientX - box.left, y: event.clientY - box.top };
+      badge.setPointerCapture(event.pointerId);
+    });
+    badge.addEventListener("pointermove", (event) => {
+      if (!badge.hasPointerCapture(event.pointerId)) return;
+      const box = screen.getBoundingClientRect();
+      move(
+        100 * (event.clientX - box.left - dragOffset.x) / Math.max(1, box.width - badge.offsetWidth),
+        100 * (event.clientY - box.top - dragOffset.y) / Math.max(1, box.height - badge.offsetHeight)
+      );
+    });
+    badge.addEventListener("keydown", (event) => {
+      const direction = { ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,-1], ArrowDown: [0,1] }[event.key];
+      if (!direction) return;
+      event.preventDefault();
+      event.stopPropagation();
+      move(x + direction[0], y + direction[1]);
+    });
+    form.addEventListener("input", updateStyle);
+    move(x, y);
+    updateStyle();
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const settings = Object.fromEntries(new FormData(event.currentTarget));
+      for (const key of ["initial", "fontSize", "radius", "fadeIn", "hold", "fadeOut"]) settings[key] = Number(settings[key]);
+      P.meta.settings.wallet = { ...settings, x, y };
+      activity.record("info", "更新金额样式");
+      markDirty();
+      closeModal();
+    });
   }
 
   function openProjectSettings() {
@@ -2944,6 +3030,7 @@
         "index.html",
         "css/activity-log.css",
         "js/activity-log.js",
+        "js/button-layout.js",
         "css/style.css",
         "js/app.js",
         "js/audio.js",
@@ -3603,19 +3690,12 @@
     });
   }
 
-  async function openLocalDemo() {
+  function openLocalDemo() {
     activity.record("info", "打开本地 Demo");
-    const target = new URL("../?local=1", document.baseURI);
-    const win = window.open("", "fmv-local-demo");
-    saveProject();
-    clearTimeout(state.dbTimer);
-    state.dbDirty = true;
-    await pushProjectToDatabase();
-    while (state.dbSaving) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    if (win) win.location.href = target.href;
-    else window.open(target.href, "fmv-local-demo");
+    const target = new URL("../?local=1&snapshot=1", document.baseURI);
+    if (!saveProject()) return;
+    scheduleDbSave(0);
+    window.open(target.href, "fmv-local-demo");
   }
 
   function openExportMenu() {
@@ -4170,6 +4250,19 @@
         closeModal();
         toast("原型：真实版本会提供一键修复建议");
       } else if (act === "project-settings") openProjectSettings();
+      else if (act === "wallet-settings") openWalletSettings();
+      else if (act === "button-layout") {
+        if (saveProject()) window.FMVLayoutEditor.open(P.meta.settings.buttonLayout || {}, (layout) => {
+          const previous = P.meta.settings.buttonLayout;
+          P.meta.settings.buttonLayout = layout;
+          if (!saveProject()) {
+            P.meta.settings.buttonLayout = previous;
+            return false;
+          }
+          scheduleDbSave(0);
+          return true;
+        });
+      }
       else if (act === "playtest") openPlaytest();
       else if (act === "db-save") saveToDatabase();
       else if (act === "local-demo") openLocalDemo();

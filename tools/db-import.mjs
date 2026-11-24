@@ -4,10 +4,10 @@
  *
  *   node tools/db-import.mjs path\to\project.json
  *
- * This is a one-way import "./db-env.mjs";
-import for the current editor format.
+ * This is a one-way import for the current editor format.
  * It replaces the project with the same PROJECT_ID.
  */
+import "./db-env.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -132,6 +132,22 @@ async function main() {
   }
 
   try {
+    // Additive migration for databases created before wallet support.
+    const columns = [
+      ["FMV_PROJECT_SETTINGS", "WALLET_JSON", "VARCHAR2(1000)"],
+      ["FMV_PROJECT_SETTINGS", "BUTTON_LAYOUT_JSON", "CLOB"],
+      ["FMV_NODES", "MONEY_DELTA", "NUMBER(15,0)"],
+    ];
+    for (const [table, column, type] of columns) {
+      const existing = await connection.execute(
+        "SELECT 1 FROM USER_TAB_COLUMNS WHERE TABLE_NAME = :tableName AND COLUMN_NAME = :columnName",
+        { tableName: table, columnName: column }
+      );
+      if (!existing.rows.length) {
+        try { await connection.execute("ALTER TABLE " + table + " ADD (" + column + " " + type + ")"); }
+        catch (error) { if (error.errorNum !== 1430) throw error; }
+      }
+    }
     await connection.execute("DELETE FROM FMV_PROJECTS WHERE PROJECT_ID = :projectId", { projectId });
 
     await connection.execute(
@@ -151,8 +167,8 @@ async function main() {
 
     await connection.execute(
       `INSERT INTO FMV_PROJECT_SETTINGS
-         (PROJECT_ID, ENTRY_NODE_ID, RESOLUTION, FPS, ASPECT, LOCALE, AUTOSAVE)
-       VALUES (:projectId, :entry, :resolution, :fps, :aspect, :locale, 1)`,
+         (PROJECT_ID, ENTRY_NODE_ID, RESOLUTION, FPS, ASPECT, LOCALE, AUTOSAVE, WALLET_JSON, BUTTON_LAYOUT_JSON)
+       VALUES (:projectId, :entry, :resolution, :fps, :aspect, :locale, 1, :wallet, :buttonLayout)`,
       {
         projectId,
         entry: text(project.meta?.settings?.entry),
@@ -160,6 +176,11 @@ async function main() {
         fps: num(project.meta?.settings?.fps, 24),
         aspect: text(project.meta?.settings?.aspect),
         locale: text(project.meta?.settings?.locale),
+        wallet: project.meta?.settings?.wallet ? JSON.stringify(project.meta.settings.wallet) : null,
+        buttonLayout: {
+          type: oracledb.CLOB,
+          val: project.meta?.settings?.buttonLayout ? JSON.stringify(project.meta.settings.buttonLayout) : null,
+        },
       }
     );
 
@@ -254,12 +275,13 @@ async function main() {
       const nodeType = ["scene", "choice", "ending", "if", "switch", "branch_end"].includes(node.type) ? node.type : "scene";
       await connection.execute(
         `INSERT INTO FMV_NODES
-           (NODE_ID, PROJECT_ID, NODE_TYPE, NODE_CODE, TITLE, SORT_ORDER, CREATED_AT, UPDATED_AT)
-         VALUES (:id, :projectId, :nodeType, :code, :title, :orderNo, :createdAt, :updatedAt)`,
+           (NODE_ID, PROJECT_ID, NODE_TYPE, NODE_CODE, TITLE, SORT_ORDER, CREATED_AT, UPDATED_AT, MONEY_DELTA)
+         VALUES (:id, :projectId, :nodeType, :code, :title, :orderNo, :createdAt, :updatedAt, :moneyDelta)`,
         {
           id: nodeId,
           projectId,
           nodeType,
+          moneyDelta: nodeType === "scene" ? Math.trunc(num(node.moneyDelta, 0)) : null,
           code: text(node.code),
           title: text(node.title) || "",
           orderNo: index,

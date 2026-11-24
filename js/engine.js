@@ -89,6 +89,9 @@
       (this.story.fields || []).forEach((field) => {
         flags[field.id] = field.default != null ? field.default : field.type === "number" ? 0 : field.type === "boolean" ? false : "";
       });
+      if (this.story.wallet || Object.values(this.story.nodes).some((node) => node.moneyDelta)) {
+        flags.money = Number(this.story.wallet?.initial) || 0;
+      }
       return flags;
     }
 
@@ -452,6 +455,12 @@
         return;
       }
 
+      if (this.node.type === "scene" && this.node.moneyDelta) {
+        const delta = this.node.moneyDelta;
+        const balance = Number(this.state.flags.money ?? this.story.wallet?.initial ?? 0) + delta;
+        this.state.flags.money = balance;
+        this.emit("money", { delta, balance });
+      }
       const next = L.resolveNext(this.node.next, this.state.flags);
       if (next) this.playNode(next);
       else this.emit("deadend", { node: this.node });
