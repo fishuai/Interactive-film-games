@@ -7,7 +7,7 @@
     dialog.className = "layout-editor";
     dialog.innerHTML = '<header><h2>Demo 页面布局</h2><button type="button" data-close>关闭</button></header>' +
       '<label class="layout-page">页面<select data-page class="select"></select></label>' +
-      '<div class="layout-editor-body"><div class="layout-phone"><iframe title="Demo 竖屏预览（390 × 844）"></iframe></div><div class="layout-editor-controls">' +
+      '<div class="layout-editor-body"><div class="layout-preview-column"><div class="layout-phone"><iframe title="Demo 竖屏预览（390 × 844）"></iframe></div></div><div class="layout-editor-controls">' +
       '<label>按钮<select data-control class="select"></select></label>' +
       '<div class="layout-editor-fields">' +
       [["x", "横向位置（%）", 0, 100], ["y", "纵向位置（%）", 0, 100], ["width", "宽度（px）", 24, 390],
@@ -35,8 +35,8 @@
     let inputStep;
     const history = [];
     const phone = $(".layout-phone");
-    const fit = new ResizeObserver(() => {
-      frame.style.transform = "scale(" + phone.clientWidth / 390 + ")";
+    const fit = new ResizeObserver(([entry]) => {
+      frame.style.transform = "scale(" + entry.contentRect.width / 390 + ")";
     });
     fit.observe(phone);
 

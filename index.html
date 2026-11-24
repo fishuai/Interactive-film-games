@@ -50,24 +50,24 @@
           <button class="nav-item" data-action="continue" id="btn-continue">
             <span class="nav-no">01</span>
             <span class="nav-body">
-              <span class="nav-label">继续游戏</span>
+              <span class="nav-label">继续</span>
               <span class="nav-note" id="continue-note">尚无存档</span>
             </span>
             <span class="nav-arrow">→</span>
           </button>
           <button class="nav-item" data-action="new">
             <span class="nav-no">02</span>
-            <span class="nav-body"><span class="nav-label">新游戏</span><span class="nav-note">从第一个节点开始</span></span>
+            <span class="nav-body"><span class="nav-label">开始</span><span class="nav-note">从第一个节点开始</span></span>
             <span class="nav-arrow">→</span>
           </button>
           <button class="nav-item" data-action="load">
             <span class="nav-no">03</span>
-            <span class="nav-body"><span class="nav-label">读取存档</span><span class="nav-note" id="load-note">六个手动存档位</span></span>
+            <span class="nav-body"><span class="nav-label">存档</span><span class="nav-note" id="load-note">六个手动存档位</span></span>
             <span class="nav-arrow">→</span>
           </button>
           <button class="nav-item" data-action="gallery">
             <span class="nav-no">04</span>
-            <span class="nav-body"><span class="nav-label">回忆图鉴</span><span class="nav-note" id="gallery-note">结局 · 影像 · 数据</span></span>
+            <span class="nav-body"><span class="nav-label">图鉴</span><span class="nav-note" id="gallery-note">结局 · 影像 · 数据</span></span>
             <span class="nav-arrow">→</span>
           </button>
           <button class="nav-item" data-action="settings">
@@ -101,7 +101,9 @@
       <div class="stage-vignette" aria-hidden="true"></div>
       <div class="stage-grain" aria-hidden="true"></div>
 
-      <output class="wallet-notice" id="wallet-notice" aria-live="polite" hidden></output>
+      <output class="wallet-notice wallet-balance" id="wallet-notice" aria-label="拥有金额" aria-live="polite" hidden></output>
+      <output class="wallet-notice" id="wallet-gain" aria-label="增加金额" hidden></output>
+      <output class="wallet-notice" id="wallet-loss" aria-label="减少金额" hidden></output>
       <header class="hud-top">
         <div class="chapter-chip">
           <span id="chapter-kicker">第一章</span>
@@ -110,9 +112,6 @@
         <div class="hud-right">
           <span class="autosave" id="autosave">自动存档</span>
           <span class="debug-badge" id="debug-badge" hidden></span>
-          <button class="round-btn" data-action="pause" aria-label="暂停菜单" title="暂停菜单 (Esc)">
-            <span class="pause-icon"><i></i><i></i></span>
-          </button>
         </div>
       </header>
 
@@ -168,6 +167,9 @@
     </div>
   </section>
 
+  <button class="round-btn game-pause" type="button" data-game-pause data-action="pause" aria-label="暂停" title="暂停 (Esc)" hidden>
+    <span class="pause-icon"><i></i><i></i></span>
+  </button>
   <div class="modal-root" id="modal-root"></div>
   <div class="ending-root" id="ending-root" hidden></div>
   <button class="story-toggle" type="button" data-story-toggle aria-controls="deadend-root" aria-expanded="false" hidden>显示</button>
@@ -188,6 +190,7 @@
 <script src="js/engine.js"></script>
 <script src="js/activity-log.js"></script>
 <script src="js/button-layout.js"></script>
+<script src="js/wallet-ui.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

@@ -30,6 +30,8 @@
         playtime: 0,
         chapterId: null,
         startedAt: 0,
+        trail: [],
+        entries: Object.create(null),
       };
 
       this.node = null;
@@ -103,6 +105,7 @@
         playtime: 0,
         chapterId: null,
         trail: [],
+        entries: Object.create(null),
         startedAt: Date.now(),
       };
       this.auto = false;
@@ -115,6 +118,8 @@
       if (!snapshot || !snapshot.nodeId) return false;
       this.state.flags = L.clone(snapshot.flags || {});
       this.state.history = L.clone(snapshot.history || []);
+      this.state.trail = Array.isArray(snapshot.trail) ? snapshot.trail.filter((id) => Object.hasOwn(this.story.nodes, id)) : [];
+      this.state.entries = Object.assign(Object.create(null), snapshot.entries || {});
       this.state.playtime = Number(snapshot.playtime) || 0;
       this.state.chapterId = snapshot.chapter || null;
       this.auto = false;
@@ -122,6 +127,14 @@
       this.playNode(snapshot.nodeId, {
         resume: { lineIndex: snapshot.lineIndex, time: snapshot.time },
       });
+      return true;
+    }
+
+    jumpToVisited(id) {
+      if (!this.state.trail.includes(id) || !Object.hasOwn(this.story.nodes, id)) return false;
+      const entry = this.state.entries[id];
+      if (entry) this.state.flags = L.clone(entry);
+      this.playNode(id);
       return true;
     }
 
@@ -142,6 +155,9 @@
       this.state.nodeId = id;
       if (!this.state.trail) this.state.trail = [];
       if (!this.state.trail.includes(id)) this.state.trail.push(id);
+      if (!opts.resume || !Object.hasOwn(this.state.entries, id)) {
+        this.state.entries[id] = L.clone(this.state.flags);
+      }
       this.node = node;
       this.lines = L.sortedLines(node);
       this.lineIndex = -1;
@@ -630,6 +646,8 @@
         time: this.localTime(),
         flags: L.clone(this.state.flags),
         history: this.state.history.slice(-180),
+        trail: this.state.trail.slice(),
+        entries: L.clone(this.state.entries),
         playtime: Math.round(this.state.playtime),
         chapter: this.state.chapterId || null,
         chapterTitle: chapter ? chapter.title : "",

@@ -34,32 +34,6 @@
   const cssUrl = (value) => String(value || "").replace(/["\\\n]/g, "");
 
   const storage = window.FMVStorage.createStorage(story.id + (previewPage ? ".layout-preview" : ""));
-  const VISITED_KEY = "fmv.visited.sceneIds.v2";
-  let visitedScenes = new Set();
-  try {
-    const saved = JSON.parse(localStorage.getItem(VISITED_KEY) || "[]");
-    if (Array.isArray(saved)) visitedScenes = new Set(saved);
-  } catch (_) {}
-  try {
-    const seenNodes = (storage.getMeta() || {}).nodes || {};
-    Object.keys(seenNodes).forEach((id) => {
-      const node = story.nodes[id];
-      if (node && node.type === "scene") visitedScenes.add(id);
-    });
-  } catch (_) {}
-
-  function saveVisitedScenes() {
-    try {
-      localStorage.setItem(VISITED_KEY, JSON.stringify([...visitedScenes]));
-    } catch (_) {}
-  }
-
-  function markVisited(id) {
-    const node = story.nodes[id];
-    if (!node || node.type !== "scene" || visitedScenes.has(id)) return;
-    visitedScenes.add(id);
-    saveVisitedScenes();
-  }
   let settings = storage.getSettings();
   const audio = new window.FMV.AudioBus();
   audio.apply(settings);
@@ -175,7 +149,10 @@
     if (page === "play") showPlayerControls(false);
     else if (page === "tree") {
       const scene = Object.values(story.nodes).filter((node) => node.type === "scene").at(-1);
-      if (scene) engine.state.nodeId = scene.id;
+      if (scene) {
+        engine.state.nodeId = scene.id;
+        engine.state.trail = storyPathTo(scene.id);
+      }
       showStoryTree(engine.state.nodeId);
     } else if (page === "choice") {
       const choice = Object.values(story.nodes).find((node) => node.type === "choice");
@@ -255,6 +232,7 @@
   function setScreen(name) {
     currentScreen = name;
     el.app.dataset.screen = name;
+    $("[data-game-pause]").hidden = name !== "game";
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     const menuOn = name === "menu";
     const gameOn = name === "game";
@@ -452,50 +430,56 @@
     }
   }
 
-  let walletAnimation;
+  let walletAnimations = [];
+  let walletCount;
   function showWalletNotice({ delta, balance }) {
-    const notice = $("#wallet-notice");
-    const config = story.wallet || {};
-    const [vertical, horizontal] = (["top-right", "top-left", "bottom-right", "bottom-left"].includes(config.position)
-      ? config.position : "bottom-right").split("-");
-    if (Number.isFinite(config.x) && Number.isFinite(config.y)) {
-      const x = Math.max(0, Math.min(100, config.x));
-      const y = Math.max(0, Math.min(100, config.y));
-      notice.style.left = x + "%";
-      notice.style.top = y + "%";
-      notice.style.transform = "translate(-" + x + "%, -" + y + "%)";
-    } else {
-      const inset = Number(config.inset ?? 16) + "px";
-      notice.style.setProperty(vertical, inset);
-      notice.style.setProperty(horizontal, inset);
-    }
-    notice.style.backgroundColor = config.background || "#252526";
-    notice.style.color = config.text || "#ffffff";
-    notice.style.borderColor = config.border || "#606060";
-    notice.style.borderRadius = Number(config.radius ?? 8) + "px";
-    notice.style.fontSize = Number(config.fontSize ?? 18) + "px";
-    notice.textContent = (delta > 0 ? "+" : "−") + "¥" + Math.abs(delta).toLocaleString("zh-CN") +
-      " · 余额 ¥" + balance.toLocaleString("zh-CN");
-    notice.hidden = false;
-    walletAnimation?.cancel();
-    const fadeIn = Number(config.fadeIn ?? 180);
-    const hold = Number(config.hold ?? 1200);
-    const fadeOut = Number(config.fadeOut ?? 250);
+    walletAnimations.forEach((animation) => animation.cancel());
+    cancelAnimationFrame(walletCount);
+    const wallet = story.wallet || {};
+    const balanceLine = $("#wallet-notice");
+    const gain = $("#wallet-gain");
+    const loss = $("#wallet-loss");
+    const change = delta > 0 ? gain : loss;
+    gain.hidden = loss.hidden = true;
+    window.FMVWallet.paint(balanceLine, wallet, "balance");
+    window.FMVWallet.paint(change, wallet, delta > 0 ? "gain" : "loss");
+    const format = (value) => value.toLocaleString("zh-CN");
+    const before = balance - delta;
+    balanceLine.textContent = "¥" + format(before);
+    change.textContent = (delta > 0 ? "+" : "−") + format(Math.abs(delta));
+    balanceLine.hidden = change.hidden = false;
+    const fadeIn = Math.max(0, Number(wallet.fadeIn ?? 180));
+    const hold = Math.max(0, Number(wallet.hold ?? 1200));
+    const fadeOut = Math.max(0, Number(wallet.fadeOut ?? 250));
     const total = Math.max(1, fadeIn + hold + fadeOut);
-    walletAnimation = notice.animate([
+    const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const duration = reducedMotion ? 0 : Math.min(380, total);
+    const start = performance.now();
+    function count(now) {
+      const progress = duration ? Math.min(1, (now - start) / duration) : 1;
+      balanceLine.textContent = "¥" + format(Math.round(before + delta * progress));
+      if (progress < 1) walletCount = requestAnimationFrame(count);
+    }
+    walletCount = requestAnimationFrame(count);
+    const balanceAnimation = balanceLine.animate([
       { opacity: 0, offset: 0 },
       { opacity: 1, offset: fadeIn / total },
       { opacity: 1, offset: (fadeIn + hold) / total },
       { opacity: 0, offset: 1 },
     ], total);
-    walletAnimation.onfinish = () => { notice.hidden = true; };
+    const changeAnimation = change.animate([
+      { opacity: 1, translate: "0 0" },
+      { opacity: 0, translate: reducedMotion ? "0 0" : delta > 0 ? "0 -24px" : "0 24px" },
+    ], total);
+    balanceAnimation.onfinish = () => { balanceLine.hidden = true; };
+    changeAnimation.onfinish = () => { change.hidden = true; };
+    walletAnimations = [balanceAnimation, changeAnimation];
   }
 
   function onNode(data) {
     clearTimeout(storyTreeTimer);
     $("[data-story-toggle]").hidden = true;
     const node = data.node;
-    markVisited(node.id);
     if (el.deadendRoot) el.deadendRoot.hidden = true;
     ui.storyTreeExpanded = false;
     ui.storyTreeTarget = null;
@@ -616,6 +600,7 @@
   function storyNodeTargets(node) {
     const targets = [];
     if (typeof node.next === "string") targets.push(node.next);
+    else if (node.next?.to) targets.push(node.next.to);
     if (Array.isArray(node.next)) node.next.forEach((route) => route.to && targets.push(route.to));
     ((node.choice && node.choice.options) || node.options || []).forEach((option) => option.next && targets.push(option.next));
     if (node.returnTo) targets.push(node.returnTo);
@@ -623,42 +608,42 @@
   }
 
   function storySceneGraphFor() {
-    const currentId = engine && engine.state.nodeId;
-    const currentPath = currentId ? storyPathTo(currentId) : [];
-    currentPath.forEach((id) => {
-      const node = story.nodes[id];
-      if (node && node.type === "scene") visitedScenes.add(id);
-    });
-    markVisited(currentId);
-    saveVisitedScenes();
-    const visited = new Set(visitedScenes);
-    const scenes = [...visitedScenes].filter((id) => story.nodes[id] && story.nodes[id].type === "scene");
-    if (!scenes.length) return { scenes: [], edges: [], start: null, depth: new Map() };
-
+    const visited = new Set(engine?.state.trail || []);
+    const isScene = (id) => ["scene", "ending", "branch_end"].includes(story.nodes[id]?.type);
+    const scenes = [...visited].filter(isScene);
+    const locked = new Map();
     const edges = [];
-    const collect = (startScene) => {
-      const found = [];
-      const seen = new Set();
-      const walk = (id) => {
-        if (!id || seen.has(id)) return;
+    const addEdge = (from, to) => {
+      if (from !== to && !edges.some((edge) => edge.from === from && edge.to === to)) edges.push({ from, to });
+    };
+    for (const from of scenes) {
+      const seen = new Set([from]);
+      function walk(id) {
+        if (!id || seen.has(id) || !visited.has(id)) return;
         seen.add(id);
-        const node = story.nodes[id];
-        if (!node) return;
-        if (node.type === "scene" || node.type === "ending" || node.type === "branch_end") {
-          if (node.type === "scene" && visited.has(id) && id !== startScene) found.push(id);
+        if (isScene(id)) {
+          addEdge(from, id);
           return;
         }
-        storyNodeTargets(node).forEach(walk);
-      };
-      const node = story.nodes[startScene];
-      if (node) storyNodeTargets(node).forEach(walk);
-      return found;
-    };
-    scenes.forEach((id) => {
-      collect(id).forEach((to) => {
-        if (!edges.some((edge) => edge.from === id && edge.to === to)) edges.push({ from: id, to });
-      });
-    });
+        const node = story.nodes[id];
+        if (!node) return;
+        if (node.type === "choice") {
+          (node.options || []).forEach((option, index) => {
+            if (visited.has(option.next)) walk(option.next);
+            else if (option.next) {
+              const key = "locked:" + id + ":" + index;
+              locked.set(key, option.text || "未选路线");
+              addEdge(from, key);
+            }
+          });
+        } else {
+          storyNodeTargets(node).forEach(walk);
+        }
+      }
+      storyNodeTargets(story.nodes[from]).forEach(walk);
+    }
+    scenes.push(...locked.keys());
+    if (!scenes.length) return { scenes, edges, locked, depth: new Map() };
 
     const start = (story.start && story.nodes[story.start] && story.nodes[story.start].type === "scene")
       ? story.start
@@ -681,9 +666,9 @@
       const da = depth.get(a) || 0;
       const db = depth.get(b) || 0;
       if (da !== db) return da - db;
-      return (story.nodes[a].sceneTitle || a).localeCompare(story.nodes[b].sceneTitle || b);
+      return (story.nodes[a]?.sceneTitle || a).localeCompare(story.nodes[b]?.sceneTitle || b);
     });
-    return { scenes: ordered, edges, start, depth };
+    return { scenes: ordered, edges, start, depth, locked };
   }
 
   let storyTreeTimer;
@@ -708,10 +693,7 @@
   function renderStoryTree() {
     if (!el.deadendRoot) return;
     const graph = storySceneGraphFor();
-    const currentPath = storyPathTo(engine && engine.state.nodeId);
-    const currentSceneId = [...currentPath].reverse().find((id) => story.nodes[id] && story.nodes[id].type === "scene");
-    const currentDepth = currentSceneId != null ? graph.depth.get(currentSceneId) : null;
-    const all = graph.scenes.filter((id) => currentDepth == null || (graph.depth.get(id) || 0) <= currentDepth);
+    const all = graph.scenes;
     const maxDepth = all.length ? Math.max(...all.map((id) => graph.depth.get(id) || 0)) : 0;
     const firstVisibleDepth = ui.storyTreeExpanded ? 0 : Math.max(0, maxDepth - 2);
     const visibleIds = all.filter((id) => (graph.depth.get(id) || 0) >= firstVisibleDepth);
@@ -759,19 +741,19 @@
     const nodesHtml = visibleIds.map((id) => {
       const node = story.nodes[id];
       const pos = positions.get(id);
+      const locked = graph.locked.has(id);
       const current = id === currentNode;
-      return '<button class="story-node' + (current ? " is-current" : "") + '" type="button" data-story-jump="' + esc(id) + '" style="left:' + pos.x + "px;top:" + pos.y + "px;width:" + cardW + "px;height:" + cardH + 'px">' +
-        '<span class="story-node-index">' + (current ? "CURRENT · SCENE" : "SCENE") + "</span><b>" + esc(node.sceneTitle || id) + "</b><small>" + esc(id) + "</small></button>";
+      const label = locked ? graph.locked.get(id) : node.sceneTitle || "剧情节点";
+      return '<button class="story-node' + (current ? " is-current" : "") + (locked ? " is-locked" : "") + '" type="button"' +
+        (locked ? ' disabled' : ' data-story-jump="' + esc(id) + '"') + ' style="left:' + pos.x + "px;top:" + pos.y +
+        "px;width:" + cardW + "px;height:" + cardH + 'px"><b>' + esc(label) + "</b></button>";
     }).join("");
     const more = !ui.storyTreeExpanded && all.length > 3
-      ? '<button class="story-tree-more" type="button" data-story-expand>显示全部 ' + all.length + ' 个已抵达节点</button>'
+      ? '<button class="story-tree-more" type="button" data-story-expand>显示全部</button>'
       : "";
     const ending = ui.storyTreeEnding;
     el.deadendRoot.innerHTML =
-      '<div class="deadend-card story-tree-card"><p class="deadend-kicker">' + (ending ? "ENDING" : "BRANCH END") + "</p>" +
-      '<h2>' + esc(ending ? ending.title : "已抵达的剧情树") + "</h2>" +
-      (ending ? '<p class="story-tree-hint">' + esc(ending.desc || "") + "</p>" : "") +
-      '<p class="story-tree-hint">从左到右是时间轴；同一时间的不同分支自上而下排列。默认显示最近 3 个节点；点击节点回到那里。</p>' +
+      '<div class="deadend-card story-tree-card"><h2>已抵达的剧情树</h2>' +
       '<div class="story-tree-canvas" style="width:' + width + "px;height:" + height + 'px">' +
       '<svg class="story-tree-edges" width="' + width + '" height="' + height + '">' + edgeHtml + "</svg>" +
       nodesHtml + "</div>" + more +
@@ -789,11 +771,11 @@
   }
 
   function jumpFromStoryTree(id) {
-    if (!id || !engine) return;
+    if (!id || !engine || !engine.state.trail.includes(id)) return;
     ui.storyTreeExpanded = false;
     if (el.deadendRoot) el.deadendRoot.hidden = true;
     hideEnding();
-    engine.playNode(id);
+    engine.jumpToVisited(id);
   }
 
   function storyPointsTo(node, targetId) {
@@ -2068,10 +2050,10 @@
   // ================================================================= pause
 
   function openPause() {
-    if (!engine || !engine.node || endingOpen) return;
+    if (!engine || !engine.node) return;
     hidePlayerControls();
     engine.pause();
-    ui.resumeAfterModal = true;
+    ui.resumeAfterModal = !engine.finishedNode;
     openModal({
       kicker: "PAUSED",
       title: "暂停",

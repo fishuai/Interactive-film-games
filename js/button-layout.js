@@ -3,9 +3,9 @@
 
   const pages = {
     menu: ["主菜单", "#screen-menu button"],
-    play: ["播放", "#screen-game button"],
+    play: ["播放", "#screen-game button, [data-game-pause]"],
     choice: ["剧情选项", "#choice-layer button"],
-    tree: ["抵达叶子", "#deadend-root button, [data-story-toggle]"],
+    tree: ["抵达叶子", "#deadend-root button, [data-story-toggle], [data-game-pause]"],
     ending: ["结局", "#ending-root button"],
     pause: ["暂停", ".modal button"],
     save: ["存档", ".modal button"],
@@ -20,7 +20,7 @@
     "data-story-toggle", "data-story-expand", "data-story-ending-title"];
   const bounded = (value, fallback, min, max) => Number.isFinite(value)
     ? Math.max(min, Math.min(max, value)) : fallback;
-  const box = (button) => button.closest(".modal")?.querySelector(".modal-head h2")?.textContent ||
+  const box = (button) => button.hasAttribute("data-game-pause") ? "screen-game" : button.closest(".modal")?.querySelector(".modal-head h2")?.textContent ||
     button.closest("#deadend-root, #ending-root, #screen-menu, #screen-game")?.id || "app";
 
   function keyFor(button, indices) {

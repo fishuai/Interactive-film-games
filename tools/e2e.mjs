@@ -21,7 +21,7 @@ const project = {
       { text: "右侧路线", target: "right" },
     ] } },
     { id: "left", type: "scene", code: "B", chapter: "chapter", in: 0, out: 2 },
-    { id: "right", type: "scene", code: "C", chapter: "chapter", in: 0, out: 2 },
+    { id: "right", type: "scene", code: "C", chapter: "chapter", in: 0, out: 2, moneyDelta: 900 },
   ],
 };
 const story = DemoBuild.buildStory(project);
@@ -66,12 +66,27 @@ try {
   await page.keyboard.press("ArrowRight");
   await page.click('[form="wallet-settings"]');
   await page.waitForFunction(() =>
-    JSON.parse(localStorage.getItem("fmv.editor.project.v1")).meta.settings.wallet.x === 5);
+    JSON.parse(localStorage.getItem("fmv.editor.project.v1")).meta.settings.wallet.lines.balance.x === 5);
   assert.ok(await page.$(".layout-editor[open]"));
   assert.equal(await page.$eval(".layout-editor [data-page]", select => select.value), "wallet");
   await page.select(".layout-editor [data-page]", "tree");
   await page.waitForFunction(() => document.querySelector(".layout-editor [data-control]")?.value.includes("data-story-toggle"));
   const preview = await (await page.$(".layout-editor iframe")).contentFrame();
+  for (const height of [900, 600]) {
+    await page.setViewport({ width: 1440, height, isMobile: true, hasTouch: true });
+    await page.waitForFunction(() => {
+      const dialog = document.querySelector(".layout-editor");
+      const phone = dialog.querySelector(".layout-phone").getBoundingClientRect();
+      const iframe = dialog.querySelector("iframe").getBoundingClientRect();
+      const settings = dialog.querySelector(".layout-editor-controls");
+      return phone.width > 0 && phone.right < settings.getBoundingClientRect().left &&
+        Math.abs(iframe.height - phone.height) < 2 &&
+        iframe.top >= 0 && iframe.bottom <= innerHeight &&
+        dialog.scrollHeight <= dialog.clientHeight + 1 &&
+        settings.scrollHeight <= settings.clientHeight + 1;
+    }, { timeout: 5000 });
+  }
+
   assert.ok(await preview.$("#deadend-root:not([hidden])"));
   await page.locator('.layout-editor [name="x"]').fill("60");
   await page.locator('.layout-editor [name="y"]').fill("20");
@@ -119,7 +134,8 @@ try {
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "start");
   await page.evaluate(() => window.__FMV__.engine().finishNode());
   await page.waitForSelector("#wallet-notice", { visible: true });
-  assert.match(await page.$eval("#wallet-notice", notice => notice.textContent), /−¥25.*¥75/);
+  assert.equal(await page.$eval("#wallet-loss", notice => notice.textContent), "−25");
+  await page.waitForFunction(() => document.querySelector("#wallet-notice").textContent === "¥75");
   assert.equal(await page.evaluate(() => window.__FMV__.engine().state.flags.money), 75);
   assert.equal(await page.$eval("#wallet-notice", notice => notice.style.left), "5%");
   assert.equal(await page.$("[data-open-activity]"), null);
@@ -128,7 +144,13 @@ try {
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
   await page.evaluate(() => window.__FMV__.engine().finishNode());
   assert.equal(await page.$eval("#deadend-root", root => root.hidden), true);
+  assert.equal(await page.$eval("#wallet-gain", notice => notice.textContent), "+900");
+  await page.waitForFunction(() => document.querySelector("#wallet-notice").textContent === "¥975");
   await page.waitForSelector("#deadend-root", { visible: true });
+  assert.deepEqual(await page.$eval(".story-node.is-locked", node => [node.textContent, node.disabled, node.hasAttribute("data-story-jump")]), ["左侧路线", true, false]);
+  await page.tap("[data-game-pause]");
+  await page.waitForSelector('.modal [data-pause="resume"]', { visible: true });
+  await page.tap('.modal [data-pause="resume"]');
   const toggle = "[data-story-toggle]";
   await page.waitForFunction(() => document.querySelector("[data-story-toggle]").style.opacity === "0.75");
   const bounds = await page.$eval(toggle, button => button.getBoundingClientRect().toJSON());
@@ -150,6 +172,10 @@ try {
   assert.ok(Math.abs(frame.width / frame.height - 9 / 16) < 0.01);
   assert.ok(Math.abs(frame.left - (1440 - frame.width) / 2) < 2);
   assert.equal(overlay.width, frame.width);
+  assert.equal(await page.evaluate(() => window.__FMV__.engine().snapshot().trail.includes("right")), true);
+  await page.click('[data-story-jump="start"]');
+  await page.waitForFunction(() => window.__FMV__.engine().state.nodeId === "start");
+  assert.equal(await page.evaluate(() => window.__FMV__.engine().state.flags.money), 100);
   assert.deepEqual(errors, []);
   console.log("✓ 手机竖屏试玩从当前工程启动，可选择分支并在无后继场景结束");
 } finally {

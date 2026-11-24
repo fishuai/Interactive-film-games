@@ -2366,72 +2366,108 @@
   }
 
   function mountWalletSettings(container, reportStatus) {
+    const { names, line, paint } = window.FMVWallet;
     const wallet = P.meta.settings.wallet || {};
+    const lines = Object.fromEntries(Object.keys(names).map((key) => [key, line(wallet, key)]));
     const number = (key, label, value, min, max) =>
       '<label class="field">' + label + '<input class="input" name="' + key + '" type="number" required min="' +
-      min + '" max="' + max + '" value="' + esc(wallet[key] ?? value) + '"></label>';
+      min + '" max="' + max + '" value="' + esc(value) + '"></label>';
     const color = (key, label, value) =>
-      '<label class="field">' + label + '<input name="' + key + '" type="color" value="' + esc(wallet[key] || value) + '"></label>';
-    container.innerHTML = '<form id="wallet-settings" class="wallet-editor"><div><div class="wallet-preview" aria-label="9:16 竖屏预览">' +
-        '<button type="button" class="wallet-preview-badge" aria-label="金额框，使用方向键移动">+¥25 · 余额 ¥125</button></div>' +
-        '<p class="setting-hint">拖动金额框定位，也可使用方向键微调。</p></div><div class="field-row">' +
-        number("initial", "初始金额", 0, -999999999, 999999999) +
-        number("fontSize", "字号（px）", 18, 12, 42) + number("radius", "圆角（px）", 8, 0, 40) +
-        number("fadeIn", "淡入（毫秒）", 180, 0, 5000) + number("hold", "停留（毫秒）", 1200, 0, 10000) +
-        number("fadeOut", "淡出（毫秒）", 250, 0, 5000) +
-        color("background", "底框颜色", "#252526") + color("text", "文字颜色", "#ffffff") + color("border", "边框颜色", "#606060") +
-        '<button class="build-btn" type="submit" form="wallet-settings">保存金额设置</button></div></form>';
+      '<label class="field">' + label + '<input name="' + key + '" type="color" value="' + esc(value) + '"></label>';
+    container.innerHTML = '<form id="wallet-settings" class="wallet-editor"><div class="layout-preview-column">' +
+      '<div class="wallet-preview" aria-label="竖屏金额预览">' +
+      Object.entries(names).map(([key, item]) =>
+        '<button type="button" class="wallet-preview-badge wallet-' + key + '" data-wallet-line="' + key +
+        '" aria-label="' + item.label + '">' + item.example + "</button>").join("") +
+      '</div></div><div class="layout-editor-controls"><p class="setting-hint">选择一行，拖动或用方向键调整位置。</p>' +
+      '<label class="field">金额行<select class="select" name="line">' +
+      Object.entries(names).map(([key, item]) => '<option value="' + key + '">' + item.label + '</option>').join("") +
+      '</select></label><div class="field-row"><label class="field">字体<select class="select" name="font">' +
+      '<option value="sans">无衬线</option><option value="mono">等宽</option><option value="serif">衬线</option></select></label>' +
+      number("fontSize", "字号", 18, 12, 42) + color("text", "文字颜色", "#ffffff") +
+      number("initial", "初始金额", wallet.initial ?? 0, -999999999, 999999999) +
+      number("radius", "余额框圆角", wallet.radius ?? 8, 0, 40) +
+      number("fadeIn", "淡入（毫秒）", wallet.fadeIn ?? 180, 0, 5000) +
+      number("hold", "停留（毫秒）", wallet.hold ?? 1200, 0, 10000) +
+      number("fadeOut", "淡出（毫秒）", wallet.fadeOut ?? 250, 0, 5000) +
+      color("background", "余额框底色", wallet.background || "#252526") +
+      color("border", "余额框边框", wallet.border || "#606060") +
+      '</div><div class="layout-editor-actions"><button class="build-btn" type="submit" form="wallet-settings">保存金额设置</button></div></div></form>';
     const form = $("#wallet-settings", container);
     const screen = $(".wallet-preview", form);
-    const badge = $(".wallet-preview-badge", screen);
-    const position = wallet.position || "bottom-right";
-    let x = wallet.x ?? (position.endsWith("left") ? 4 : 96);
-    let y = wallet.y ?? (position.startsWith("top") ? 4 : 96);
-    const clamp = (value) => Math.max(0, Math.min(100, Math.round(value * 10) / 10));
-    const move = (nextX, nextY) => {
-      x = clamp(nextX);
-      y = clamp(nextY);
-      badge.style.left = x + "%";
-      badge.style.top = y + "%";
-      badge.style.transform = "translate(-" + x + "%, -" + y + "%)";
+    const badges = $$("[data-wallet-line]", screen);
+    const common = () => ({
+      initial: Number(form.elements.initial.value),
+      radius: Number(form.elements.radius.value),
+      fadeIn: Number(form.elements.fadeIn.value),
+      hold: Number(form.elements.hold.value),
+      fadeOut: Number(form.elements.fadeOut.value),
+      background: form.elements.background.value,
+      border: form.elements.border.value,
+    });
+    const render = () => {
+      const config = { ...common(), lines };
+      for (const badge of badges) {
+        const key = badge.dataset.walletLine;
+        paint(badge, config, key, screen.clientWidth / 390);
+        badge.setAttribute("aria-pressed", String(key === form.elements.line.value));
+      }
     };
-    const updateStyle = () => {
-      badge.style.fontSize = form.elements.fontSize.value * 0.68 + "px";
-      badge.style.borderRadius = form.elements.radius.value + "px";
-      badge.style.backgroundColor = form.elements.background.value;
-      badge.style.borderColor = form.elements.border.value;
-      badge.style.color = form.elements.text.value;
+    const choose = (key) => {
+      form.elements.line.value = key;
+      form.elements.font.value = lines[key].font;
+      form.elements.fontSize.value = lines[key].fontSize;
+      form.elements.text.value = lines[key].text;
+      render();
     };
+    const move = (key, x, y) => {
+      const clamp = (value) => Math.max(0, Math.min(100, Math.round(value * 10) / 10));
+      lines[key].x = clamp(x);
+      lines[key].y = clamp(y);
+      render();
+    };
+
     let dragOffset;
-    badge.addEventListener("pointerdown", (event) => {
-      const box = badge.getBoundingClientRect();
-      dragOffset = { x: event.clientX - box.left, y: event.clientY - box.top };
-      badge.setPointerCapture(event.pointerId);
+    for (const badge of badges) {
+      const key = badge.dataset.walletLine;
+      badge.addEventListener("pointerdown", (event) => {
+        choose(key);
+        const box = badge.getBoundingClientRect();
+        dragOffset = { x: event.clientX - box.left, y: event.clientY - box.top };
+        badge.setPointerCapture(event.pointerId);
+      });
+      badge.addEventListener("pointermove", (event) => {
+        if (!badge.hasPointerCapture(event.pointerId)) return;
+        const box = screen.getBoundingClientRect();
+        move(key,
+          100 * (event.clientX - box.left - dragOffset.x) / Math.max(1, box.width - badge.offsetWidth),
+          100 * (event.clientY - box.top - dragOffset.y) / Math.max(1, box.height - badge.offsetHeight));
+      });
+      badge.addEventListener("keydown", (event) => {
+        const direction = { ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,-1], ArrowDown: [0,1] }[event.key];
+        if (!direction) return;
+        event.preventDefault();
+        event.stopPropagation();
+        choose(key);
+        move(key, lines[key].x + direction[0], lines[key].y + direction[1]);
+      });
+    }
+    form.elements.line.addEventListener("change", () => choose(form.elements.line.value));
+    form.addEventListener("input", (event) => {
+      const { name, value } = event.target;
+      const selected = lines[form.elements.line.value];
+      if (name === "font" || name === "text") selected[name] = value;
+      if (name === "fontSize" && event.target.validity.valid) selected.fontSize = Number(value);
+      render();
     });
-    badge.addEventListener("pointermove", (event) => {
-      if (!badge.hasPointerCapture(event.pointerId)) return;
-      const box = screen.getBoundingClientRect();
-      move(
-        100 * (event.clientX - box.left - dragOffset.x) / Math.max(1, box.width - badge.offsetWidth),
-        100 * (event.clientY - box.top - dragOffset.y) / Math.max(1, box.height - badge.offsetHeight)
-      );
-    });
-    badge.addEventListener("keydown", (event) => {
-      const direction = { ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,-1], ArrowDown: [0,1] }[event.key];
-      if (!direction) return;
-      event.preventDefault();
-      event.stopPropagation();
-      move(x + direction[0], y + direction[1]);
-    });
-    form.addEventListener("input", updateStyle);
-    move(x, y);
-    updateStyle();
+    const observer = new ResizeObserver(render);
+    observer.observe(screen);
+    container.closest("dialog").addEventListener("close", () => observer.disconnect(), { once: true });
+    choose("balance");
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      const settings = Object.fromEntries(new FormData(event.currentTarget));
-      for (const key of ["initial", "fontSize", "radius", "fadeIn", "hold", "fadeOut"]) settings[key] = Number(settings[key]);
       const previous = P.meta.settings.wallet;
-      P.meta.settings.wallet = { ...settings, x, y };
+      P.meta.settings.wallet = { ...common(), lines: structuredClone(lines) };
       if (!saveProject()) {
         P.meta.settings.wallet = previous;
         reportStatus("保存未完成，请检查本地存储空间。");
@@ -3032,6 +3068,7 @@
         "css/activity-log.css",
         "js/activity-log.js",
         "js/button-layout.js",
+        "js/wallet-ui.js",
         "css/style.css",
         "js/app.js",
         "js/audio.js",
