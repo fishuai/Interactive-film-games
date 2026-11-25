@@ -7,7 +7,7 @@
     dialog.className = "layout-editor";
     dialog.innerHTML = '<header><h2>Demo 页面布局</h2><button type="button" data-close>关闭</button></header>' +
       '<label class="layout-page">页面<select data-page class="select"></select></label>' +
-      '<div class="layout-editor-body"><div class="layout-preview-column"><div class="layout-phone"><iframe title="Demo 竖屏预览（390 × 844）"></iframe></div></div><div class="layout-editor-controls">' +
+      '<div class="layout-editor-body"><div class="layout-preview-column"><div class="layout-phone"><iframe title="Demo 竖屏预览（390 × 844）"></iframe><canvas class="layout-thumb-map" aria-hidden="true" hidden></canvas></div></div><div class="layout-editor-controls">' +
       '<label>按钮<select data-control class="select"></select></label>' +
       '<div class="layout-editor-fields">' +
       [["x", "横向位置（%）", 0, 100], ["y", "纵向位置（%）", 0, 100], ["width", "宽度（px）", 24, 390],
@@ -15,7 +15,11 @@
         '<label>' + label + '<input class="input" type="number" name="' + name + '" min="' + min +
         '" max="' + max + '" step="1"></label>').join("") +
       '</div><label>按钮背景图<input type="file" data-border accept="image/png,image/jpeg,image/webp"></label>' +
-      '<p class="setting-hint">拖动预览里的按钮定位。预览视口为 390 × 844，整体等比缩放。背景图建议使用透明 PNG。</p>' +
+      '<div class="layout-thumb-controls"><label><input type="checkbox" data-thumb-map> 显示拇指分区</label>' +
+      '<div class="layout-editor-fields"><label>持机手<select class="select" data-thumb-hand><option value="right">右手</option><option value="left">左手</option></select></label>' +
+      '<label>年龄档<select class="select" data-thumb-age><option value="adult">30–49 岁</option><option value="conservative" selected>50–60 岁</option></select></label></div>' +
+      '<p class="setting-hint" data-thumb-legend hidden><i class="thumb-good"></i> 高频舒适 <i class="thumb-effort"></i> 可操作 <i class="thumb-avoid"></i> 避免高频</p></div>' +
+      '<p class="setting-hint">拖动预览里的按钮定位。预览视口为 390 × 844，背景图建议使用透明 PNG。</p>' +
       '<div class="layout-editor-actions">' +
       '<button type="button" data-undo disabled>撤销修改</button><button type="button" data-reset>恢复该按钮默认</button><button type="button" data-save>保存布局</button></div></div></div>' +
       '<div data-wallet-panel hidden></div><p role="status" data-status></p>';
@@ -39,6 +43,17 @@
       frame.style.transform = "scale(" + entry.contentRect.width / 390 + ")";
     });
     fit.observe(phone);
+    const thumbMap = $(".layout-thumb-map");
+    const thumbHand = $("[data-thumb-hand]");
+    const thumbAge = $("[data-thumb-age]");
+    const thumbToggle = $("[data-thumb-map]");
+    const thumbLegend = $("[data-thumb-legend]");
+    function updateThumbPreview() {
+      app?.classList.toggle("thumb-left", thumbHand.value === "left");
+      thumbMap.hidden = thumbLegend.hidden = !thumbToggle.checked;
+      if (!thumbMap.hidden) window.FMVThumbZones.draw(thumbMap, thumbHand.value, thumbAge.value);
+    }
+    [thumbHand, thumbAge, thumbToggle].forEach((field) => field.addEventListener("change", updateThumbPreview));
 
     function remember(key) {
       history.push({ key, previous: layout[key] });
@@ -126,6 +141,7 @@
       }
       const documentApp = document.querySelector("#app");
       app = documentApp;
+      updateThumbPreview();
       preview.set(layout);
       controls = preview.controls(page.value);
       control.replaceChildren(...controls.map(({ key, button }) =>

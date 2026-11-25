@@ -21,6 +21,7 @@
     skipUnread: false,
     subtitleScale: 1.0,
     reduceMotion: false,
+    thumbHand: "right",
   };
 
   const SLOT_IDS = ["auto", 1, 2, 3, 4, 5, 6];

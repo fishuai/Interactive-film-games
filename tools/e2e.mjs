@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import puppeteer from "puppeteer-core";
 import DemoBuild from "../js/demo-build.js";
 import Logic from "../js/logic.js";
@@ -11,7 +12,9 @@ const chrome = process.env.CHROME_PATH || "C:/Program Files/Google/Chrome/Applic
 const project = {
   meta: { id: "test-project", title: "互动流程测试", settings: { entry: "start", wallet: { initial: 100, position: "bottom-left", hold: 3000 } } },
   chapters: [{ id: "chapter", title: "测试章节" }],
-  assets: [],
+  assets: ["引入片段", "路线甲", "路线乙"].map((name, index) => ({
+    id: "quick-video-" + index, type: "video", name, duration: 4, width: 1080, height: 1920,
+  })),
   fields: [{ id: "selected", label: "已选择", type: "number", default: 0 }],
   endings: [],
   nodes: [
@@ -24,6 +27,25 @@ const project = {
     { id: "right", type: "scene", code: "C", chapter: "chapter", in: 0, out: 2, moneyDelta: 900 },
   ],
 };
+const modelWindow = {};
+runInNewContext(readFileSync(new URL("../editor-prototype/js/thumb-zones.js", import.meta.url), "utf8"), { window: modelWindow });
+const { classify } = modelWindow.FMVThumbZones;
+assert.equal(classify(.68, .77, "right"), 2);
+assert.equal(classify(.32, .77, "left"), 2);
+assert.equal(classify(.14, .18), 0);
+assert.equal(classify(.83, .96), 0);
+
+async function controlCenters(page, selector) {
+  return page.$$eval(selector, (buttons) => {
+    const frame = document.querySelector("#app").getBoundingClientRect();
+    return buttons.map((button) => {
+      const box = button.getBoundingClientRect();
+      return [(box.left - frame.left + box.width / 2) / frame.width,
+        (box.top - frame.top + box.height / 2) / frame.height, box.height];
+    });
+  });
+}
+
 const story = DemoBuild.buildStory(project);
 assert.deepEqual(Logic.validateStory(story).errors, []);
 
@@ -72,6 +94,13 @@ try {
   await page.select(".layout-editor [data-page]", "tree");
   await page.waitForFunction(() => document.querySelector(".layout-editor [data-control]")?.value.includes("data-story-toggle"));
   const preview = await (await page.$(".layout-editor iframe")).contentFrame();
+  await page.click("[data-thumb-map]");
+  await page.waitForSelector(".layout-thumb-map", { visible: true });
+  await page.select("[data-thumb-hand]", "left");
+  assert.equal(await preview.$eval("#app", (app) => app.classList.contains("thumb-left")), true);
+  await page.select("[data-thumb-age]", "adult");
+  await page.select("[data-thumb-hand]", "right");
+  await page.click("[data-thumb-map]");
   for (const height of [900, 600]) {
     await page.setViewport({ width: 1440, height, isMobile: true, hasTouch: true });
     await page.waitForFunction(() => {
@@ -130,6 +159,12 @@ try {
   await page.goto(new URL("?local=1&snapshot=1", base).href);
   await page.waitForSelector("#screen-menu.is-active");
   assert.equal(await page.$eval(".title-cn", el => el.textContent), project.meta.title);
+  for (const [width, height] of [[360, 780], [390, 844], [430, 932]]) {
+    await page.setViewport({ width, height, isMobile: true, hasTouch: true });
+    const centers = await controlCenters(page, "#menu-nav button");
+    assert.ok(centers.every(([x, y, size]) => classify(x, y) === 2 && size >= 48), JSON.stringify(centers));
+  }
+  await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
   await page.tap('#menu-nav [data-action="new"]');
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "start");
   await page.evaluate(() => window.__FMV__.engine().finishNode());
@@ -140,6 +175,7 @@ try {
   assert.equal(await page.$eval("#wallet-notice", notice => notice.style.left), "5%");
   assert.equal(await page.$("[data-open-activity]"), null);
   await page.waitForSelector("#choice-list .choice-card", { visible: true });
+  assert.ok((await controlCenters(page, "#choice-list .choice-card")).every(([x, y, size]) => classify(x, y) === 2 && size >= 48));
   await page.tap("#choice-list .choice-card:nth-child(2)");
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
   await page.evaluate(() => window.__FMV__.engine().finishNode());
@@ -178,6 +214,82 @@ try {
   assert.equal(await page.evaluate(() => window.__FMV__.engine().state.flags.money), 100);
   assert.deepEqual(errors, []);
   console.log("✓ 手机竖屏试玩从当前工程启动，可选择分支并在无后继场景结束");
+  await page.goto(new URL("editor-prototype/", base).href);
+  await page.waitForSelector('.node-card[data-node="left"]');
+  await page.click('[data-action="quick-build"]');
+  await page.select('#quick-build [name="mode"]', "branch");
+  assert.equal(await page.$eval('#quick-build [value="build"]', button => button.disabled), true);
+  assert.equal(await page.$('#quick-build [name="attach"] option[value="start"]'), null);
+  await page.select('#quick-build [name="attach"]', "left");
+  for (const id of ["quick-video-0", "quick-video-2", "quick-video-1"]) {
+    await page.click('[data-quick-clip="' + id + '"]');
+  }
+  await page.click('#quick-build [value="build"]');
+  await page.waitForFunction(() =>
+    JSON.parse(localStorage.getItem("fmv.editor.project.v1")).nodes.length === 8);
+  const built = await page.evaluate(() => JSON.parse(localStorage.getItem("fmv.editor.project.v1")));
+  const generated = Object.fromEntries(built.nodes.map(node => [node.id, node]));
+  const lead = generated[generated.left.next];
+  const junction = generated[lead.next];
+  assert.equal(generated.start.next, "select");
+  assert.equal(built.meta.settings.entry, "start");
+  assert.equal(lead.clipId, "quick-video-0");
+  assert.deepEqual(junction.choice.options.map(option => generated[option.target].clipId), ["quick-video-2", "quick-video-1"]);
+  assert.deepEqual(Logic.validateStory(DemoBuild.buildStory(built)).errors, []);
+  await page.click('[data-action="quick-build"]');
+  await page.select('#quick-build [name="attach"]', "right");
+  await page.click('[data-quick-clip="quick-video-1"]');
+  await page.click('[data-quick-clip="quick-video-0"]');
+  await page.click('#quick-build [value="play"]');
+  await page.waitForSelector(".playtest-overlay");
+  await page.waitForFunction(() =>
+    JSON.parse(localStorage.getItem("fmv.editor.project.v1")).nodes.length === 10);
+  const linear = await page.evaluate(() => JSON.parse(localStorage.getItem("fmv.editor.project.v1")));
+  const byId = Object.fromEntries(linear.nodes.map(node => [node.id, node]));
+  const first = byId[byId.right.next];
+  assert.equal(first.clipId, "quick-video-1");
+  assert.equal(byId[first.next].clipId, "quick-video-0");
+  assert.deepEqual(errors, []);
+  await page.goto(new URL("editor-prototype/", base).href);
+  await page.waitForSelector('.node-card[data-node="start"]');
+  await page.click('[data-action="quick-build"]');
+  await page.$eval('#quick-build [name="media"]', async (input) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 80;
+    canvas.height = 160;
+    const context = canvas.getContext("2d");
+    const stream = canvas.captureStream(20);
+    const recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
+    const chunks = [];
+    const stopped = new Promise(resolve => recorder.onstop = resolve);
+    recorder.ondataavailable = event => chunks.push(event.data);
+    recorder.start();
+    for (let i = 0; i < 5; i++) {
+      context.fillStyle = i % 2 ? "#808080" : "#111111";
+      context.fillRect(0, 0, 80, 160);
+      await new Promise(resolve => setTimeout(resolve, 65));
+    }
+    recorder.stop();
+    await stopped;
+    stream.getTracks().forEach(track => track.stop());
+    const data = new DataTransfer();
+    data.items.add(new File(chunks, "quick-upload.webm", { type: "video/webm" }));
+    input.files = data.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll(".quick-video-row")).some(row =>
+      row.textContent.includes("quick-upload") && row.querySelector("input").checked));
+  await page.click('#quick-build [value="build"]');
+  await page.waitForFunction(() =>
+    JSON.parse(localStorage.getItem("fmv.editor.project.v1")).nodes.length === 5);
+  const imported = await page.evaluate(() => JSON.parse(localStorage.getItem("fmv.editor.project.v1")));
+  const uploaded = imported.assets.find(asset => asset.name === "quick-upload");
+  assert.ok(uploaded.local);
+  assert.equal(imported.nodes.at(-1).clipId, uploaded.id);
+  assert.equal(imported.nodes.find(node => node.id === "start").clipId ?? null, null);
+  assert.deepEqual(errors, []);
+  console.log("✓ 快速编排生成顺播和二选一分支，可直接导入视频、接入已有剧情并打开试玩");
 } finally {
   try { await browser?.close(); } finally { server?.kill(); }
 }

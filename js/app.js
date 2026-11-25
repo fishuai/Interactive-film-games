@@ -1609,6 +1609,8 @@
       "</section>" +
       '<section class="settings-section">' +
       "<h3>显示与操作</h3>" +
+      '<div class="setting-row"><label for="set-thumb-hand">持机手</label><select id="set-thumb-hand" data-setting="thumbHand" data-kind="hand">' +
+      option("right", "右手", settings.thumbHand !== "left") + option("left", "左手", settings.thumbHand === "left") + "</select><span></span></div>" +
       switchRow("reduceMotion", "减少界面动效", settings.reduceMotion) +
       '<div class="settings-actions">' +
       '<button class="small-btn" type="button" data-cmd="fullscreen">切换全屏</button>' +
@@ -1676,6 +1678,7 @@
         let value;
         if (kind === "volume" || kind === "percent") value = Number(input.value) / 100;
         else if (kind === "seconds") value = Number(input.value) * 100;
+        else if (kind === "hand") value = input.value === "left" ? "left" : "right";
         else value = Number(input.value);
         updateSetting(key, value);
         const out = body.querySelector('[data-value="' + key + '"]');
@@ -1730,6 +1733,7 @@
   function applyAppearance() {
     document.documentElement.style.setProperty("--sub-scale", settings.subtitleScale);
     document.body.classList.toggle("reduce-motion", Boolean(settings.reduceMotion));
+    $("#app").classList.toggle("thumb-left", settings.thumbHand === "left");
   }
 
   function toggleFullscreen() {

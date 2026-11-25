@@ -2741,6 +2741,137 @@
     }
   }
 
+  function openQuickBuild() {
+    const appendable = (node) => node?.type === "scene" && !node.next && !node.nextCondition;
+    const tails = P.nodes.filter(appendable);
+    showModal({
+      title: "快速编排",
+      kicker: "WORKFLOW",
+      sub: "按播放顺序选择视频。生成后可在画布上继续添加条件或玩法。",
+      wide: true,
+      body: '<form id="quick-build" class="quick-build"><div class="field-row">' +
+        '<label class="field">剧情结构<select name="mode" class="select"><option value="linear">顺序播放</option>' +
+        '<option value="branch">二选一分支</option></select></label>' +
+        (P.nodes.length ? '<label class="field">接在场景后<select name="attach" class="select">' +
+          '<option value="">独立片段，稍后连线</option>' + tails.map((node) =>
+            '<option value="' + esc(node.id) + '">' + esc(node.code || node.id) + "</option>").join("") + "</select></label>" : "") +
+        '</div><label class="field quick-prompt" hidden>选择提示<input class="input" name="prompt" placeholder="接下来怎么做？"></label>' +
+        '<div class="quick-build-media"><label class="field">导入视频<input name="media" type="file" accept="video/*,.mkv,.avi,.mov" multiple></label>' +
+        '<div class="quick-video-list" data-quick-list></div></div>' +
+        '<p class="setting-hint" role="status" data-quick-status></p>' +
+        '<div class="layout-editor-actions"><button type="button" class="ghost-btn" data-modal-close>取消</button>' +
+        '<button type="submit" class="ghost-btn" value="build">生成节点</button>' +
+        '<button type="submit" class="build-btn" value="play">生成并试玩</button></div></form>',
+    });
+    const form = $("#quick-build");
+    const list = $("[data-quick-list]", form);
+    const hint = $("[data-quick-status]", form);
+    const sequence = [];
+    let importing = false;
+
+    function refreshList() {
+      const videos = P.assets.filter((asset) => asset.type === "video");
+      list.innerHTML = videos.length ? videos.map((asset) => {
+        const index = sequence.indexOf(asset.id);
+        return '<label class="quick-video-row"><input type="checkbox" data-quick-clip="' + esc(asset.id) + '"' +
+          (index >= 0 ? " checked" : "") + '><span>' + esc(asset.name || asset.fileName || asset.id) +
+          '</span><small>' + (index >= 0 ? index + 1 + " · " : "") + fmt(asset.duration) + "s</small></label>";
+      }).join("") : '<p class="setting-hint">先导入一段视频。</p>';
+      const branch = form.elements.mode.value === "branch";
+      $(".quick-prompt", form).hidden = !branch;
+      hint.textContent = branch
+        ? "已选 " + sequence.length + " / 3 段：引入 → 两个选项各接一段。"
+        : "已选 " + sequence.length + " 段，按勾选顺序连接。";
+      $$('button[type="submit"]', form).forEach((button) => {
+        button.disabled = importing || (branch ? sequence.length !== 3 : !sequence.length);
+      });
+    }
+
+    form.elements.mode.addEventListener("change", refreshList);
+    list.addEventListener("change", (event) => {
+      const id = event.target.dataset.quickClip;
+      if (!id) return;
+      if (event.target.checked) sequence.push(id);
+      else sequence.splice(sequence.indexOf(id), 1);
+      refreshList();
+      const rows = $$("[data-quick-clip]", list);
+      rows.find((checkbox) => checkbox.dataset.quickClip === id)?.focus({ preventScroll: true });
+    });
+    form.elements.media.addEventListener("change", async (event) => {
+      const files = Array.from(event.target.files || []);
+      event.target.value = "";
+      if (!files.length || importing) return;
+      importing = true;
+      event.target.disabled = true;
+      refreshList();
+      hint.textContent = "正在读取视频…";
+      try {
+        const imported = await importVideos(files, { libraryOnly: true });
+        sequence.push(...(imported || []).map((asset) => asset.id));
+      } finally {
+        importing = false;
+        if (form.isConnected) {
+          event.target.disabled = false;
+          refreshList();
+        }
+      }
+    });
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const branch = form.elements.mode.value === "branch";
+      const assets = sequence.map(getAsset);
+      if (importing || !assets.length || (branch && assets.length !== 3) || assets.some((asset) => asset?.type !== "video")) return;
+      const attachId = form.elements.attach?.value;
+      const anchor = attachId ? getNode(attachId) : null;
+      if (attachId && !appendable(anchor)) {
+        hint.textContent = "这个场景现在已有下一节点，请重新选择接入位置。";
+        return;
+      }
+      const play = event.submitter?.value === "play";
+      const entry = P.meta.settings.entry;
+      const hadNodes = P.nodes.length > 0;
+      const viewport = $("#canvas-viewport");
+      const startX = P.nodes.reduce((right, node) => Math.max(right, node.x + NODE_W + 80),
+        anchor?.x ?? (viewport.clientWidth / 2 - state.pan.x) / state.zoom - NODE_W / 2);
+      const startY = anchor ? anchor.y : (viewport.clientHeight / 2 - state.pan.y) / state.zoom - NODE_H / 2;
+      const step = NODE_W + 80;
+      const created = assets.map((asset, index) => {
+        const x = startX + (branch && index ? 2 : index) * step;
+        const y = startY + (branch && index === 2 ? 176 : 0);
+        const node = createNodeAt("scene", x, y);
+        node.title = asset.name || asset.fileName || "";
+        node.clipId = asset.id;
+        node.out = Number(asset.duration) || 8;
+        node.chapter = anchor?.chapter || null;
+        asset.usedBy = [...(asset.usedBy || []), node.id];
+        return node;
+      });
+      if (branch) {
+        const choice = createNodeAt("choice", startX + step, startY);
+        choice.chapter = anchor?.chapter || null;
+        choice.choice.prompt = form.elements.prompt.value.trim() || "接下来怎么做？";
+        choice.choice.options = created.slice(1).map((target, index) => ({
+          id: "opt_" + (index + 1), text: target.title || "选项 " + (index + 1), target: target.id,
+        }));
+        created[0].next = choice.id;
+      } else {
+        created.slice(0, -1).forEach((node, index) => { node.next = created[index + 1].id; });
+      }
+      if (anchor) anchor.next = created[0].id;
+      if (hadNodes && !entry) P.meta.settings.entry = entry || "";
+      closeModal();
+      state.selectedNode = created[0].id;
+      state.inspectorTab = "node";
+      markDirty();
+      renderAll();
+      centerNode(created[0].id, true);
+      activity.record("info", "快速编排", created.length + " 段视频");
+      if (play) openPlaytest();
+      else toast(anchor || !hadNodes ? "节点已生成" : "节点已生成，可在画布上连接片段");
+    });
+    refreshList();
+  }
+
   function addNode(type) {
     closeNodeMenu();
     const viewport = $("#canvas-viewport");
@@ -2921,7 +3052,7 @@
     });
   }
 
-  async function importVideos(files) {
+  async function importVideos(files, { libraryOnly = false } = {}) {
     const videos = files.filter(
       (file) =>
         (file.type && file.type.indexOf("video/") === 0) ||
@@ -2933,7 +3064,7 @@
       return;
     }
     const node = selectedNode();
-    let first = null;
+    const imported = [];
     for (const file of videos) {
       const meta = await readVideoMeta(file);
       const asset = {
@@ -2957,15 +3088,16 @@
       };
       await putMediaBlob(asset.id, file);
       P.assets.unshift(asset);
-      if (!first) first = asset;
+      imported.push(asset);
     }
+    const first = imported[0];
     if (!first) {
       toast("没有可用的视频");
       return;
     }
     activity.record("info", "导入视频", videos.length + " 个");
     if (state.view === "assets") state.selectedAsset = first.id;
-    const bindNode = getNode(state.pendingClipNode) || node;
+    const bindNode = libraryOnly ? null : getNode(state.pendingClipNode) || node;
     if (bindNode && (!bindNode.clipId || state.pendingClipNode)) {
       bindNode.clipId = first.id;
       bindNode.in = 0;
@@ -2979,6 +3111,7 @@
     }
     markDirty();
     renderAll();
+    return imported;
   }
 
   function readVideoMeta(file) {
@@ -4311,6 +4444,7 @@
         if (input) input.click();
       }
       else if (act === "add-node") openNodeMenu(action);
+      else if (act === "quick-build") openQuickBuild();
       else if (act === "undo" || act === "redo") toast("原型占位：撤销 / 重做栈待接入");
       else if (act === "zoom-in") zoomBy(1.14);
       else if (act === "zoom-out") zoomBy(0.88);

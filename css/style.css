@@ -2010,3 +2010,23 @@ input[type="range"]::-moz-range-thumb {
 .modal, .ending-card { font-size: 15px; }
 .modal-sub, .setting-label, .log-text, .chapter-title, .ending-desc, .pause-btn b { font-size: 15px; }
 .choice-layer .choice-text { font-size: var(--choice-font-size, 17px); }
+
+/* Keep default repeat-use controls near the thumb; authored positions take priority. */
+.screen-menu .menu-main { padding-bottom: 12cqh; }
+.screen-menu .menu-nav { width: min(48cqw, 280px); justify-self: end; }
+.app.thumb-left .screen-menu .menu-nav { justify-self: start; }
+.choice-layer.is-layout-bottom { justify-content: flex-end; padding: 0 max(4cqw, env(safe-area-inset-right)) max(14cqh, env(safe-area-inset-bottom)); }
+.choice-layer.is-layout-bottom .choice-panel { max-width: 73cqw; padding: 12px; }
+.app.thumb-left .choice-layer.is-layout-bottom { justify-content: flex-start; padding-inline: max(4cqw, env(safe-area-inset-left)); }
+.choice-card { min-height: 48px; }
+.choice-layer.is-layout-bottom .choice-list { max-height: min(20cqh, 160px); overflow-y: auto; overscroll-behavior: contain; }
+
+.player-controls { right: max(9cqw, env(safe-area-inset-right)); bottom: max(16cqh, env(safe-area-inset-bottom)); gap: 8px; }
+.app.thumb-left .player-controls { right: auto; left: max(9cqw, env(safe-area-inset-left)); flex-direction: row-reverse; }
+.pc-btn { width: 48px; height: 48px; }
+.story-toggle { left: auto; right: max(12cqw, env(safe-area-inset-right)); bottom: max(14cqh, env(safe-area-inset-bottom)); }
+.app.thumb-left .story-toggle { left: max(12cqw, env(safe-area-inset-left)); right: auto; }
+@container (max-height: 500px) {
+  .screen-menu .menu-main { padding-bottom: 4cqh; }
+  .choice-layer.is-layout-bottom .choice-panel { max-height: 76cqh; overflow: auto; }
+}
