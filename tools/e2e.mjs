@@ -76,7 +76,12 @@ try {
     return request.respond({ status: 200, contentType: "application/json", body: JSON.stringify(project) });
   });
 
-  await page.goto(new URL("editor-prototype/", base).href);
+  async function openFreshEditor() {
+    const reset = await page.evaluateOnNewDocument(() => localStorage.removeItem("fmv.editor.project.v1"));
+    await page.goto(new URL("editor-prototype/", base).href);
+    await page.removeScriptToEvaluateOnNewDocument(reset.identifier);
+  }
+  await openFreshEditor();
   await page.waitForSelector('.node-card[data-node="start"]');
   assert.equal(await page.$eval("[data-money-delta]", field => field.value), "-25");
   assert.equal(await page.$('[data-action="wallet-settings"]'), null);
@@ -214,7 +219,7 @@ try {
   assert.equal(await page.evaluate(() => window.__FMV__.engine().state.flags.money), 100);
   assert.deepEqual(errors, []);
   console.log("✓ 手机竖屏试玩从当前工程启动，可选择分支并在无后继场景结束");
-  await page.goto(new URL("editor-prototype/", base).href);
+  await openFreshEditor();
   await page.waitForSelector('.node-card[data-node="left"]');
   await page.click('[data-action="quick-build"]');
   await page.select('#quick-build [name="mode"]', "branch");
@@ -250,7 +255,7 @@ try {
   assert.equal(first.clipId, "quick-video-1");
   assert.equal(byId[first.next].clipId, "quick-video-0");
   assert.deepEqual(errors, []);
-  await page.goto(new URL("editor-prototype/", base).href);
+  await openFreshEditor();
   await page.waitForSelector('.node-card[data-node="start"]');
   await page.click('[data-action="quick-build"]');
   await page.$eval('#quick-build [name="media"]', async (input) => {
@@ -291,7 +296,7 @@ try {
   assert.deepEqual(errors, []);
   console.log("✓ 快速编排生成顺播和二选一分支，可直接导入视频、接入已有剧情并打开试玩");
 
-  await page.goto(new URL("editor-prototype/", base).href);
+  await openFreshEditor();
   await page.waitForSelector(".node-card[data-node=start]");
   await page.$eval(".tree-node[data-node=select]", button => button.click());
   await page.click('[data-choice-timer="timerEnabled"]');
@@ -305,6 +310,30 @@ try {
   await page.waitForFunction(() =>
     JSON.parse(localStorage.getItem("fmv.editor.project.v1")).nodes.some(node =>
       node.type === "qte" && node.qte?.gesture === "right" && node.trueNext === "right" && node.falseNext === "left"));
+
+  for (const [key, value] of Object.entries({ x: 52.5, y: 71, size: 28, timeout: 4 })) {
+    await page.$eval('[data-qte="' + key + '"]', (input, next) => {
+      input.value = next;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }, value);
+  }
+  await page.click('[data-qte="failOnMiss"]');
+  await page.$eval('[data-qte="text"]', input => {
+    input.value = "滑动确认";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.reload();
+  const qteCard = await page.waitForSelector(".node-card.type-qte");
+  const qteId = await qteCard.evaluate(card => card.dataset.node);
+  await page.$eval('.tree-node[data-node="' + qteId + '"]', button => button.click());
+  assert.equal(await page.$eval('[data-qte="text"]', input => input.value), "滑动确认");
+  assert.equal(await page.$eval('[data-qte="gesture"]', input => input.value), "right");
+  for (const [key, expected] of Object.entries({ x: "52.5", y: "71", size: "28", timeout: "4" })) {
+    assert.equal(await page.$eval('[data-qte="' + key + '"]', input => input.value), expected);
+  }
+  assert.equal(await page.$eval('[data-qte="failOnMiss"]', input => input.checked), true);
+  assert.equal(await page.$eval('[data-field="trueNext"]', input => input.value), "right");
+  assert.equal(await page.$eval('[data-field="falseNext"]', input => input.value), "left");
 
   await page.$eval(".tree-node[data-node=select]", button => button.click());
   const playtestUrl = await page.evaluate(() => {

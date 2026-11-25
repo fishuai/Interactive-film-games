@@ -67,6 +67,7 @@
     dbSaving: false,
     assetDeleting: false,
     dbDirty: false,
+    pendingSave: null,
     nextSourceId: null,
     nextPort: null,
     nextPosition: null,
@@ -101,7 +102,13 @@
     } catch (_) {
       activity.record("warn", "Oracle 请求失败，尝试读取浏览器快照");
     }
-    if (!loaded) loaded = loadProject();
+    const local = loadProject();
+    if (local?.pendingSave && (!loaded || local.meta.id === loaded.meta.id)) {
+      state.pendingSave = local.pendingSave;
+      loaded = local;
+      fromDatabase = false;
+    }
+    if (!loaded) loaded = local;
     P = loaded || createBlankProject();
     activity.record("info", "打开工程", fromDatabase ? "Oracle" : loaded ? "浏览器快照" : "空白工程");
     normalizeLegacySceneDurations();
@@ -122,7 +129,8 @@
       if (P.nodes.length) fitView();
       else applyTransform();
     });
-    syncLocalToDatabase();
+    if (state.pendingSave) scheduleDbSave(0);
+    else syncLocalToDatabase();
   }
 
   async function syncLocalToDatabase() {
@@ -192,6 +200,7 @@
 
   function serializeProject() {
     const clone = JSON.parse(JSON.stringify(P));
+    delete clone.pendingSave;
     clone.meta.updatedAt = new Date().toISOString();
     clone.assets = (clone.assets || []).map((asset) => {
       if (asset.local) {
@@ -204,7 +213,9 @@
 
   function saveProject() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeProject()));
+      const snapshot = serializeProject();
+      if (state.pendingSave) snapshot.pendingSave = state.pendingSave;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
       setSaveStatus("已保存到本地", false);
       return true;
     } catch (err) {
@@ -222,6 +233,7 @@
   }
 
   async function saveToDatabase() {
+    const pending = state.pendingSave;
     saveProject();
     clearTimeout(state.dbTimer);
     setSaveStatus("正在保存到 Oracle…", true);
@@ -233,6 +245,7 @@
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "保存失败");
+      acknowledgeSave(pending);
       setSaveStatus("已保存到 Oracle", false);
       activity.record("info", "手动保存到 Oracle");
       toast("已保存到 Oracle 数据库");
@@ -590,7 +603,15 @@
     return P.nodes.reduce((sum, n) => sum + durationOf(n), 0);
   }
 
+  function acknowledgeSave(pending) {
+    if (pending && state.pendingSave === pending) {
+      state.pendingSave = null;
+      saveProject();
+    }
+  }
+
   function markDirty() {
+    state.pendingSave = String(Date.now()) + ":" + Math.random();
     setSaveStatus("保存中…", true);
     clearTimeout(state.dirtyTimer);
     state.dirtyTimer = setTimeout(() => {
@@ -609,6 +630,7 @@
     if (state.dbSaving || state.assetDeleting) return;
     state.dbSaving = true;
     state.dbDirty = false;
+    const pending = state.pendingSave;
     try {
       const response = await fetch("/api/project", {
         method: "POST",
@@ -617,6 +639,7 @@
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Oracle 同步失败");
+      acknowledgeSave(pending);
       setSaveStatus("已自动保存到 Oracle", false);
       activity.record("info", "自动保存到 Oracle");
     } catch (error) {
@@ -2004,6 +2027,15 @@
   function onInspectorInput(e) {
     const t = e.target;
     const node = selectedNode();
+
+    if (t.dataset.qte === "text" && node?.type === "qte") {
+      node.qte ||= {};
+      node.qte.text = t.value.trim();
+      const label = $("[data-qte-preview] i");
+      if (label) label.textContent = node.qte.text;
+      markDirty();
+      return;
+    }
 
     if (t.dataset.choiceStyle && node && node.choice) {
       const style = choiceStyle(node);
