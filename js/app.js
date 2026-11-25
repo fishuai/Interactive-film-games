@@ -5,8 +5,8 @@
 (async function () {
   "use strict";
 
-  const previewPage = window.parent !== window
-    ? new URLSearchParams(location.search).get("layoutPreview") : null;
+  const params = new URLSearchParams(location.search);
+  const previewPage = window.parent !== window ? params.get("layoutPreview") : null;
   const activity = previewPage ? { record() {} } : window.FMVActivity.create("demo");
   if (window.FMV_LOCAL_PROJECT_READY) await window.FMV_LOCAL_PROJECT_READY.catch(() => {});
   const story = window.FMV_STORY?.start || !previewPage ? window.FMV_STORY
@@ -33,7 +33,10 @@
 
   const cssUrl = (value) => String(value || "").replace(/["\\\n]/g, "");
 
-  const storage = window.FMVStorage.createStorage(story.id + (previewPage ? ".layout-preview" : ""));
+  const requestedNode = params.get("playtestNode");
+  const playtestNode = params.get("snapshot") === "1" && window.FMV_LOCAL_PROJECT &&
+    Object.hasOwn(story.nodes, requestedNode) ? requestedNode : null;
+  const storage = window.FMVStorage.createStorage(story.id + (previewPage ? ".layout-preview" : playtestNode ? ".playtest" : ""));
   let settings = storage.getSettings();
   const audio = new window.FMV.AudioBus();
   audio.apply(settings);
@@ -129,7 +132,8 @@
     };
     setTimeout(() => {
       el.boot.classList.add("is-done");
-      showMenu();
+      if (playtestNode) startNew(playtestNode);
+      else showMenu();
       setTimeout(() => {
         if (el.boot && el.boot.parentNode) el.boot.parentNode.removeChild(el.boot);
       }, 1000);
@@ -155,9 +159,10 @@
       }
       showStoryTree(engine.state.nodeId);
     } else if (page === "choice") {
-      const choice = Object.values(story.nodes).find((node) => node.type === "choice");
+      const choices = Object.values(story.nodes).filter((node) => node.type === "choice");
+      const choice = choices.find((node) => node.timerEnabled) || choices[0];
       const options = choice?.options || [{ text: "选项 A" }, { text: "选项 B" }];
-      onChoice({ prompt: choice?.prompt || "请选择", options: options.map((option, index) => ({ ...option, index })), choiceStyle: choice?.choiceStyle });
+      onChoice({ ...choice, prompt: choice?.prompt || "请选择", options: options.map((option, index) => ({ ...option, index })) });
     } else if (page === "ending") {
       onEnding({ ending: story.endings[0] || { id: "preview", title: "结局预览" } });
     } else if (page === "save" || page === "load") openSave(page);
@@ -195,6 +200,8 @@
     el.subtitle = $("#subtitle");
     el.subWho = $("#sub-who");
     el.subText = $("#sub-text");
+    el.qteLayer = $("#qte-layer");
+    el.qteTarget = $("#qte-target");
     el.choiceLayer = $("#choice-layer");
     el.choicePrompt = $("#choice-prompt");
     el.choiceList = $("#choice-list");
@@ -355,6 +362,9 @@
       case "choice":
         onChoice(data);
         break;
+      case "qte":
+        onQte(data.config);
+        break;
       case "choiceClosed":
         hideChoice();
         break;
@@ -490,7 +500,7 @@
     hideLoading();
     hidePlayerControls();
     el.stageFallback.hidden = true;
-    if (!(node.type === "choice" && !node.video)) {
+    if (!(["choice", "qte"].includes(node.type) && !node.video)) {
       el.video.classList.toggle("is-portrait", Boolean(node.portrait));
       el.stage.classList.toggle("is-portrait", Boolean(node.portrait));
       el.stageFallback.classList.toggle("is-portrait", Boolean(node.portrait));
@@ -527,7 +537,7 @@
     releaseStageFrame();
     const node = data.node || engine.node;
     // Choice nodes are transitions: keep the previous scene's last frame.
-    if (node && node.type === "choice" && !node.video) {
+    if (node && ["choice", "qte"].includes(node.type) && !node.video) {
       el.stageFallback.hidden = true;
       return;
     }
@@ -598,6 +608,7 @@
   }
 
   function storyNodeTargets(node) {
+    if (node.type === "qte") return [node.successNext, node.failureNext].filter(Boolean);
     const targets = [];
     if (typeof node.next === "string") targets.push(node.next);
     else if (node.next?.to) targets.push(node.next.to);
@@ -781,6 +792,7 @@
   function storyPointsTo(node, targetId) {
     if (!node || !targetId) return false;
     return node.next === targetId ||
+      node.successNext === targetId || node.failureNext === targetId ||
       node.trueNext === targetId ||
       node.falseNext === targetId ||
       node.defaultNext === targetId ||
@@ -799,11 +811,7 @@
       if (id === targetId) return nextPath;
       const node = story.nodes[id];
       if (!node) return null;
-      const targets = [];
-      if (node.next && typeof node.next === "string") targets.push(node.next);
-      ((node.choice && node.choice.options) || node.options || []).forEach((option) => option.next && targets.push(option.next));
-      if (node.returnTo) targets.push(node.returnTo);
-      (node.next && Array.isArray(node.next) ? node.next : []).forEach((route) => route.to && targets.push(route.to));
+      const targets = storyNodeTargets(node);
       for (const next of targets) {
         const result = walk(next, nextPath);
         if (result) return result;
@@ -1012,8 +1020,17 @@
       el.choiceList.appendChild(btn);
     });
 
-    if (data.timeout && data.timeout > 0) startChoiceTimer(data.timeout);
-    else el.choiceTimer.hidden = true;
+    const track = el.timerFill.parentElement;
+    track.style.backgroundImage = data.timerTrack ? 'url("' + data.timerTrack + '")' : "";
+    el.timerFill.style.backgroundImage = data.timerFill ? 'url("' + data.timerFill + '")' : "";
+    const timed = Boolean(data.timerEnabled);
+    el.choiceLayer.classList.toggle("is-timed", timed);
+    el.choiceTimer.hidden = !timed;
+    if (timed) {
+      el.timerFill.style.clipPath = "inset(0)";
+      el.timerNum.textContent = String(Math.ceil(data.timeout));
+      if (!previewPage && engine?.choiceOpen) startChoiceTimer(data.timeout);
+    }
 
     scheduleAutosave();
     setTimeout(() => {
@@ -1025,14 +1042,16 @@
   function startChoiceTimer(seconds) {
     el.choiceTimer.hidden = false;
     const total = seconds * 1000;
-    const started = performance.now();
-    el.timerFill.style.transform = "scaleX(1)";
+    let last = performance.now();
+    let left = total;
+    el.timerFill.style.clipPath = "inset(0 0 0 0)";
     el.timerNum.textContent = String(Math.ceil(seconds));
     const step = (now) => {
-      const left = Math.max(0, total - (now - started));
+      if (!engine.paused && !modalStack.length && !document.hidden) left = Math.max(0, left - (now - last));
+      last = now;
       el.timerNum.textContent = String(Math.ceil(left / 1000));
-      el.timerFill.style.transform = "scaleX(" + (left / total).toFixed(4) + ")";
-      if (left <= 0) {
+      el.timerFill.style.clipPath = "inset(0 " + (total ? 100 * (1 - left / total) : 100) + "% 0 0)";
+      if (left <= 0 && !engine.paused && !modalStack.length && !document.hidden) {
         ui.choiceRaf = 0;
         engine.timeoutChoice();
         return;
@@ -1042,7 +1061,70 @@
     ui.choiceRaf = requestAnimationFrame(step);
   }
 
+  function onQte(config) {
+    hideChoice();
+    const layer = el.qteLayer;
+    const button = el.qteTarget;
+    const gesture = config.gesture || "tap";
+    const size = Number(config.size) || 22;
+    const clamp = (value, edge) => Math.max(edge, Math.min(100 - edge, value));
+    button.style.width = size + "%";
+    button.style.left = clamp(config.x ?? 65, size / 2) + "%";
+    button.style.top = clamp(config.y ?? 68, size * layer.parentElement.clientWidth / layer.parentElement.clientHeight / 2) + "%";
+    const gestureLabel = { tap: "点按", up: "向上滑动", down: "向下滑动", left: "向左滑动", right: "向右滑动" }[gesture];
+    const label = typeof config.text === "string" ? config.text.trim() : "";
+    button.querySelector("span").textContent = label;
+    button.setAttribute("aria-label", label ? label + "，" + gestureLabel : gestureLabel);
+    layer.classList.toggle("is-strict", Boolean(config.failOnMiss));
+    layer.hidden = false;
+    let start = null;
+    const active = () => !engine.paused && !modalStack.length && !document.hidden;
+    layer.onpointerdown = (event) => {
+      if (!active() || !event.isPrimary || event.button !== 0) return;
+      if (!button.contains(event.target)) {
+        if (config.failOnMiss) engine.resolveQte(false);
+        return;
+      }
+      start = { x: event.clientX, y: event.clientY, id: event.pointerId };
+      button.setPointerCapture(event.pointerId);
+    };
+    layer.onpointerup = (event) => {
+      if (!start || start.id !== event.pointerId || !active()) return;
+      const dx = event.clientX - start.x;
+      const dy = event.clientY - start.y;
+      start = null;
+      const distance = Math.hypot(dx, dy);
+      const direction = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : (dy > 0 ? "down" : "up");
+      const correct = gesture === "tap" ? distance < 18 :
+        distance >= Math.max(24, layer.clientWidth * 0.08) && direction === gesture;
+      if (correct || config.failOnMiss) engine.resolveQte(correct);
+    };
+    layer.onpointercancel = () => { start = null; };
+    button.onclick = (event) => {
+      if (event.detail === 0 && gesture === "tap" && active()) engine.resolveQte(true);
+    };
+    const ring = button.querySelector("i");
+    let left = Math.max(0, Math.min(60, Number(config.timeout) || 0)) * 1000;
+    ring.hidden = false;
+    ring.style.transform = "";
+    if (!left) {
+      ring.animate([{ transform: "scale(1.5)" }, { transform: "scale(1)" }], { duration: 450 });
+      return;
+    }
+    const total = left;
+    let last = performance.now();
+    const frame = (now) => {
+      if (active()) left = Math.max(0, left - (now - last));
+      last = now;
+      ring.style.transform = "scale(" + (1 + 0.5 * left / total) + ")";
+      if (left === 0 && active()) engine.resolveQte(false);
+      else ui.choiceRaf = requestAnimationFrame(frame);
+    };
+    ui.choiceRaf = requestAnimationFrame(frame);
+  }
+
   function hideChoice() {
+    el.qteLayer.hidden = true;
     cancelAnimationFrame(ui.choiceRaf);
     ui.choiceRaf = 0;
     el.choiceLayer.hidden = true;

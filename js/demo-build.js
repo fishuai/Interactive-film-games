@@ -162,6 +162,18 @@
         return;
       }
 
+      if (node.type === "qte") {
+        nodes[node.id] = {
+          type: "qte",
+          chapter: "",
+          sceneTitle: node.code || node.title || "QTE",
+          qte: { gesture: "tap", x: 65, y: 68, size: 22, timeout: 0, ...node.qte },
+          successNext: node.trueNext || null,
+          failureNext: node.falseNext || null,
+        };
+        return;
+      }
+
       const asset = node.type === "choice" ? null : node.clipId ? assets[node.clipId] : null;
       const startTime = Number(node.in) || 0;
       let duration = Number(node.out) || startTime + 8;
@@ -207,14 +219,18 @@
         out.choiceAt = Math.min(2.2, Math.max(0.8, out.duration * 0.18));
         out.prompt = choice.prompt && choice.prompt !== "选择……" ? choice.prompt : "选择";
         out.options = (choice.options || []).map((option) => {
-          const item = { text: option.text || "选项", next: option.target || null, hint: option.hint || "" };
+          const item = { id: option.id, text: option.text || "选项", next: option.target || null, hint: option.hint || "" };
           const require = conditionToRuntime(option.condition || option.require);
           if (require) item.require = require;
           if (option.add && Object.keys(option.add).length) item.add = option.add;
           if (option.set && Object.keys(option.set).length) item.set = option.set;
           return item;
         });
-        out.timeout = Number(choice.timeout) || 0;
+        out.timeout = Math.max(0, Math.min(60, Number(choice.timeout) || 0));
+        out.timerEnabled = choice.timerEnabled ?? out.timeout > 0;
+        out.defaultOptionId = choice.defaultOptionId || null;
+        out.timerTrack = choice.timerTrack || "";
+        out.timerFill = choice.timerFill || "";
         if (!asset) {
           out.duration = 0;
           out.start = 0;

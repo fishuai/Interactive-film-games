@@ -137,6 +137,7 @@ async function main() {
       ["FMV_PROJECT_SETTINGS", "WALLET_JSON", "VARCHAR2(1000)"],
       ["FMV_PROJECT_SETTINGS", "BUTTON_LAYOUT_JSON", "CLOB"],
       ["FMV_NODES", "MONEY_DELTA", "NUMBER(15,0)"],
+      ["FMV_NODES", "INTERACTION_JSON", "CLOB"],
     ];
     for (const [table, column, type] of columns) {
       const existing = await connection.execute(
@@ -146,6 +147,21 @@ async function main() {
       if (!existing.rows.length) {
         try { await connection.execute("ALTER TABLE " + table + " ADD (" + column + " " + type + ")"); }
         catch (error) { if (error.errorNum !== 1430) throw error; }
+      }
+    }
+    if ((project.nodes || []).some((node) => node.type === "qte")) {
+      const result = await connection.execute(
+        "SELECT CONSTRAINT_NAME FROM USER_CONSTRAINTS WHERE TABLE_NAME = 'FMV_NODES' AND CONSTRAINT_NAME IN ('CK_FMV_NODES_TYPE','CK_FMV_NODES_TYPE_V2')"
+      );
+      const names = result.rows.map((row) => row.CONSTRAINT_NAME ?? row[0]);
+      if (!names.includes("CK_FMV_NODES_TYPE_V2")) {
+        try {
+          await connection.execute("ALTER TABLE FMV_NODES ADD CONSTRAINT CK_FMV_NODES_TYPE_V2 CHECK (NODE_TYPE IN ('scene','choice','ending','if','switch','branch_end','qte'))");
+        } catch (error) { if (error.errorNum !== 2264) throw error; }
+      }
+      if (names.includes("CK_FMV_NODES_TYPE")) {
+        try { await connection.execute("ALTER TABLE FMV_NODES DROP CONSTRAINT CK_FMV_NODES_TYPE"); }
+        catch (error) { if (error.errorNum !== 2443) throw error; }
       }
     }
     await connection.execute("DELETE FROM FMV_PROJECTS WHERE PROJECT_ID = :projectId", { projectId });
@@ -272,7 +288,7 @@ async function main() {
   const deferredBranchReturns = [];
     for (const [index, node] of (project.nodes || []).entries()) {
       const nodeId = String(node.id);
-      const nodeType = ["scene", "choice", "ending", "if", "switch", "branch_end"].includes(node.type) ? node.type : "scene";
+      const nodeType = ["scene", "choice", "ending", "if", "switch", "branch_end", "qte"].includes(node.type) ? node.type : "scene";
       await connection.execute(
         `INSERT INTO FMV_NODES
            (NODE_ID, PROJECT_ID, NODE_TYPE, NODE_CODE, TITLE, SORT_ORDER, CREATED_AT, UPDATED_AT, MONEY_DELTA)
@@ -312,6 +328,20 @@ async function main() {
           h: num(node.h, null),
         }
       );
+
+      const interaction = node.type === "qte" ? { qte: node.qte || {} } : node.choice ? {
+        timerEnabled: node.choice.timerEnabled,
+        timerTrack: node.choice.timerTrack,
+        timerFill: node.choice.timerFill,
+        defaultOptionIndex: (node.choice.options || []).findIndex((option) =>
+          node.choice.defaultOptionId && option.id === node.choice.defaultOptionId),
+      } : null;
+      if (interaction) {
+        await connection.execute("UPDATE FMV_NODES SET INTERACTION_JSON = :value WHERE NODE_ID = :id", {
+          id: nodeId,
+          value: { type: oracledb.CLOB, val: JSON.stringify(interaction) },
+        });
+      }
 
       if (node.choice) {
         const style = node.choice.style || {};

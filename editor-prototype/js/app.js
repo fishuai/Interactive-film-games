@@ -20,7 +20,7 @@
   const NODE_W = 236;
   const NODE_H = 108;
 
-  const TYPE_LABEL = { scene: "SCENE", choice: "CHOICE", ending: "ENDING", if: "IF", switch: "SWITCH", branch_end: "BRANCH END" };
+  const TYPE_LABEL = { scene: "SCENE", choice: "CHOICE", qte: "QTE", ending: "ENDING", if: "IF", switch: "SWITCH", branch_end: "BRANCH END" };
   const PLAYTEST_VISITED_KEY = "fmv.visited.sceneIds.v2";
   let playtestVisited = new Set();
   try {
@@ -582,7 +582,7 @@
   }
 
   function durationOf(node) {
-    if (node && node.type === "choice") return 0;
+    if (node && ["choice", "qte"].includes(node.type)) return 0;
     return Math.max(0.1, Number(node.out) - Number(node.in));
   }
 
@@ -651,7 +651,7 @@
       const clip = getClip(node);
       const dur = durationOf(node);
       const isLogic = node.type === "if" || node.type === "switch";
-      const isChoice = node.type === "choice";
+      const isChoice = node.type === "choice" || node.type === "qte";
       if (!isLogic && !isChoice && !clip) {
         issues.push({
           severity: "error",
@@ -675,6 +675,11 @@
         });
       }
 
+      if (node.type === "qte") {
+        for (const port of nodePorts(node)) {
+          if (!nodeIds.has(port.next)) issues.push({ severity: "error", nodeId: node.id, title: "QTE 未连接" + port.label + "分支", detail: node.id });
+        }
+      }
       if (node.type === "choice") {
         const options = (node.choice && node.choice.options) || [];
         if (!options.length) {
@@ -936,6 +941,10 @@
   // ------------------------------------------------------------- canvas
 
   function nodePorts(node) {
+    if (node.type === "qte") return [
+      { id: "true", label: "成功", short: "成功", next: node.trueNext, conditional: true },
+      { id: "false", label: "失败", short: "失败", next: node.falseNext, conditional: true },
+    ];
     if (node.type === "if") {
       return [
         { id: "true", label: "真 / TRUE", short: "真", next: node.trueNext, conditional: true },
@@ -1064,6 +1073,7 @@
   }
 
   function nodeSub(node, clip) {
+    if (node.type === "qte") return '<span class="node-clip-name">' + (node.qte?.gesture && node.qte.gesture !== "tap" ? "滑动" : "点按") + '</span>';
     if (node.type === "if") {
       const cond = node.condition ? conditionSummary(node.condition) : "未配置条件";
       return esc(cond + " · 真/假");
@@ -1095,6 +1105,12 @@
   function getEdges() {
     const edges = [];
     P.nodes.forEach((node) => {
+      if (node.type === "qte") {
+        for (const port of nodePorts(node)) {
+          if (port.next) edges.push({ from: node.id, port: port.id, to: port.next, label: port.label, conditional: true });
+        }
+        return;
+      }
       if (node.type === "if") {
         if (node.trueNext) {
           edges.push({ from: node.id, port: "true", to: node.trueNext, label: "真", conditional: true, logic: true });
@@ -1366,7 +1382,9 @@
       toast("结局节点没有输出");
       return;
     }
-    if (from.type === "if") {
+    if (from.type === "qte") {
+      from[portId === "false" ? "falseNext" : "trueNext"] = toId;
+    } else if (from.type === "if") {
       if (portId === "false") from.falseNext = toId;
       else from.trueNext = toId;
       toast("IF " + (portId === "false" ? "假" : "真") + " → " + to.title);
@@ -1543,7 +1561,7 @@
   function renderNodeInspector(insp, node) {
     const clip = getClip(node);
     const isChoice = node.type === "choice";
-    const isLogic = node.type === "if" || node.type === "switch";
+    const isLogic = node.type === "if" || node.type === "switch" || node.type === "qte";
     const nodeOptions = (selected) =>
       '<option value="">（未连接）</option>' +
       P.nodes
@@ -1632,7 +1650,7 @@
       '<p class="insp-sub">' +
       (isLogic ? "逻辑节点" : isChoice ? ((node.choice && node.choice.options) || []).length + " 个选项" : "场景节点") + "</p>" +
       '<details class="insp-section" open><summary>内容</summary>' + content + "</details>" +
-      (isChoice ? choiceSection(node) : "") + logic + money + outputs + branchEnd + ending +
+      (isChoice ? choiceSection(node) : "") + (node.type === "qte" ? qteSection(node, allNodeOptions) : "") + logic + money + outputs + branchEnd + ending +
       "</div>";
   }
 
@@ -1719,6 +1737,38 @@
     return node.choice.style;
   }
 
+  function qteSection(node, nodeOptions) {
+    const qte = { gesture: "tap", x: 65, y: 68, size: 22, timeout: 0, ...node.qte };
+    const number = (key, label, min, max) =>
+      '<div class="field"><label>' + label + '</label><input class="input" type="number" step="0.1" min="' + min +
+      '" max="' + max + '" data-qte="' + key + '" value="' + Number(qte[key]) + '"></div>';
+    const gestures = { tap: "点按", up: "上滑", down: "下滑", left: "左滑", right: "右滑" };
+    return '<details class="insp-section" open><summary>QTE</summary><div class="qte-preview" data-qte-preview title="点击定位">' +
+      '<i style="left:' + Number(qte.x) + '%;top:' + Number(qte.y) + '%;width:' + Number(qte.size) + '%">' + esc(qte.text || "") + "</i></div>" +
+      '<div class="field"><label for="qte-text">圆心文字</label><input id="qte-text" class="input" type="text" data-qte="text" placeholder="留空不显示" value="' + esc(qte.text || "") + '"></div>' +
+      '<div class="field"><label>手势</label><select class="select" data-qte="gesture">' + Object.entries(gestures).map(([key, label]) =>
+        '<option value="' + key + '"' + (qte.gesture === key ? ' selected' : '') + '>' + label + '</option>').join("") + '</select></div>' +
+      number("x", "目标 X %", 0, 100) + number("y", "目标 Y %", 0, 100) + number("size", "目标直径 %", 10, 60) +
+      number("timeout", "等待秒数（0 为不限时）", 0, 60) +
+      '<label><input type="checkbox" data-qte="failOnMiss"' + (qte.failOnMiss ? ' checked' : '') + '> 点错或滑错时失败</label>' +
+      '<div class="field"><label>成功</label><select class="select" data-field="trueNext">' + nodeOptions(node.trueNext) + '</select></div>' +
+      '<div class="field"><label>失败</label><select class="select" data-field="falseNext">' + nodeOptions(node.falseNext) + '</select></div></details>';
+  }
+
+  function choiceTimerSection(node, options) {
+    const choice = node.choice || {};
+    const enabled = choice.timerEnabled ?? Number(choice.timeout) > 0;
+    return '<div class="choice-style-box"><label><input type="checkbox" data-choice-timer="timerEnabled"' +
+      (enabled ? ' checked' : '') + '> 限时选择</label>' + (enabled ?
+      '<div class="field"><label>等待秒数（0–60）</label><input class="input" type="number" min="0" max="60" step="0.1" data-choice-timer="timeout" value="' +
+      (Number(choice.timeout) || 0) + '"></div><div class="field"><label>超时选项</label><select class="select" data-choice-timer="defaultOptionId">' +
+      '<option value="">自动 · 优先选择较早收束的分支</option>' + options.map((option) =>
+        '<option value="' + esc(option.id) + '"' + (choice.defaultOptionId === option.id ? ' selected' : '') + '>' + esc(option.text || "选项") + '</option>').join("") +
+      '</select></div>' + [["timerTrack", "进度条底图"], ["timerFill", "进度填充图"]].map(([key, label]) =>
+        '<div class="field"><label>' + label + '</label><input type="file" accept="image/png,image/webp,image/jpeg" data-choice-timer="' + key + '">' +
+        (choice[key] ? '<label><input type="checkbox" data-choice-timer="clear-' + key + '"> 移除图片</label>' : '') + '</div>').join("") : '') + '</div>';
+  }
+
   function choiceSection(node) {
     const options = (node.choice && node.choice.options) || [];
     const style = choiceStyle(node);
@@ -1730,6 +1780,7 @@
       '<details class="insp-section" open><summary>选项 <span>' + options.length + "</span>" +
       '<button class="mini-btn" data-act="add-option">＋ 添加</button></summary>' +
       '<div class="field"><label>提示语</label><input class="input" data-field="choice-prompt" value="' + esc(node.choice ? node.choice.prompt : "") + '"></div>' +
+      choiceTimerSection(node, options) +
       '<div class="choice-style-box">' +
       '<div class="sub-label">按钮位置 / 样式</div>' +
       '<div class="field-row"><div class="field"><label>位置</label><select class="select" data-choice-style="layout">' +
@@ -1810,6 +1861,19 @@
   // ------------------------------------------------------------- inspector events
 
   function onInspectorClick(e) {
+    const preview = e.target.closest("[data-qte-preview]");
+    const qteNode = selectedNode();
+    if (preview && qteNode?.type === "qte") {
+      const box = preview.getBoundingClientRect();
+      qteNode.qte = {
+        ...qteNode.qte,
+        x: Math.round(1000 * (e.clientX - box.left) / box.width) / 10,
+        y: Math.round(1000 * (e.clientY - box.top) / box.height) / 10,
+      };
+      markDirty();
+      renderInspector();
+      return;
+    }
     const tab = e.target.closest("[data-insp-tab]");
     if (tab) {
       state.inspectorTab = tab.dataset.inspTab;
@@ -2062,7 +2126,7 @@
     }
   }
 
-  function onInspectorChange(e) {
+  async function onInspectorChange(e) {
     const t = e.target;
     const node = selectedNode();
     if (!node) return;
@@ -2070,6 +2134,38 @@
       node.moneyDelta = Math.trunc(Number(t.value) || 0);
       t.value = node.moneyDelta;
       markDirty();
+      return;
+    }
+    if (t.dataset.qte && node.type === "qte") {
+      const key = t.dataset.qte;
+      node.qte ||= {};
+      node.qte[key] = key === "text" ? t.value.trim() : t.type === "checkbox" ? t.checked : t.tagName === "SELECT" ? t.value :
+        Math.min(Number(t.max), Math.max(Number(t.min), Number(t.value) || 0));
+      updateNodeDom(node);
+      markDirty();
+      renderInspector();
+      return;
+    }
+    if (t.dataset.choiceTimer && node.choice) {
+      const key = t.dataset.choiceTimer;
+      if (key === "timerEnabled") {
+        if (t.checked && node.choice.timerEnabled == null && !node.choice.timeout) node.choice.timeout = 5;
+        node.choice.timerEnabled = t.checked;
+      } else if (key === "timeout") {
+        node.choice.timeout = Math.min(60, Math.max(0, Number(t.value) || 0));
+      } else if (key === "defaultOptionId") {
+        node.choice.defaultOptionId = t.value || null;
+      } else if (key.startsWith("clear-")) {
+        delete node.choice[key.slice(6)];
+      } else {
+        const file = t.files[0];
+        if (!file) return;
+        const image = await imageFileToDataUrl(file, 900, 160);
+        if (!image || !getNode(node.id)) return;
+        node.choice[key] = image;
+      }
+      markDirty();
+      renderInspector();
       return;
     }
     if (t.dataset.choiceStyle && node.choice) {
@@ -2902,6 +2998,7 @@
       choice: null,
       condition: type === "if" ? { mode: "all", rules: [] } : null,
     };
+    if (type === "qte") base.qte = {};
     if (type === "choice") base.choice = { prompt: "选择……", timeout: 0, options: [] };
     if (type === "ending") base.ending = P.endings[0] ? P.endings[0].id : null;
     if (type === "branch_end") base.returnTo = null;
@@ -3861,9 +3958,10 @@
     });
   }
 
-  function openLocalDemo() {
+  function openLocalDemo(startId) {
     activity.record("info", "打开本地 Demo");
     const target = new URL("../?local=1&snapshot=1", document.baseURI);
+    if (startId) target.searchParams.set("playtestNode", startId);
     if (!saveProject()) return;
     scheduleDbSave(0);
     window.open(target.href, "fmv-local-demo");
@@ -4197,6 +4295,11 @@
       return;
     }
     const start = state.selectedNode || P.meta.settings.entry || P.nodes[0].id;
+    if (P.nodes.some((node) => node.type === "qte" ||
+      (node.choice && (node.choice.timerEnabled ?? Number(node.choice.timeout) > 0)))) {
+      openLocalDemo(start);
+      return;
+    }
     const seeded = playtestTrailFor(start);
     state.playtest = { nodeId: start, flags: defaultFlags(), hops: 0, lastChoice: seeded.lastChoice, trail: seeded.trail };
     renderPlaytest();

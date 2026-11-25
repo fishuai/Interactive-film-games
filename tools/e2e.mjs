@@ -290,6 +290,121 @@ try {
   assert.equal(imported.nodes.find(node => node.id === "start").clipId ?? null, null);
   assert.deepEqual(errors, []);
   console.log("✓ 快速编排生成顺播和二选一分支，可直接导入视频、接入已有剧情并打开试玩");
+
+  await page.goto(new URL("editor-prototype/", base).href);
+  await page.waitForSelector(".node-card[data-node=start]");
+  await page.$eval(".tree-node[data-node=select]", button => button.click());
+  await page.click('[data-choice-timer="timerEnabled"]');
+  assert.equal(await page.$eval('[data-choice-timer="timeout"]', input => input.value), "5");
+  await page.$eval('[data-side-action="add-node"]', button => button.click());
+  await page.$eval('[data-add-type="qte"]', button => button.click());
+  await page.waitForSelector("[data-qte-preview]", { visible: true });
+  await page.select('[data-qte="gesture"]', "right");
+  await page.select('[data-field="trueNext"]', "right");
+  await page.select('[data-field="falseNext"]', "left");
+  await page.waitForFunction(() =>
+    JSON.parse(localStorage.getItem("fmv.editor.project.v1")).nodes.some(node =>
+      node.type === "qte" && node.qte?.gesture === "right" && node.trueNext === "right" && node.falseNext === "left"));
+
+  await page.$eval(".tree-node[data-node=select]", button => button.click());
+  const playtestUrl = await page.evaluate(() => {
+    const originalOpen = window.open;
+    let target;
+    try {
+      window.open = (url) => { target = url; };
+      document.querySelector('[data-action="playtest"]').click();
+    } finally {
+      window.open = originalOpen;
+    }
+    return target;
+  });
+  assert.equal(new URL(playtestUrl).searchParams.get("playtestNode"), "select");
+  await page.goto(playtestUrl);
+  await page.waitForSelector("#choice-timer", { visible: true });
+  assert.equal(await page.evaluate(() => window.__FMV__.engine().state.nodeId), "select");
+
+  const interactionProject = structuredClone(project);
+  interactionProject.meta.settings.entry = "select";
+  const choice = interactionProject.nodes.find(node => node.id === "select").choice;
+  choice.options[0].id = "long";
+  choice.options[1].id = "short";
+  choice.timerEnabled = true;
+  choice.timeout = 0.4;
+  interactionProject.nodes.find(node => node.id === "left").next = "qte";
+  const qte = {
+    id: "qte", type: "qte", qte: { gesture: "right", x: 58, y: 65, size: 22 },
+    trueNext: "right", falseNext: "failed",
+  };
+  interactionProject.nodes.push(qte, { id: "failed", type: "scene" });
+  assert.deepEqual(Logic.validateStory(DemoBuild.buildStory(interactionProject)).errors, []);
+
+  await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+  async function startInteraction(snapshot) {
+    const preload = await page.evaluateOnNewDocument(project => {
+      localStorage.clear();
+      localStorage.setItem("fmv.editor.project.v1", JSON.stringify(project));
+    }, snapshot);
+    await page.goto(new URL("?local=1&snapshot=1", base).href);
+    await page.removeScriptToEvaluateOnNewDocument(preload.identifier);
+    await page.waitForSelector("#screen-menu.is-active");
+    await page.tap('#menu-nav [data-action="new"]');
+  }
+
+  await startInteraction(interactionProject);
+  await page.waitForSelector("#choice-timer", { visible: true, timeout: 3000 }).catch(async error => {
+    throw new Error(JSON.stringify(await page.evaluate(() => ({
+      active: document.querySelector(".screen.is-active")?.id,
+      start: window.__FMV__?.engine()?.story.start,
+      node: window.__FMV__?.engine()?.state.nodeId,
+      modal: document.querySelector(".modal")?.textContent.slice(0, 100),
+      timer: document.querySelector("#choice-timer")?.hidden,
+    }))) + " " + errors.join(", "), { cause: error });
+  });
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
+
+  const earlyEnding = structuredClone(interactionProject);
+  earlyEnding.nodes.find(node => node.id === "left").next = "split";
+  earlyEnding.nodes.find(node => node.id === "right").next = "qte";
+  const reviewQte = earlyEnding.nodes.find(node => node.id === "qte");
+  reviewQte.trueNext = "review";
+  earlyEnding.nodes.push(
+    { id: "split", type: "choice", choice: { options: [
+      { text: "直接回顾", target: "review" },
+      { text: "继续主线", target: "more" },
+    ] } },
+    { id: "more", type: "scene", next: "review" },
+    { id: "review", type: "branch_end" },
+  );
+  await startInteraction(earlyEnding);
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
+  await page.evaluate(() => window.__FMV__.engine().finishNode());
+  await page.waitForSelector("#qte-target", { visible: true });
+  await page.evaluate(() => window.__FMV__.engine().resolveQte(true));
+  await page.waitForSelector("#deadend-root", { visible: true });
+
+  choice.defaultOptionId = "long";
+  choice.timeout = 0;
+  await startInteraction(interactionProject);
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "left");
+  await page.evaluate(() => window.__FMV__.engine().finishNode());
+  await page.waitForSelector("#qte-target", { visible: true });
+  assert.equal(await page.$eval("#qte-target span", label => label.textContent), "");
+  const target = await page.$("#qte-target");
+  const box = await target.boundingBox();
+  await page.touchscreen.touchStart(box.x + box.width / 2, box.y + box.height / 2);
+  await page.touchscreen.touchMove(box.x + box.width / 2 + 50, box.y + box.height / 2);
+  await page.touchscreen.touchEnd();
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
+
+  interactionProject.meta.settings.entry = "qte";
+  qte.qte.timeout = 0.5;
+  qte.qte.text = "向右闪避";
+  await startInteraction(interactionProject);
+  await page.waitForSelector("#qte-target", { visible: true });
+  assert.equal(await page.$eval("#qte-target span", label => label.textContent), "向右闪避");
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "failed");
+  assert.deepEqual(errors, []);
+  console.log("✓ 限时选项优先选择较早收束的分支或指定选项，手机手势与 QTE 超时分别触发成功与失败分支");
 } finally {
   try { await browser?.close(); } finally { server?.kill(); }
 }

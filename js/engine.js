@@ -209,6 +209,15 @@
         return;
       }
 
+      if (node.type === "qte") {
+        this.choiceOpen = true;
+        this.setSkip(false);
+        this.video.pause();
+        this._startFallback(0);
+        this.emit("qte", { config: node.qte || {} });
+        return;
+      }
+
       if (!node.video) {
         if (node.type === "choice") {
           // A choice node has no playback timeline of its own. Keep the
@@ -502,6 +511,9 @@
         prompt: this.node.prompt || "",
         options: options,
         timeout: this.node.timeout || 0,
+        timerEnabled: this.node.timerEnabled ?? Number(this.node.timeout) > 0,
+        timerTrack: this.node.timerTrack,
+        timerFill: this.node.timerFill,
         choiceStyle: this.node.choiceStyle || null,
       });
     }
@@ -531,6 +543,15 @@
       return true;
     }
 
+    resolveQte(success) {
+      if (!this.choiceOpen || this.node?.type !== "qte" || this.paused) return;
+      const next = success ? this.node.successNext : this.node.failureNext;
+      this._resetChoice();
+      this.emit("choiceClosed", {});
+      if (next) this.playNode(next);
+      else this.finishNode();
+    }
+
     timeoutChoice() {
       if (!this.choiceOpen || !this.node) return;
       const node = this.node;
@@ -541,15 +562,61 @@
         this.playNode(node.timeoutNext);
         return;
       }
-      const idx = (node.options || []).findIndex(
-        (o) => L.evalCond(o.require, this.state.flags)
-      );
+      const options = node.options || [];
+      const available = options.map((option, index) => ({ option, index }))
+        .filter(({ option }) => L.evalCond(option.require, this.state.flags));
+      const preferred = available.find(({ option }) => node.defaultOptionId && option.id === node.defaultOptionId);
+      let idx = preferred?.index ?? -1;
+      if (idx < 0 && available.length) {
+        idx = available[0].index;
+        let shortest = Infinity;
+        for (const { option, index } of available) {
+          const distance = this.maxNodesToStoryTree(option.next, L.applyEffects(this.state.flags, option));
+          if (distance < shortest) {
+            shortest = distance;
+            idx = index;
+          }
+        }
+      }
       if (idx >= 0) this.choose(idx);
       else {
         this._resetChoice();
+        this.choiceAnswered = true;
         this.emit("choiceClosed", {});
         this.finishNode();
       }
+    }
+
+    maxNodesToStoryTree(start, flags) {
+      const path = new Set();
+      const visit = (id, currentFlags) => {
+        const node = this.story.nodes[id];
+        if (!node || path.has(id)) return Infinity;
+        if (node.type === "branch_end" || node.type === "ending") return 1;
+
+        path.add(id);
+        let remaining;
+        if (node.type === "choice") {
+          const options = (node.options || []).filter((option) => L.evalCond(option.require, currentFlags));
+          remaining = options.length
+            ? Math.max(...options.map((option) => visit(option.next, L.applyEffects(currentFlags, option))))
+            : Infinity;
+        } else if (node.type === "qte") {
+          remaining = visit(node.successNext, currentFlags);
+          if (node.qte?.failOnMiss || Number(node.qte?.timeout) > 0) {
+            remaining = Math.max(remaining, visit(node.failureNext, currentFlags));
+          }
+        } else {
+          const nextFlags = node.moneyDelta && node.type === "scene"
+            ? { ...currentFlags, money: Number(currentFlags.money ?? this.story.wallet?.initial ?? 0) + node.moneyDelta }
+            : currentFlags;
+          const next = L.resolveNext(node.next, nextFlags);
+          remaining = next ? visit(next, nextFlags) : 0;
+        }
+        path.delete(id);
+        return remaining + 1;
+      };
+      return visit(start, flags);
     }
 
     _resetChoice() {

@@ -150,6 +150,7 @@
   }
 
   function allNextTargets(node) {
+    if (node.type === "qte") return [node.successNext, node.failureNext].filter(Boolean);
     const out = [];
     if (!node) return out;
     if (typeof node.next === "string") out.push(node.next);
@@ -199,7 +200,7 @@
     });
 
     const referencedEndings = Object.create(null);
-    const types = { scene: 1, choice: 1, branch: 1, ending: 1 };
+    const types = { scene: 1, choice: 1, branch: 1, ending: 1, qte: 1, branch_end: 1 };
 
     Object.keys(nodes).forEach(function (id) {
       const node = nodes[id];
@@ -278,7 +279,8 @@
         if (target && !nodes[target]) err(where + " points to missing node: " + target);
       });
 
-      if (!node.video && node.type !== "branch" && node.type !== "choice") {
+      if (node.type === "qte" && (!node.successNext || !node.failureNext)) err(where + " requires success and failure targets");
+      if (!node.video && ["scene", "ending"].includes(node.type)) {
         warn(where + " has no video (text-only node)");
       }
     });

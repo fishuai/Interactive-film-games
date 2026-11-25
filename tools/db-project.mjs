@@ -161,7 +161,9 @@ export async function loadProject(projectId) {
     );
 
     const nodeMap = new Map();
+    const defaultOptionIndexes = new Map();
     for (const node of nodeRows) {
+      const interaction = node.INTERACTION_JSON ? JSON.parse(node.INTERACTION_JSON) : {};
       const current = {
         id: node.NODE_ID,
         type: node.NODE_TYPE,
@@ -187,10 +189,15 @@ export async function loadProject(projectId) {
         choice: null,
         returnTo: branchTargets.get(node.NODE_ID) || null,
       };
+      if (node.NODE_TYPE === "qte") current.qte = interaction.qte || {};
       if (node.NODE_TYPE === "choice") {
+        defaultOptionIndexes.set(node.NODE_ID, interaction.defaultOptionIndex);
         current.choice = {
           prompt: node.PROMPT_TEXT || "",
           timeout: Number(node.TIMEOUT_SECONDS) || 0,
+          ...(typeof interaction.timerEnabled === "boolean" ? { timerEnabled: interaction.timerEnabled } : {}),
+          ...(interaction.timerTrack ? { timerTrack: interaction.timerTrack } : {}),
+          ...(interaction.timerFill ? { timerFill: interaction.timerFill } : {}),
           options: [],
           style: {
             layout: ["bottom", "top", "center", "custom"].includes(node.LAYOUT_MODE) ? node.LAYOUT_MODE : "bottom",
@@ -254,7 +261,9 @@ export async function loadProject(projectId) {
     }
 
     for (const node of nodeMap.values()) {
-      if (node.choice && node.choice.options.length === 0) node.choice = null;
+      if (!node.choice) continue;
+      const defaultOption = node.choice.options[defaultOptionIndexes.get(node.id)];
+      if (defaultOption) node.choice.defaultOptionId = defaultOption.id;
     }
 
     return {

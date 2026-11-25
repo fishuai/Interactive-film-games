@@ -3,6 +3,9 @@
    VS Code Dark+ palette
    ============================================================ */
 
+.qte-preview { position: relative; width: min(100%, 150px); aspect-ratio: 9 / 19.5; margin: 8px auto; overflow: hidden; background: #141b24; border: 1px solid #64748b; border-radius: 8px; cursor: crosshair; }
+.qte-preview i { display: grid; place-content: center; overflow: hidden; overflow-wrap: anywhere; text-align: center; font-size: 10px; font-style: normal; position: absolute; transform: translate(-50%, -50%); aspect-ratio: 1; border: 2px solid #74e5cc; border-radius: 50%; pointer-events: none; }
+
 :root {
   --bg: #1e1e1e;
   --bg-2: #252526;
