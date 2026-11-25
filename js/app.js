@@ -673,13 +673,8 @@
     scenes.forEach((id) => {
       if (!depth.has(id)) depth.set(id, Math.max(0, ...depth.values()) + 1);
     });
-    const ordered = scenes.slice().sort((a, b) => {
-      const da = depth.get(a) || 0;
-      const db = depth.get(b) || 0;
-      if (da !== db) return da - db;
-      return (story.nodes[a]?.sceneTitle || a).localeCompare(story.nodes[b]?.sceneTitle || b);
-    });
-    return { scenes: ordered, edges, start, depth, locked };
+    // Breadth-first discovery follows the editor's option order within each row group.
+    return { scenes: [...depth.keys()], edges, start, depth, locked };
   }
 
   let storyTreeTimer;

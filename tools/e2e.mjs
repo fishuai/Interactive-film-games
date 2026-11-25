@@ -189,6 +189,12 @@ try {
   await page.waitForFunction(() => document.querySelector("#wallet-notice").textContent === "¥975");
   await page.waitForSelector("#deadend-root", { visible: true });
   assert.deepEqual(await page.$eval(".story-node.is-locked", node => [node.textContent, node.disabled, node.hasAttribute("data-story-jump")]), ["左侧路线", true, false]);
+  const branchOrder = await page.$eval(".story-tree-canvas", canvas => {
+    const firstOption = canvas.querySelector(".story-node.is-locked");
+    const secondOption = canvas.querySelector('[data-story-jump="right"]');
+    return firstOption.style.left === secondOption.style.left && firstOption.offsetTop < secondOption.offsetTop;
+  });
+  assert.equal(branchOrder, true, "剧情树的同级分支按编辑器选项顺序排列");
   await page.tap("[data-game-pause]");
   await page.waitForSelector('.modal [data-pause="resume"]', { visible: true });
   await page.tap('.modal [data-pause="resume"]');
