@@ -527,8 +527,20 @@ try {
   assert.equal(await page.$eval(".journal-panel-frame figcaption", node => node.textContent), "桌上的纸条");
   await page.select('[data-journal-appearance="fit"]', "cover");
   assert.equal(await page.$eval(".journal-panel-frame", frame => frame.style.getPropertyValue("--journal-image-fit")), "cover");
-  await page.click('[data-action="journal-panel-close"]');
-  assert.equal(await page.$eval("#journal-panel", panel => panel.hidden), true);
+  assert.equal(await page.$("[data-journal-catalog-back]"), null);
+  await page.click(".journal-panel-frame figcaption");
+  assert.equal(await page.$eval("#journal-panel", panel => panel.hidden), false);
+  await page.waitForSelector("[data-journal-catalog]", { visible: true });
+  assert.equal(await page.$("[data-journal-catalog] img"), null);
+  await page.click('[data-action="journal-panel"]');
+  await page.click('#wb-rail [data-action="project-settings"]');
+  await page.$eval("#editor-background", input => {
+    input.value = "#233044";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  assert.equal(await page.$eval("#canvas-viewport", canvas => getComputedStyle(canvas).backgroundColor), "rgb(35, 48, 68)");
+  assert.equal(await page.evaluate(() => localStorage.getItem("fmv.editor.background")), "#233044");
+  await page.click(".modal-close");
   const journalMarker = await page.$("[data-journal-preview-handle]");
   await journalMarker.scrollIntoView();
   const markerBox = await journalMarker.boundingBox();

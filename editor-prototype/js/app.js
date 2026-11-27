@@ -86,7 +86,22 @@
 
   document.addEventListener("DOMContentLoaded", init);
 
+  const EDITOR_BACKGROUND_KEY = "fmv.editor.background";
+
+  function editorBackground() {
+    try {
+      const value = localStorage.getItem(EDITOR_BACKGROUND_KEY);
+      if (/^#[0-9a-f]{6}$/i.test(value || "")) return value;
+    } catch (_) {}
+    return "#181818";
+  }
+
+  function applyEditorBackground(color) {
+    document.documentElement.style.setProperty("--editor-background", color);
+  }
+
   async function init() {
+    applyEditorBackground(editorBackground());
     let loaded = null;
     let fromDatabase = false;
     try {
@@ -357,7 +372,7 @@
       if (entry) {
         state.journalCatalog = entry.dataset.journalCatalog;
         renderJournalPanel();
-      } else if (event.target.closest("[data-journal-catalog-back]")) {
+      } else if (state.journalCatalog && !event.target.closest("button, input, select, textarea, label")) {
         state.journalCatalog = null;
         renderJournalPanel();
       }
@@ -1910,6 +1925,15 @@
     renderInspector();
   }
 
+  function setJournalPanelOpen(open) {
+    $("#journal-panel").hidden = !open;
+    const rail = $('#wb-rail [data-action="journal-panel"]');
+    rail.setAttribute("aria-expanded", String(open));
+    rail.classList.toggle("is-active", open);
+    if (!open) state.journalCatalog = null;
+    else renderJournalPanel();
+  }
+
   function renderJournalPanel() {
     const panel = $("#journal-panel");
     if (panel.hidden) return;
@@ -1918,13 +1942,13 @@
     const style = P.meta.settings.journalAppearance || {};
     const image = (entry) => entry.image ? '<img src="' + esc(entry.image) + '" alt="">' : "";
     const titleStyle = (entry) => ' style="color:' + esc(entry.titleColor || "#ffffff") + ';font-size:' + Number(entry.titleSize || 18) + 'px"';
-    panel.innerHTML = '<h2><button type="button" data-action="journal-panel-close" aria-label="收拢背包">背包 <span aria-hidden="true">▾</span></button></h2><div class="journal-panel-phone">' + (item
-      ? '<button type="button" class="mini-btn" data-journal-catalog-back>返回列表</button><h3' + titleStyle(item) + '>' +
+    panel.innerHTML = '<h2><button type="button" data-action="journal-collapse" aria-label="收拢日志列表">背包 <span aria-hidden="true">▾</span></button></h2><div class="journal-panel-phone">' + (item
+      ? '<h3' + titleStyle(item) + '>' +
         esc(item.title || "未填写标题") + '</h3><figure class="journal-panel-frame" style="--journal-image-fit:' +
         (style.fit === "cover" ? "cover" : "contain") + ';--journal-image-opacity:' + ((style.opacity ?? 100) / 100) + ';--journal-image-width:' + (style.width ?? 100) + '%">' + image(item) +
         '<figcaption>' + esc(item.detail || "") + '</figcaption></figure>'
       : '<div class="journal-panel-grid">' + entries.map((entry) => '<button type="button" data-journal-catalog="' +
-        esc(entry.id) + '">' + image(entry) + '<b' + titleStyle(entry) + '>' + esc(entry.title || "未填写标题") + '</b></button>').join("") +
+        esc(entry.id) + '"><b' + titleStyle(entry) + '>' + esc(entry.title || "未填写标题") + '</b></button>').join("") +
         (entries.length ? '</div>' : '<p>还没有日志</p></div>')) + '</div>' +
       '<div class="field"><label>大图填充<select class="select" data-journal-appearance="fit"><option value="contain">完整显示</option>' +
       '<option value="cover"' + (style.fit === "cover" ? ' selected' : '') + '>填满</option></select></label></div>' +
@@ -3313,6 +3337,9 @@
       sub: "项目标题、章节、结局都会自动保存到浏览器本地。",
       wide: true,
       body:
+        '<div class="settings-block"><div class="section-head"><h3>编辑器外观</h3></div>' +
+        '<div class="field"><label for="editor-background">背景颜色</label><input id="editor-background" type="color" value="' +
+        editorBackground() + '"></div></div>' +
         '<div class="settings-block"><div class="section-head"><h3>基本信息</h3></div>' +
         '<div class="field"><label>项目标题</label><input class="input" data-project-field="title" value="' + esc(P.meta.title) + '"></div>' +
         '<div class="field"><label>副标题</label><input class="input" data-project-field="subtitle" value="' + esc(P.meta.subtitle || "") + '"></div>' +
@@ -3337,6 +3364,11 @@
         '<p class="setting-hint">新建空白会覆盖当前本地工程。</p></div>',
     });
     bindProjectSettings();
+    $("#editor-background").addEventListener("input", (event) => {
+      const color = event.target.value;
+      applyEditorBackground(color);
+      try { localStorage.setItem(EDITOR_BACKGROUND_KEY, color); } catch (_) {}
+    });
   }
 
   function bindProjectSettings() {
@@ -5233,14 +5265,11 @@
         closeModal();
         toast("原型：真实版本会提供一键修复建议");
       } else if (act === "project-settings") openProjectSettings();
-      else if (act === "journal-panel" || act === "journal-panel-close") {
-        const panel = $("#journal-panel");
-        panel.hidden = act === "journal-panel-close" || !panel.hidden;
-        const rail = $('#wb-rail [data-action="journal-panel"]');
-        rail.setAttribute("aria-expanded", String(!panel.hidden));
-        rail.classList.toggle("is-active", !panel.hidden);
-        if (act === "journal-panel-close") rail.focus();
+      else if (act === "journal-panel") setJournalPanelOpen($("#journal-panel").hidden);
+      else if (act === "journal-collapse") {
+        state.journalCatalog = null;
         renderJournalPanel();
+        $('[data-action="journal-collapse"]')?.focus();
       }
       else if (act === "button-layout") {
         if (saveProject()) window.FMVLayoutEditor.open(P.meta.settings.buttonLayout || {}, (layout) => {

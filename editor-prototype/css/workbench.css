@@ -129,7 +129,7 @@ body { overflow: hidden; }
 .rail-btn.is-active { color: var(--gold-bright); border-left-color: var(--gold); background: rgba(55, 148, 255, 0.055); }
 .rail-spacer { flex: 1; }
 
-.wb-main { position: relative; min-width: 0; min-height: 0; background: var(--bg); }
+.wb-main { position: relative; min-width: 0; min-height: 0; background: var(--editor-background, var(--bg)); }
 .wb-main .view { position: absolute; inset: 0; }
 .wb-main .view[hidden] { display: none !important; }
 .view-story { display: block; }
