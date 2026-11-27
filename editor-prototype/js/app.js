@@ -382,7 +382,39 @@
       });
     }
 
-    $("#node-layer").addEventListener("pointerdown", onNodePointerDown);
+    const nodeLayer = $("#node-layer");
+    nodeLayer.addEventListener("pointerdown", onNodePointerDown);
+    nodeLayer.addEventListener("dragstart", (event) => {
+      const card = event.target.closest("[data-affection-event]");
+      if (card) event.dataTransfer.setData("application/x-fmv-affection", card.dataset.affectionEvent);
+    });
+    nodeLayer.addEventListener("dragover", (event) => {
+      if (event.target.closest(".node-card.type-scene") &&
+          event.dataTransfer.types.includes("application/x-fmv-affection")) event.preventDefault();
+    });
+    nodeLayer.addEventListener("drop", (event) => {
+      const card = event.target.closest(".node-card.type-scene");
+      const id = event.dataTransfer.getData("application/x-fmv-affection");
+      if (!card || !id) return;
+      event.preventDefault();
+      const source = P.nodes.find((node) => node.affectionEvents?.some((item) => item.id === id));
+      const target = getNode(card.dataset.node);
+      if (!source || !target) return;
+      const [item] = source.affectionEvents.splice(source.affectionEvents.findIndex((entry) => entry.id === id), 1);
+      const box = card.getBoundingClientRect();
+      item.at = Math.min(item.at, durationOf(target));
+      item.side = event.clientY < box.top + box.height / 2 ? "top" : "bottom";
+      (target.affectionEvents ||= []).push(item);
+      state.selectedNode = target.id;
+      markDirty();
+      renderAll();
+    });
+    nodeLayer.addEventListener("click", (event) => {
+      const card = event.target.closest("[data-affection-event]");
+      if (!card) return;
+      selectNode(card.closest(".node-card").dataset.node, false);
+      document.getElementById("affection-" + card.dataset.affectionEvent)?.scrollIntoView({ block: "nearest" });
+    });
     $("#canvas-viewport").addEventListener("pointerdown", onCanvasPointerDown);
     $("#canvas-viewport").addEventListener("wheel", onWheel, { passive: false });
 
@@ -1087,7 +1119,7 @@
           '<div class="node-meta"><span class="node-code">' + esc(node.id) + "</span><span class=\"node-dur\">" +
           (node.type === "if" || node.type === "switch" || node.type === "branch_end" ? "logic" : fmt(durationOf(node)) + "s") + "</span></div>" +
           '<div class="node-sub">' + nodeSub(node, clip) + "</div>" +
-          "</div></article>"
+          "</div>" + affectionBadges(node) + "</article>"
         );
       })
       .join("");
@@ -1295,7 +1327,7 @@
       startConnection(node, e, portEl.dataset.port);
       return;
     }
-    if (e.target.closest(".port.in")) return;
+    if (e.target.closest(".port.in, [data-affection-event]")) return;
     selectNode(node.id, false, true);
     $$("#node-layer .node-card").forEach((el) => {
       el.classList.toggle("is-selected", el.dataset.node === node.id);
@@ -1673,7 +1705,7 @@
       '<p class="insp-sub">' +
       (isLogic ? "逻辑节点" : isChoice ? ((node.choice && node.choice.options) || []).length + " 个选项" : "场景节点") + "</p>" +
       '<details class="insp-section" open><summary>内容</summary>' + content + "</details>" +
-      (isChoice ? choiceSection(node) : "") + (node.type === "qte" ? qteSection(node, allNodeOptions) : "") + logic + money + outputs + branchEnd + ending +
+      (isChoice ? choiceSection(node) : "") + (node.type === "qte" ? qteSection(node, allNodeOptions) : "") + logic + money + (node.type === "scene" ? affectionSection(node) : "") + outputs + branchEnd + ending +
       "</div>";
   }
 
@@ -1713,11 +1745,115 @@
     return condition;
   }
 
+  function affectionCharacters() {
+    return P.fields.filter((field) => field.id.startsWith("aff_"));
+  }
+
+  function affectionCharacterOptions(selected) {
+    return '<option value="">选择角色</option>' + affectionCharacters().map((field) =>
+      '<option value="' + esc(field.id) + '"' + (field.id === selected ? " selected" : "") + '>' + esc(field.label) + '</option>').join("");
+  }
+
+  function affectionBadges(node) {
+    return ["top", "bottom"].map((side) => {
+      const items = (node.affectionEvents || []).filter((item) => (item.side || "bottom") === side);
+      if (!items.length) return "";
+      return '<div class="affection-badges ' + side + '">' + items.map((item) => {
+        const name = affectionCharacters().find((field) => field.id === item.field)?.label?.trim();
+        return '<button type="button" draggable="true" data-affection-event="' + esc(item.id) + '" title="点击编辑，拖动到另一场景">' +
+          (name ? esc(name) : affectionNameWarning()) + ' ♥ · ' + Number(item.at) + 's</button>';
+      }).join("") + '</div>';
+    }).join("");
+  }
+
+  function affectionNameWarning() {
+    return '<b class="affection-name-warning" title="请先选择好感度角色" aria-label="请先选择好感度角色">!</b>';
+  }
+
+  function affectionSection(node) {
+    return '<details class="insp-section" open><summary>好感度</summary>' +
+      '<button type="button" class="mini-btn" data-act="affection-characters">管理角色</button> ' +
+      '<button type="button" class="mini-btn" data-act="add-affection">＋ 变化事件</button>' +
+      (node.affectionEvents || []).map((item, index) => {
+        const name = affectionCharacters().find((field) => field.id === item.field)?.label?.trim();
+        const attr = ' data-affection-index="' + index + '" data-affection-field="';
+        const number = (key, label, min, max, step) => '<label>' + label + '<input class="input" type="number" min="' + min +
+          '" max="' + max + '" step="' + step + '" value="' + Number(item[key]) + '"' + attr + key + '"></label>';
+        return '<div class="choice-style-box" id="affection-' + esc(item.id) + '">' +
+          '<select class="select"' + attr + 'field">' + affectionCharacterOptions(item.field) + '</select>' +
+          '<div class="qte-preview affection-preview" data-affection-preview="' + index + '" title="点击调整爱心位置">' +
+          '<span style="left:' + Number(item.x) + '%;top:' + Number(item.y) + '%;width:' + Number(item.size) + '%">' +
+          '<em>' + (name ? esc(name) : affectionNameWarning()) + '</em>' +
+          (item.image ? '<img src="' + esc(item.image) + '" alt="">' : '♥') + '</span></div>' +
+          '<div class="field-row">' + number("at", "触发秒数", 0, durationOf(node), 0.1) + number("delta", "变化值", -100000, 100000, 1) + '</div>' +
+          '<div class="field-row">' + number("x", "横向 %", 0, 100, 1) + number("y", "纵向 %", 0, 100, 1) +
+          number("size", "宽度 %", 5, 60, 1) + '</div>' +
+          '<select class="select"' + attr + 'side"><option value="bottom">吸附下方</option><option value="top"' +
+          (item.side === "top" ? " selected" : "") + '>吸附上方</option></select>' +
+          '<label>爱心图片<input type="file" accept="image/png,image/webp,image/jpeg"' + attr + 'image"></label>' +
+          (item.image ? '<button class="mini-btn" data-act="clear-affection-image" data-index="' + index + '">恢复默认爱心</button>' : '') +
+          '<button type="button" class="mini-btn danger" data-act="delete-affection" data-index="' + index + '">删除事件</button></div>';
+      }).join("") + '</details>';
+  }
+
+  function openAffectionCharacters() {
+    showModal({
+      kicker: "AFFECTION",
+      title: "好感度角色",
+      body: '<form id="affection-characters"><div class="field-row"><input class="input" name="label" placeholder="角色名称" required>' +
+        '<input class="input" name="initial" type="number" value="0" required><button class="mini-btn">新增角色</button></div></form>' +
+        affectionCharacters().map((field) => '<div class="field-row"><input class="input" data-character-name="' + esc(field.id) +
+          '" value="' + esc(field.label) + '" aria-label="角色名称"><input class="input" type="number" data-character-initial="' +
+          esc(field.id) + '" value="' + Number(field.default) + '" aria-label="初始好感度"><label><input type="checkbox" data-character-remove="' +
+          esc(field.id) + '">删除</label></div>').join("") +
+        '<button type="button" class="mini-btn danger" id="remove-affection-characters">删除所选角色</button>',
+    });
+    $("#affection-characters").onsubmit = (event) => {
+      event.preventDefault();
+      const form = new FormData(event.target);
+      const label = String(form.get("label")).trim();
+      if (!label) return;
+      P.fields.push({ id: "aff_" + crypto.randomUUID().slice(0, 24), label, type: "number", default: Number(form.get("initial")) || 0 });
+      markDirty();
+      openAffectionCharacters();
+      renderInspector();
+    };
+    $$("[data-character-name], [data-character-initial]").forEach((input) => {
+      input.onchange = () => {
+        const field = P.fields.find((entry) => entry.id === (input.dataset.characterName || input.dataset.characterInitial));
+        if (input.dataset.characterName) field.label = input.value.trim() || field.label;
+        else field.default = Number(input.value) || 0;
+        markDirty();
+        renderInspector();
+        renderCanvas();
+      };
+    });
+    $("#remove-affection-characters").onclick = () => {
+      const ids = new Set($$("[data-character-remove]:checked").map((item) => item.dataset.characterRemove));
+      if (!ids.size) return;
+      const inUse = P.nodes.some((node) => node.affectionEvents?.some((item) => ids.has(item.field)) ||
+        [node.condition, node.nextCondition, ...(node.cases || []).map((item) => item.condition),
+          ...(node.choice?.options || []).map((item) => item.condition || item.require)]
+          .some((condition) => condition?.rules?.some((rule) => ids.has(rule.field))));
+      if (inUse) return toast("请先解除所选角色关联的事件和条件");
+      P.fields = P.fields.filter((field) => !ids.has(field.id));
+      markDirty();
+      openAffectionCharacters();
+      renderInspector();
+    };
+  }
+
   function conditionEditor(condition, path) {
     const c = condition || { mode: "all", rules: [] };
     const rules = c.rules || [];
     const fields = P.fields || [];
-    const fieldOptionHtml = (selected) =>
+    const choiceRule = selectedNode()?.type === "choice";
+    const fieldOptionHtml = (selected) => choiceRule
+      ? '<option value="">条件类型</option><option value="money"' + (selected === "money" ? " selected" : "") +
+        '>金额</option><option value="affection"' + (selected === "affection" || selected?.startsWith("aff_") ? " selected" : "") +
+        '>好感度</option>' + (selected && selected !== "money" && selected !== "affection" && !selected.startsWith("aff_")
+          ? '<option selected value="' + esc(selected) + '">' + esc(fields.find((field) => field.id === selected)?.label || selected) + '</option>' : '')
+      :
       '<option value="">字段</option>' +
       fields.map((field) => '<option value="' + esc(field.id) + '"' + (field.id === selected ? " selected" : "") + ">" + esc(field.label || field.id) + "</option>").join("");
     return (
@@ -1725,12 +1861,15 @@
       '<div class="cond-mode"><span>满足</span><select class="select" data-cond-mode="' + esc(path) + '">' +
       '<option value="all"' + (c.mode !== "any" ? " selected" : "") + ">全部 AND</option>" +
       '<option value="any"' + (c.mode === "any" ? " selected" : "") + ">任一 OR</option></select>" +
-      '<button class="mini-btn" data-act="add-field">＋ 字段</button></div>' +
-      (fields.length ? "" : '<div class="empty-hint small">还没有条件字段，先添加字段。</div>') +
+      (choiceRule ? '<button class="mini-btn" data-act="affection-characters">管理角色</button></div>' : '<button class="mini-btn" data-act="add-field">＋ 字段</button></div>') +
+      (choiceRule || fields.length ? "" : '<div class="empty-hint small">还没有条件字段，先添加字段。</div>') +
       rules.map((rule, index) =>
         '<div class="rule-row">' +
         '<select class="select" data-cond-path="' + esc(path) + '" data-rule="' + index + '" data-rule-part="field">' +
         fieldOptionHtml(rule.field) + "</select>" +
+        (choiceRule && (rule.field === "affection" || rule.field?.startsWith("aff_"))
+          ? '<select class="select" data-cond-path="' + esc(path) + '" data-rule="' + index + '" data-rule-part="character">' +
+            affectionCharacterOptions(rule.field) + '</select>' : "") +
         '<select class="select op" data-cond-path="' + esc(path) + '" data-rule="' + index + '" data-rule-part="op">' +
         ["==", "!=", ">", ">=", "<", "<=", "contains"].map((op) => '<option value="' + op + '"' + ((rule.op || "==") === op ? " selected" : "") + ">" + op + "</option>").join("") +
         "</select>" +
@@ -1891,6 +2030,17 @@
       qteNode.qte = {
         ...qteNode.qte,
         x: Math.round(1000 * (e.clientX - box.left) / box.width) / 10,
+    const affectionPreview = e.target.closest("[data-affection-preview]");
+    if (affectionPreview) {
+      const item = selectedNode()?.affectionEvents?.[Number(affectionPreview.dataset.affectionPreview)];
+      if (!item) return;
+      const box = affectionPreview.getBoundingClientRect();
+      item.x = Math.round(100 * (e.clientX - box.left) / box.width);
+      item.y = Math.round(100 * (e.clientY - box.top) / box.height);
+      markDirty();
+      renderInspector();
+      return;
+    }
         y: Math.round(1000 * (e.clientY - box.top) / box.height) / 10,
       };
       markDirty();
@@ -1917,9 +2067,24 @@
     if (!act) return;
     const action = act.dataset.act;
     const node = selectedNode();
-    if (action === "add-rule" && node) {
+    if (action === "affection-characters") {
+      openAffectionCharacters();
+    } else if (action === "add-affection" && node?.type === "scene") {
+      (node.affectionEvents ||= []).push({ id: crypto.randomUUID(), field: "", at: 0,
+        delta: 1, x: 68, y: 38, size: 16, side: "bottom" });
+      markDirty();
+      renderInspector();
+      renderCanvas();
+    } else if ((action === "delete-affection" || action === "clear-affection-image") && node?.affectionEvents) {
+      const index = Number(act.dataset.index);
+      if (action === "delete-affection") node.affectionEvents.splice(index, 1);
+      else delete node.affectionEvents[index].image;
+      markDirty();
+      renderInspector();
+      renderCanvas();
+    } else if (action === "add-rule" && node) {
       const condition = ensureCondition(node, act.dataset.condPath);
-      condition.rules.push({ field: P.fields[0] ? P.fields[0].id : "", op: "==", value: "" });
+      condition.rules.push({ field: node.type === "choice" ? "money" : (P.fields[0]?.id || ""), op: "==", value: "" });
       markDirty();
       renderInspector();
       renderCanvas();
@@ -2060,12 +2225,11 @@
       return;
     }
 
-    if (t.dataset.rulePart && t.dataset.condPath && node) {
+    if (t.dataset.rulePart === "value" && t.dataset.condPath && node) {
       const condition = ensureCondition(node, t.dataset.condPath);
       const rule = condition.rules[Number(t.dataset.rule)];
       if (rule) {
-        const part = t.dataset.rulePart;
-        rule[part] = part === "value" ? t.value : t.value;
+        rule.value = t.value;
         markDirty();
         renderEdges();
       }
@@ -2169,6 +2333,26 @@
       return;
     }
     if (t.dataset.qte && node.type === "qte") {
+    if (t.dataset.affectionField && node.affectionEvents) {
+      const item = node.affectionEvents[Number(t.dataset.affectionIndex)];
+      if (!item) return;
+      const key = t.dataset.affectionField;
+      if (key === "image") {
+        const file = t.files[0];
+        if (!file || !/^image\/(png|webp|jpeg)$/.test(file.type)) return;
+        const image = await imageFileToDataUrl(file, 400, 400);
+        if (!image || !P.nodes.some((entry) => entry.affectionEvents?.includes(item))) return;
+        item.image = image;
+      } else if (t.type === "number") {
+        item[key] = Math.max(Number(t.min), Math.min(Number(t.max), Number(t.value) || 0));
+      } else {
+        item[key] = t.value;
+      }
+      markDirty();
+      renderInspector();
+      renderCanvas();
+      return;
+    }
       const key = t.dataset.qte;
       node.qte ||= {};
       node.qte[key] = key === "text" ? t.value.trim() : t.type === "checkbox" ? t.checked : t.tagName === "SELECT" ? t.value :
@@ -2216,7 +2400,11 @@
     if (t.dataset.rulePart && t.dataset.condPath) {
       const condition = ensureCondition(node, t.dataset.condPath);
       const rule = condition.rules[Number(t.dataset.rule)];
-      if (rule) rule[t.dataset.rulePart] = t.value;
+      if (rule) {
+        const part = t.dataset.rulePart;
+        rule[part === "character" ? "field" : part] = part === "character" ? t.value || "affection" : t.value;
+        if (part === "field" || part === "character") renderInspector();
+      }
       markDirty();
       renderEdges();
       return;
@@ -4327,7 +4515,7 @@
       return;
     }
     const start = state.selectedNode || P.meta.settings.entry || P.nodes[0].id;
-    if (P.nodes.some((node) => node.type === "qte" ||
+    if (affectionCharacters().length || P.nodes.some((node) => node.type === "qte" || node.affectionEvents?.length ||
       (node.choice && (node.choice.timerEnabled ?? Number(node.choice.timeout) > 0)))) {
       openLocalDemo(start);
       return;

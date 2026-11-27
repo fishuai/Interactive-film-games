@@ -44,6 +44,8 @@ export async function loadProject(projectId) {
       "SELECT * FROM FMV_FIELDS WHERE PROJECT_ID = :id ORDER BY SORT_ORDER, FIELD_ID",
       { id }
     );
+    const runtimeField = (id) => /^money_[a-f0-9]{29}$/.test(id) ? "money" :
+      /^affp_[a-f0-9]{29}$/.test(id) ? "affection" : id;
     const optionRows = await query(
       connection,
       `SELECT O.* FROM FMV_FIELD_OPTIONS O
@@ -81,7 +83,7 @@ export async function loadProject(projectId) {
     }
     for (const rule of ruleRows) {
       const condition = conditions.get(rule.CONDITION_ID);
-      if (condition) condition.rules.push({ field: rule.FIELD_CODE, op: rule.OPERATOR_CODE, value: parseDefault(rule.VALUE_TEXT) });
+      if (condition) condition.rules.push({ field: runtimeField(rule.FIELD_CODE), op: rule.OPERATOR_CODE, value: parseDefault(rule.VALUE_TEXT) });
     }
 
     const assetRows = await query(
@@ -189,6 +191,7 @@ export async function loadProject(projectId) {
         choice: null,
         returnTo: branchTargets.get(node.NODE_ID) || null,
       };
+      if (Array.isArray(interaction.affectionEvents)) current.affectionEvents = interaction.affectionEvents;
       if (node.NODE_TYPE === "qte") current.qte = interaction.qte || {};
       if (node.NODE_TYPE === "choice") {
         defaultOptionIndexes.set(node.NODE_ID, interaction.defaultOptionIndex);
@@ -246,8 +249,8 @@ export async function loadProject(projectId) {
       const add = {};
       const set = {};
       for (const effect of effects) {
-        if (effect.EFFECT_TYPE === "add") add[effect.FIELD_CODE] = parseDefault(effect.VALUE_TEXT);
-        else set[effect.FIELD_CODE] = parseDefault(effect.VALUE_TEXT);
+        if (effect.EFFECT_TYPE === "add") add[runtimeField(effect.FIELD_CODE)] = parseDefault(effect.VALUE_TEXT);
+        else set[runtimeField(effect.FIELD_CODE)] = parseDefault(effect.VALUE_TEXT);
       }
       node.choice.options.push({
         id: choice.CHOICE_ID,
@@ -284,7 +287,7 @@ export async function loadProject(projectId) {
         },
       },
       chapters: [],
-      fields: fieldRows.map((field) => ({
+      fields: fieldRows.filter((field) => runtimeField(field.FIELD_ID) === field.FIELD_ID).map((field) => ({
         id: field.FIELD_ID,
         label: field.LABEL,
         type: field.FIELD_TYPE,

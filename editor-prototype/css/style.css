@@ -3,6 +3,15 @@
    VS Code Dark+ palette
    ============================================================ */
 
+.affection-badges { position: absolute; left: 10px; right: 10px; display: flex; gap: 3px; flex-wrap: wrap; }
+.affection-preview span { position: absolute; transform: translate(-50%, -50%); text-align: center; color: #ff76aa; pointer-events: none; }
+.affection-preview em { position: absolute; right: calc(100% + 4px); top: 50%; transform: translateY(-50%); color: #ffe3ee; font-size: 10px; font-style: normal; white-space: nowrap; }
+.affection-name-warning { color: #ff515b; font-weight: 800; }
+.affection-preview img { display: block; width: 100%; }
+.affection-badges.top { bottom: 100%; }
+.affection-badges.bottom { top: 100%; }
+.affection-badges button { border: 1px solid #ca6791; border-radius: 4px; padding: 3px 6px; background: #632d49; color: #ffd4e7; font-size: 11px; cursor: grab; }
+
 .qte-preview { position: relative; width: min(100%, 150px); aspect-ratio: 9 / 19.5; margin: 8px auto; overflow: hidden; background: #141b24; border: 1px solid #64748b; border-radius: 8px; cursor: crosshair; }
 .qte-preview i { display: grid; place-content: center; overflow: hidden; overflow-wrap: anywhere; text-align: center; font-size: 10px; font-style: normal; position: absolute; transform: translate(-50%, -50%); aspect-ratio: 1; border: 2px solid #74e5cc; border-radius: 50%; pointer-events: none; }
 

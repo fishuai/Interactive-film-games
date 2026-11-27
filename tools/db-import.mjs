@@ -65,8 +65,16 @@ async function main() {
     project = JSON.parse(raw.toString("utf8"));
   }
   const projectId = text(project.meta?.id) || uuid();
-  const fields = fieldList(project);
+  const moneyId = "money_" + crypto.createHash("sha256").update(projectId).digest("hex").slice(0, 29);
+  const affectionPlaceholderId = "affp_" + moneyId.slice(6);
+  const fields = [...fieldList(project)];
+  if (!fields.some((field) => field.id === "money")) {
+    fields.push({ id: moneyId, label: "金额", type: "number", default: Number(project.meta?.settings?.wallet?.initial) || 0 });
+  }
+  fields.push({ id: affectionPlaceholderId, label: "未选好感度角色", type: "number" });
   const fieldIds = new Map(fields.map((f) => [String(f.id || f.name), String(f.id || f.name)]));
+  if (!fieldIds.has("money")) fieldIds.set("money", moneyId);
+  fieldIds.set("affection", affectionPlaceholderId);
   const nodeIds = new Set((project.nodes || []).map((n) => String(n.id)));
 
   const connection = await oracledb.getConnection(cfg);
@@ -335,7 +343,7 @@ async function main() {
         timerFill: node.choice.timerFill,
         defaultOptionIndex: (node.choice.options || []).findIndex((option) =>
           node.choice.defaultOptionId && option.id === node.choice.defaultOptionId),
-      } : null;
+      } : node.affectionEvents?.length ? { affectionEvents: node.affectionEvents } : null;
       if (interaction) {
         await connection.execute("UPDATE FMV_NODES SET INTERACTION_JSON = :value WHERE NODE_ID = :id", {
           id: nodeId,

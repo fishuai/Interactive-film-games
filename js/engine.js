@@ -91,9 +91,7 @@
       (this.story.fields || []).forEach((field) => {
         flags[field.id] = field.default != null ? field.default : field.type === "number" ? 0 : field.type === "boolean" ? false : "";
       });
-      if (this.story.wallet || Object.values(this.story.nodes).some((node) => node.moneyDelta)) {
-        flags.money = Number(this.story.wallet?.initial) || 0;
-      }
+      flags.money = Number(this.story.wallet?.initial ?? flags.money) || 0;
       return flags;
     }
 
@@ -116,7 +114,7 @@
 
     restore(snapshot) {
       if (!snapshot || !snapshot.nodeId) return false;
-      this.state.flags = L.clone(snapshot.flags || {});
+      this.state.flags = { ...this._defaultFlags(), ...L.clone(snapshot.flags || {}) };
       this.state.history = L.clone(snapshot.history || []);
       this.state.trail = Array.isArray(snapshot.trail) ? snapshot.trail.filter((id) => Object.hasOwn(this.story.nodes, id)) : [];
       this.state.entries = Object.assign(Object.create(null), snapshot.entries || {});
@@ -125,7 +123,7 @@
       this.auto = false;
       this.skip = false;
       this.playNode(snapshot.nodeId, {
-        resume: { lineIndex: snapshot.lineIndex, time: snapshot.time },
+        resume: { lineIndex: snapshot.lineIndex, time: snapshot.time, affectionApplied: snapshot.affectionApplied },
       });
       return true;
     }
@@ -159,6 +157,7 @@
         this.state.entries[id] = L.clone(this.state.flags);
       }
       this.node = node;
+      this.affectionApplied = new Set(opts.resume?.affectionApplied || []);
       this.lines = L.sortedLines(node);
       this.lineIndex = -1;
       this.nodeStart = Number(node.start) || 0;
@@ -373,6 +372,7 @@
       if (this._isPlaying() && !this.paused) this.state.playtime += dt;
 
       const t = this.localTime();
+      if (this._isPlaying() && !this.paused) this.applySceneAffection(t - this.nodeStart);
 
       const idx = L.lineIndexAt(this.lines, t - this.nodeStart);
       if (idx > this.lineIndex) {
@@ -455,6 +455,15 @@
       }
     }
 
+    applySceneAffection(elapsed) {
+      for (const event of this.node.affectionEvents || []) {
+        if (this.affectionApplied.has(event.id) || Number(event.at) > elapsed) continue;
+        this.affectionApplied.add(event.id);
+        this.state.flags = L.applyEffects(this.state.flags, { add: { [event.field]: event.delta } });
+        if (Number(event.delta)) this.emit("affection", event);
+      }
+    }
+
     finishNode() {
       if (!this.node || this.finishedNode) return;
       if (this.node.type === "choice" && !this.choiceAnswered) {
@@ -480,6 +489,7 @@
         return;
       }
 
+      if (this.node.type === "scene") this.applySceneAffection(this.endLocal);
       if (this.node.type === "scene" && this.node.moneyDelta) {
         const delta = this.node.moneyDelta;
         const balance = Number(this.state.flags.money ?? this.story.wallet?.initial ?? 0) + delta;
@@ -607,9 +617,14 @@
             remaining = Math.max(remaining, visit(node.failureNext, currentFlags));
           }
         } else {
-          const nextFlags = node.moneyDelta && node.type === "scene"
+          let nextFlags = node.moneyDelta && node.type === "scene"
             ? { ...currentFlags, money: Number(currentFlags.money ?? this.story.wallet?.initial ?? 0) + node.moneyDelta }
             : currentFlags;
+          for (const event of node.affectionEvents || []) {
+            if (Number(event.at) <= Math.max(0.4, (Number(node.duration) || 8) - (Number(node.start) || 0))) {
+              nextFlags = L.applyEffects(nextFlags, { add: { [event.field]: event.delta } });
+            }
+          }
           const next = L.resolveNext(node.next, nextFlags);
           remaining = next ? visit(next, nextFlags) : 0;
         }
@@ -712,6 +727,7 @@
         lineIndex: this.lineIndex,
         time: this.localTime(),
         flags: L.clone(this.state.flags),
+        affectionApplied: [...(this.affectionApplied || [])],
         history: this.state.history.slice(-180),
         trail: this.state.trail.slice(),
         entries: L.clone(this.state.entries),

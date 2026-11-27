@@ -60,6 +60,7 @@
     const parts = rules
       .filter((rule) => rule && rule.field)
       .map((rule) => {
+        if (rule.field === "affection") return false;
         const op = rule.op || "==";
         const raw = rule.value;
         const value = raw === "true" ? true : raw === "false" ? false : raw !== "" && !Number.isNaN(Number(raw)) ? Number(raw) : raw;
@@ -211,6 +212,10 @@
         duration: asset ? duration : 2.5,
         start: asset ? startTime : 0,
         next,
+        ...(node.type === "scene" && node.affectionEvents?.length ? { affectionEvents: node.affectionEvents.filter((event) =>
+          event.field?.startsWith("aff_") && (p.fields || []).some((field) => field.id === event.field)).map((event) => ({
+          ...event, characterName: p.fields.find((field) => field.id === event.field).label || "",
+        })) } : {}),
         ...(node.type === "scene" && Number(node.moneyDelta) ? { moneyDelta: Math.trunc(Number(node.moneyDelta)) } : {}),
       };
 

@@ -379,6 +379,10 @@
         activity.record("info", "达成结局", data.ending.title);
         showStoryTreeAfterPause(sceneBeforeLastChoice() || fallbackCutoffScene(), data.ending, () => onEnding(data));
         break;
+      case "affection":
+        showAffectionHeart(data);
+        scheduleAutosave();
+        break;
       case "time":
         onTime(data);
         break;
@@ -484,6 +488,38 @@
     balanceAnimation.onfinish = () => { balanceLine.hidden = true; };
     changeAnimation.onfinish = () => { change.hidden = true; };
     walletAnimations = [balanceAnimation, changeAnimation];
+  }
+
+  function showAffectionHeart(event) {
+    const heart = document.createElement("span");
+    heart.className = "affection-heart";
+    heart.setAttribute("aria-hidden", "true");
+    heart.style.left = (event.x ?? 68) + "%";
+    heart.style.top = (event.y ?? 38) + "%";
+    heart.style.width = (event.size ?? 16) + "%";
+    if (/^data:image\/(png|webp|jpeg);base64,/i.test(event.image || "")) {
+      const image = document.createElement("img");
+      image.src = event.image;
+      image.alt = "";
+      heart.appendChild(image);
+    } else {
+      const glyph = document.createElement("b");
+      glyph.textContent = "♥";
+      heart.appendChild(glyph);
+    }
+    if (event.characterName) {
+      const name = document.createElement("span");
+      name.className = "affection-heart-name";
+      name.textContent = event.characterName;
+      heart.appendChild(name);
+    }
+    el.app.appendChild(heart);
+    const animation = heart.animate([
+      { opacity: 0, transform: "translate(-50%, -40%) scale(.65)" },
+      { opacity: 1, transform: "translate(-50%, -50%) scale(1.1)", offset: 0.25 },
+      { opacity: 0, transform: "translate(-50%, -90%) scale(1)" },
+    ], { duration: 1050, easing: "ease-out" });
+    animation.finished.then(() => heart.remove(), () => heart.remove());
   }
 
   function onNode(data) {

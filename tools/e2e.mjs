@@ -431,6 +431,56 @@ try {
   await page.touchscreen.touchEnd();
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
 
+  await page.setViewport({ width: 1440, height: 900 });
+  await openFreshEditor();
+  await page.waitForSelector('[data-act="affection-characters"]');
+  await page.click('[data-act="affection-characters"]');
+  await page.type('#affection-characters [name="label"]', "测试角色");
+  await page.click("#affection-characters button");
+  await page.click(".modal-close");
+  await page.click('[data-act="add-affection"]');
+  await page.waitForSelector("[data-affection-event]");
+  await page.waitForSelector("[data-affection-event] .affection-name-warning");
+  const characterSelect = '[data-affection-field="field"]';
+  const characterId = await page.$eval(characterSelect, select => select.options[1].value);
+  await page.select(characterSelect, characterId);
+  await page.evaluate(() => {
+    const badge = document.querySelector("[data-affection-event]");
+    const target = document.querySelector(".node-card[data-node=left]");
+    const dataTransfer = new DataTransfer();
+    badge.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer }));
+    target.dispatchEvent(new DragEvent("drop", { bubbles: true, dataTransfer, clientY: target.getBoundingClientRect().top }));
+  });
+  await page.waitForFunction(() => {
+    const snapshot = JSON.parse(localStorage.getItem("fmv.editor.project.v1"));
+    const character = snapshot.fields.find(field => field.label === "测试角色");
+    return character && snapshot.nodes.find(node => node.id === "left").affectionEvents?.some(event =>
+      event.field === character.id && event.side === "top") && !snapshot.nodes[0].affectionEvents?.length;
+  });
+  await page.$eval(".tree-node[data-node=select]", button => button.click());
+  await page.$eval('[data-cond-editor="option:0"] [data-act="add-rule"]', button => button.click());
+  await page.select('[data-cond-editor="option:0"] [data-rule-part="field"]', "affection");
+  await page.waitForSelector('[data-cond-editor="option:0"] [data-rule-part="character"]');
+
+  await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+  const affectionProject = structuredClone(project);
+  affectionProject.fields.push({ id: "aff_test", label: "测试角色", type: "number", default: 2 });
+  affectionProject.nodes[0].affectionEvents = [
+    { id: "heart", field: "aff_test", delta: 3, at: 0.15, x: 55, y: 40, size: 20 },
+  ];
+  affectionProject.nodes[1].choice.options[0].condition = { rules: [{ field: "aff_test", op: ">=", value: 5 }] };
+  affectionProject.nodes[1].choice.options[1].condition = { rules: [{ field: "money", op: ">=", value: 100 }] };
+  await startInteraction(affectionProject);
+  await page.waitForSelector(".affection-heart", { visible: true });
+  assert.equal(await page.$eval(".affection-heart", heart => heart.textContent), "♥测试角色");
+  const savedAffection = await page.evaluate(() => window.__FMV__.engine().snapshot());
+  assert.equal(savedAffection.flags.aff_test, 5);
+  await page.evaluate(saved => window.__FMV__.engine().restore(saved), savedAffection);
+  await page.evaluate(() => window.__FMV__.engine().finishNode());
+  await page.waitForSelector(".choice-card", { visible: true });
+  assert.equal(await page.evaluate(() => window.__FMV__.engine().state.flags.aff_test), 5);
+  assert.deepEqual(await page.$$eval(".choice-card", cards => cards.map(card => card.getAttribute("aria-disabled"))), ["false", "true"]);
+
   interactionProject.meta.settings.entry = "qte";
   qte.qte.timeout = 0.5;
   qte.qte.text = "向右闪避";
