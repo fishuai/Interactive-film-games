@@ -341,6 +341,8 @@ async function main() {
         timerEnabled: node.choice.timerEnabled,
         timerTrack: node.choice.timerTrack,
         timerFill: node.choice.timerFill,
+        sound: node.choice.sound,
+        optionPositions: node.choice.options?.map((option) => option.position || null),
         defaultOptionIndex: (node.choice.options || []).findIndex((option) =>
           node.choice.defaultOptionId && option.id === node.choice.defaultOptionId),
       } : node.affectionEvents?.length ? { affectionEvents: node.affectionEvents } : null;

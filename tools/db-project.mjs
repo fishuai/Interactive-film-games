@@ -164,6 +164,7 @@ export async function loadProject(projectId) {
 
     const nodeMap = new Map();
     const defaultOptionIndexes = new Map();
+    const optionPositions = new Map();
     for (const node of nodeRows) {
       const interaction = node.INTERACTION_JSON ? JSON.parse(node.INTERACTION_JSON) : {};
       const current = {
@@ -195,12 +196,14 @@ export async function loadProject(projectId) {
       if (node.NODE_TYPE === "qte") current.qte = interaction.qte || {};
       if (node.NODE_TYPE === "choice") {
         defaultOptionIndexes.set(node.NODE_ID, interaction.defaultOptionIndex);
+        optionPositions.set(node.NODE_ID, interaction.optionPositions);
         current.choice = {
           prompt: node.PROMPT_TEXT || "",
           timeout: Number(node.TIMEOUT_SECONDS) || 0,
           ...(typeof interaction.timerEnabled === "boolean" ? { timerEnabled: interaction.timerEnabled } : {}),
           ...(interaction.timerTrack ? { timerTrack: interaction.timerTrack } : {}),
           ...(interaction.timerFill ? { timerFill: interaction.timerFill } : {}),
+          ...(interaction.sound ? { sound: interaction.sound } : {}),
           options: [],
           style: {
             layout: ["bottom", "top", "center", "custom"].includes(node.LAYOUT_MODE) ? node.LAYOUT_MODE : "bottom",
@@ -254,6 +257,7 @@ export async function loadProject(projectId) {
       }
       node.choice.options.push({
         id: choice.CHOICE_ID,
+        ...(optionPositions.get(node.id)?.[node.choice.options.length] ? { position: optionPositions.get(node.id)[node.choice.options.length] } : {}),
         text: choice.CHOICE_TEXT,
         hint: choice.HINT_TEXT || "",
         target: choice.TARGET_NODE_ID,

@@ -202,6 +202,7 @@
     el.subText = $("#sub-text");
     el.qteLayer = $("#qte-layer");
     el.qteTarget = $("#qte-target");
+    el.qteDrop = $("#qte-drop");
     el.choiceLayer = $("#choice-layer");
     el.choicePrompt = $("#choice-prompt");
     el.choiceList = $("#choice-list");
@@ -370,7 +371,7 @@
         break;
       case "choiceMade":
         activity.record("info", "选择分支", data.option?.text);
-        sfx.choose();
+        if (data.automatic || !playInteractionSound(data.sound)) sfx.choose();
         break;
       case "choiceLocked":
         toast(data.option && data.option.lockText ? data.option.lockText : "条件未满足");
@@ -517,8 +518,9 @@
     const animation = heart.animate([
       { opacity: 0, transform: "translate(-50%, -40%) scale(.65)" },
       { opacity: 1, transform: "translate(-50%, -50%) scale(1.1)", offset: 0.25 },
+      { opacity: 1, transform: "translate(-50%, -50%) scale(1.1)", offset: 0.5 },
       { opacity: 0, transform: "translate(-50%, -90%) scale(1)" },
-    ], { duration: 1050, easing: "ease-out" });
+    ], { duration: Math.max(0.2, Math.min(20, Number(event.duration) || 1.05)) * 1000, easing: "ease-out" });
     animation.finished.then(() => heart.remove(), () => heart.remove());
   }
 
@@ -644,8 +646,8 @@
   }
 
   function storyNodeTargets(node) {
-    if (node.type === "qte") return [node.successNext, node.failureNext].filter(Boolean);
-    const targets = [];
+    if (node.type === "qte") return [node.successNext, node.failureNext, ...(node.qte?.sources || []).map((source) => source.next)].filter(Boolean);
+    const targets = (node.interactions || []).map((item) => item.id);
     if (typeof node.next === "string") targets.push(node.next);
     else if (node.next?.to) targets.push(node.next.to);
     if (Array.isArray(node.next)) node.next.forEach((route) => route.to && targets.push(route.to));
@@ -823,7 +825,7 @@
   function storyPointsTo(node, targetId) {
     if (!node || !targetId) return false;
     return node.next === targetId ||
-      node.successNext === targetId || node.failureNext === targetId ||
+      node.interactions?.some((item) => item.id === targetId) || node.successNext === targetId || node.failureNext === targetId || node.qte?.sources?.some((source) => source.next === targetId) ||
       node.trueNext === targetId ||
       node.falseNext === targetId ||
       node.defaultNext === targetId ||
@@ -1024,11 +1026,20 @@
     applyChoiceStyle(data.choiceStyle);
     el.choicePrompt.textContent = data.prompt || "";
     el.choiceList.innerHTML = "";
-    (data.options || []).forEach((option) => {
+    const options = data.options || [];
+    const positioned = options.some((option) => option.position);
+    el.choiceList.classList.toggle("is-positioned", positioned);
+    if (positioned) el.choiceLayer.appendChild(el.choiceList);
+    else el.choiceTimer.parentElement.insertBefore(el.choiceList, el.choiceTimer);
+    options.forEach((option, index) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "choice-card" + (option.locked ? " is-locked" : "");
       btn.dataset.index = String(option.index);
+      if (positioned) {
+        btn.style.left = (option.position?.x ?? 50) + "%";
+        btn.style.top = (option.position?.y ?? (92 - (options.length - index) * Math.min(8, 65 / options.length))) + "%";
+      }
       btn.setAttribute("aria-disabled", option.locked ? "true" : "false");
       btn.innerHTML =
         '<span class="choice-no">' + String(option.index + 1).padStart(2, "0") + "</span>" +
@@ -1092,63 +1103,140 @@
     ui.choiceRaf = requestAnimationFrame(step);
   }
 
+  function playInteractionSound(data) {
+    if (!/^data:audio\/(mpeg|wav|ogg|mp4|aac|webm);base64,/i.test(data || "")) return false;
+    const sound = new Audio(data);
+    sound.volume = Math.max(0, Math.min(1, settings.master * settings.sfx || 0));
+    if (sound.volume > 0) sound.play().catch(() => {});
+    return true;
+  }
+
   function onQte(config) {
     hideChoice();
     const layer = el.qteLayer;
     const button = el.qteTarget;
-    const gesture = config.gesture || "tap";
+    const gestureLabels = { tap: "单击", repeat: "连点", hold: "长按", drag: "拖到目标" };
+    const gesture = Object.hasOwn(gestureLabels, config.gesture) ? config.gesture : "tap";
     const size = Number(config.size) || 22;
     const clamp = (value, edge) => Math.max(edge, Math.min(100 - edge, value));
     button.style.width = size + "%";
     button.style.left = clamp(config.x ?? 65, size / 2) + "%";
     button.style.top = clamp(config.y ?? 68, size * layer.parentElement.clientWidth / layer.parentElement.clientHeight / 2) + "%";
-    const gestureLabel = { tap: "点按", up: "向上滑动", down: "向下滑动", left: "向左滑动", right: "向右滑动" }[gesture];
+    const gestureLabel = gestureLabels[gesture];
     const label = typeof config.text === "string" ? config.text.trim() : "";
     button.querySelector("span").textContent = label;
     button.setAttribute("aria-label", label ? label + "，" + gestureLabel : gestureLabel);
     layer.classList.toggle("is-strict", Boolean(config.failOnMiss));
     layer.hidden = false;
+    const dragging = gesture === "drag";
+    const targets = dragging ? config.sources || [{ label: "目标 A", x: config.x ?? 65, y: config.y ?? 68 }] : [];
+    button.classList.toggle("qte-source", dragging);
+    const targetCircles = targets.map((target, index) => {
+      const element = index === 0 ? button : button.cloneNode(true);
+      if (index > 0) {
+        element.removeAttribute("id");
+        element.dataset.qteGenerated = "";
+        layer.appendChild(element);
+      }
+      element.dataset.qteIndex = index;
+      element.style.left = target.x + "%";
+      element.style.top = target.y + "%";
+      element.querySelector("span").textContent = target.label;
+      element.setAttribute("aria-label", target.label);
+      return element;
+    });
+    const drop = el.qteDrop;
+    drop.hidden = !dragging;
+    drop.style.width = size + "%";
+    drop.style.left = (config.dropX ?? 35) + "%";
+    drop.style.top = (config.dropY ?? 45) + "%";
     let start = null;
+    let countdownStopped = false;
+    let taps = 0;
+    const tapCount = Math.max(2, Math.round(Number(config.tapCount) || 3));
+    const holdTime = (Number(config.holdSeconds) || 1) * 1000;
     const active = () => !engine.paused && !modalStack.length && !document.hidden;
     layer.onpointerdown = (event) => {
       if (!active() || !event.isPrimary || event.button !== 0) return;
-      if (!button.contains(event.target)) {
+      const pressed = dragging ? targetCircles.find((element) => element.contains(event.target)) :
+        button.contains(event.target) ? button : null;
+      if (!pressed) {
         if (config.failOnMiss) engine.resolveQte(false);
         return;
       }
-      start = { x: event.clientX, y: event.clientY, id: event.pointerId };
-      button.setPointerCapture(event.pointerId);
+      if (start) return;
+      if (gesture !== "tap" && !countdownStopped) {
+        countdownStopped = true;
+        for (const ring of rings) for (const animation of ring.getAnimations()) animation.pause();
+      }
+      playInteractionSound(config.sound);
+      start = { x: event.clientX, y: event.clientY, id: event.pointerId, held: 0, element: pressed };
+      pressed.setPointerCapture(event.pointerId);
+    };
+    layer.onpointermove = (event) => {
+      if (!start || start.id !== event.pointerId || !active()) return;
+      if (gesture === "drag") start.element.style.translate = (event.clientX - start.x) + "px " + (event.clientY - start.y) + "px";
+      if (gesture === "hold" && Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 18) {
+        start = null;
+        if (config.failOnMiss) engine.resolveQte(false);
+      }
     };
     layer.onpointerup = (event) => {
       if (!start || start.id !== event.pointerId || !active()) return;
       const dx = event.clientX - start.x;
       const dy = event.clientY - start.y;
+      const pressed = start.element;
       start = null;
       const distance = Math.hypot(dx, dy);
-      const direction = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : (dy > 0 ? "down" : "up");
-      const correct = gesture === "tap" ? distance < 18 :
-        distance >= Math.max(24, layer.clientWidth * 0.08) && direction === gesture;
-      if (correct || config.failOnMiss) engine.resolveQte(correct);
+      pressed.style.translate = "";
+      if (gesture === "repeat" && distance < 18) {
+        if (++taps >= tapCount) engine.resolveQte(true);
+        else button.style.setProperty("--qte-progress", (100 * taps / tapCount) + "%");
+        return;
+      }
+      const box = dragging ? drop.getBoundingClientRect() : null;
+      const correct = dragging
+        ? distance >= 8 && Math.hypot(event.clientX - box.left - box.width / 2, event.clientY - box.top - box.height / 2) <= box.width / 2
+        : gesture === "tap" && distance < 18;
+      if (correct || config.failOnMiss) engine.resolveQte(correct, Number(pressed.dataset.qteIndex));
     };
-    layer.onpointercancel = () => { start = null; };
+    layer.onpointercancel = () => { if (start) start.element.style.translate = ""; start = null; };
     button.onclick = (event) => {
-      if (event.detail === 0 && gesture === "tap" && active()) engine.resolveQte(true);
+      if (event.detail === 0 && gesture === "tap" && active()) {
+        playInteractionSound(config.sound);
+        engine.resolveQte(true);
+      }
     };
-    const ring = button.querySelector("i");
+    const buttonRing = button.querySelector("i");
+    buttonRing.hidden = false;
+    const rings = dragging ? targetCircles.map((target) => target.querySelector("i")) : [buttonRing];
+    for (const ring of rings) {
+      ring.hidden = false;
+      ring.getAnimations().forEach((animation) => animation.cancel());
+      ring.style.transform = "";
+    }
     let left = Math.max(0, Math.min(60, Number(config.timeout) || 0)) * 1000;
-    ring.hidden = false;
-    ring.style.transform = "";
     if (!left) {
-      ring.animate([{ transform: "scale(1.5)" }, { transform: "scale(1)" }], { duration: 450 });
-      return;
+      for (const ring of rings) ring.animate([{ transform: "scale(1.5)" }, { transform: "scale(1)" }], { duration: 450 });
+      if (gesture !== "hold") return;
     }
     const total = left;
     let last = performance.now();
     const frame = (now) => {
-      if (active()) left = Math.max(0, left - (now - last));
+      if (active()) {
+        if (!countdownStopped) left = Math.max(0, left - (now - last));
+        if (gesture === "hold" && start) {
+          start.held += now - last;
+          if (start.held >= holdTime && (countdownStopped || !total || left > 0)) {
+            engine.resolveQte(true);
+            return;
+          }
+        }
+      }
+      if (gesture === "hold") button.style.setProperty("--qte-progress", (100 * (start?.held || 0) / holdTime) + "%");
       last = now;
-      ring.style.transform = "scale(" + (1 + 0.5 * left / total) + ")";
-      if (left === 0 && active()) engine.resolveQte(false);
+      if (total) for (const ring of rings) ring.style.transform = "scale(" + (1 + 0.5 * left / total) + ")";
+      if (total && !countdownStopped && left === 0 && active()) engine.resolveQte(false);
       else ui.choiceRaf = requestAnimationFrame(frame);
     };
     ui.choiceRaf = requestAnimationFrame(frame);
@@ -1156,6 +1244,9 @@
 
   function hideChoice() {
     el.qteLayer.hidden = true;
+    el.qteLayer.querySelectorAll("[data-qte-generated]").forEach((element) => element.remove());
+    el.qteTarget.style.translate = "";
+    el.qteTarget.style.removeProperty("--qte-progress");
     cancelAnimationFrame(ui.choiceRaf);
     ui.choiceRaf = 0;
     el.choiceLayer.hidden = true;

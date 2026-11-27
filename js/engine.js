@@ -123,7 +123,7 @@
       this.auto = false;
       this.skip = false;
       this.playNode(snapshot.nodeId, {
-        resume: { lineIndex: snapshot.lineIndex, time: snapshot.time, affectionApplied: snapshot.affectionApplied },
+        resume: { lineIndex: snapshot.lineIndex, time: snapshot.time, affectionApplied: snapshot.affectionApplied, sceneMoneyApplied: snapshot.sceneMoneyApplied },
       });
       return true;
     }
@@ -158,6 +158,12 @@
       }
       this.node = node;
       this.affectionApplied = new Set(opts.resume?.affectionApplied || []);
+      const restoredTime = Number(opts.resume?.time) - (Number(node.start) || 0);
+      this.qteCompleted = new Set((node.interactions || [])
+        .filter((event) => event.at < restoredTime - 0.001).map((event) => event.id));
+      this.activeSceneQte = null;
+      this.sceneMoneyApplied = Boolean(opts.resume?.sceneMoneyApplied);
+      this.sceneQteNext = null;
       this.lines = L.sortedLines(node);
       this.lineIndex = -1;
       this.nodeStart = Number(node.start) || 0;
@@ -229,7 +235,7 @@
           this.openChoice();
           return;
         }
-        this._startFallback(this.nodeStart);
+        this._startFallback(opts.resume?.time ?? this.nodeStart);
         this.emit("ready", { mode: "fallback" });
         return;
       }
@@ -372,7 +378,10 @@
       if (this._isPlaying() && !this.paused) this.state.playtime += dt;
 
       const t = this.localTime();
-      if (this._isPlaying() && !this.paused) this.applySceneAffection(t - this.nodeStart);
+      if (!this.paused && !this.choiceOpen && !this.finishedNode && ["video", "fallback"].includes(this.mode)) {
+        if (this.openSceneQte(t - this.nodeStart)) return;
+        if (this._isPlaying()) this.applySceneAffection(t - this.nodeStart);
+      }
 
       const idx = L.lineIndexAt(this.lines, t - this.nodeStart);
       if (idx > this.lineIndex) {
@@ -455,6 +464,26 @@
       }
     }
 
+    openSceneQte(elapsed) {
+      const event = this.node.interactions?.find((item) => item.at <= elapsed + 0.001 && !this.qteCompleted.has(item.id));
+      const qte = this.story.nodes[event?.id];
+      if (!qte || this.choiceOpen) return false;
+      this.applySceneAffection(event.at);
+      if (event.at >= this.endLocal - 0.001) this.settleSceneMoney();
+      this.activeSceneQte = event;
+      this.choiceOpen = true;
+      if (!this.state.trail.includes(event.id)) this.state.trail.push(event.id);
+      this.setSkip(false);
+      if (this.mode === "video") {
+        this.video.pause();
+        this.video.currentTime = Math.min(this.video.duration || Infinity, this.nodeStart + event.at);
+      } else {
+        this.fallbackElapsed = this.nodeStart + event.at;
+      }
+      this.emit("qte", { config: qte.qte || {} });
+      return true;
+    }
+
     applySceneAffection(elapsed) {
       for (const event of this.node.affectionEvents || []) {
         if (this.affectionApplied.has(event.id) || Number(event.at) > elapsed) continue;
@@ -465,7 +494,8 @@
     }
 
     finishNode() {
-      if (!this.node || this.finishedNode) return;
+      if (!this.node || this.finishedNode || this.choiceOpen || this.node.type === "qte") return;
+      if (this.node.type === "scene" && this.openSceneQte(this.endLocal)) return;
       if (this.node.type === "choice" && !this.choiceAnswered) {
         if (!this.choiceOpen) this.openChoice();
         return;
@@ -490,15 +520,20 @@
       }
 
       if (this.node.type === "scene") this.applySceneAffection(this.endLocal);
-      if (this.node.type === "scene" && this.node.moneyDelta) {
-        const delta = this.node.moneyDelta;
-        const balance = Number(this.state.flags.money ?? this.story.wallet?.initial ?? 0) + delta;
-        this.state.flags.money = balance;
-        this.emit("money", { delta, balance });
-      }
-      const next = L.resolveNext(this.node.next, this.state.flags);
+      if (this.node.type === "scene") this.settleSceneMoney();
+      const next = this.sceneQteNext || L.resolveNext(this.node.next, this.state.flags);
       if (next) this.playNode(next);
-      else this.emit("deadend", { node: this.node });
+      else if (this.node.type === "scene") this.emit("deadend", { node: this.node });
+      else this.emit("error", { message: "互动节点没有可继续的场景" });
+    }
+
+    settleSceneMoney() {
+      const delta = this.node.moneyDelta;
+      if (!delta || this.sceneMoneyApplied) return;
+      this.sceneMoneyApplied = true;
+      const balance = Number(this.state.flags.money ?? this.story.wallet?.initial ?? 0) + delta;
+      this.state.flags.money = balance;
+      this.emit("money", { delta, balance });
     }
 
     // -------------------------------------------------------------- choices
@@ -512,6 +547,7 @@
       const options = (this.node.options || []).map((option, i) => ({
         index: i,
         text: option.text,
+        position: option.position,
         hint: option.hint || "",
         locked: !L.evalCond(option.require, this.state.flags),
         lockText: option.lockText || "条件未满足",
@@ -528,7 +564,7 @@
       });
     }
 
-    choose(index) {
+    choose(index, automatic = false) {
       if (!this.choiceOpen || !this.node || !this.node.options) return false;
       const option = this.node.options[index];
       if (!option) return false;
@@ -546,20 +582,36 @@
         ts: Date.now(),
       });
       if (this.state.history.length > 300) this.state.history.splice(0, this.state.history.length - 300);
-      this.emit("choiceMade", { option: option, index: index, flags: L.clone(this.state.flags) });
+      this.emit("choiceMade", { option: option, index: index, flags: L.clone(this.state.flags), sound: this.node.sound, automatic });
       this.emit("choiceClosed", {});
       if (option.next) this.playNode(option.next);
       else this.finishNode();
       return true;
     }
 
-    resolveQte(success) {
-      if (!this.choiceOpen || this.node?.type !== "qte" || this.paused) return;
-      const next = success ? this.node.successNext : this.node.failureNext;
+    resolveQte(success, sourceIndex) {
+      const event = this.activeSceneQte;
+      const qte = event ? this.story.nodes[event.id] : this.node;
+      if (!this.choiceOpen || qte?.type !== "qte" || this.paused) return;
+      const source = qte.qte?.sources?.[sourceIndex];
+      const next = success ? (source ? source.next : qte.successNext) : qte.failureNext;
+      if (event) {
+        this.qteCompleted.add(event.id);
+        if (next) this.sceneQteNext = next;
+      }
+      this.activeSceneQte = null;
       this._resetChoice();
       this.emit("choiceClosed", {});
-      if (next) this.playNode(next);
-      else this.finishNode();
+      if (event) {
+        if (event.at >= this.endLocal - 0.001 ||
+            (this.mode === "video" && this.video.ended)) this.finishNode();
+        else if (this.mode === "video") this._playVideo();
+      } else if (next) {
+        this.playNode(next);
+      } else {
+        this.finishedNode = true;
+        this.emit("error", { message: "请将 QTE 绑定到场景或连接后续场景" });
+      }
     }
 
     timeoutChoice() {
@@ -588,7 +640,7 @@
           }
         }
       }
-      if (idx >= 0) this.choose(idx);
+      if (idx >= 0) this.choose(idx, true);
       else {
         this._resetChoice();
         this.choiceAnswered = true;
@@ -612,7 +664,9 @@
             ? Math.max(...options.map((option) => visit(option.next, L.applyEffects(currentFlags, option))))
             : Infinity;
         } else if (node.type === "qte") {
-          remaining = visit(node.successNext, currentFlags);
+          const sources = node.qte?.gesture === "drag" ? node.qte.sources : null;
+          remaining = sources?.length ? Math.max(...sources.map((source) => visit(source.next, currentFlags))) :
+            visit(node.successNext, currentFlags);
           if (node.qte?.failOnMiss || Number(node.qte?.timeout) > 0) {
             remaining = Math.max(remaining, visit(node.failureNext, currentFlags));
           }
@@ -626,7 +680,17 @@
             }
           }
           const next = L.resolveNext(node.next, nextFlags);
-          remaining = next ? visit(next, nextFlags) : 0;
+          let exits = new Set([next]);
+          const interactions = node.interactions || [];
+          for (const event of interactions) {
+            const qte = this.story.nodes[event.id];
+            if (!qte) continue;
+            const sources = qte.qte?.gesture === "drag" ? qte.qte.sources : null;
+            const outcomes = sources?.length ? sources.map((source) => source.next) : [qte.successNext];
+            if (qte.qte?.failOnMiss || Number(qte.qte?.timeout) > 0) outcomes.push(qte.failureNext);
+            exits = new Set(outcomes.filter(Boolean).concat(outcomes.some((target) => !target) ? [...exits] : []));
+          }
+          remaining = interactions.length + Math.max(...[...exits].map((target) => target ? visit(target, nextFlags) : 0));
         }
         path.delete(id);
         return remaining + 1;
@@ -728,6 +792,7 @@
         time: this.localTime(),
         flags: L.clone(this.state.flags),
         affectionApplied: [...(this.affectionApplied || [])],
+        sceneMoneyApplied: this.sceneMoneyApplied,
         history: this.state.history.slice(-180),
         trail: this.state.trail.slice(),
         entries: L.clone(this.state.entries),

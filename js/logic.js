@@ -150,8 +150,9 @@
   }
 
   function allNextTargets(node) {
-    if (node.type === "qte") return [node.successNext, node.failureNext].filter(Boolean);
-    const out = [];
+
+    if (node.type === "qte") return [node.successNext, node.failureNext, ...(node.qte?.sources || []).map((source) => source.next)].filter(Boolean);
+    const out = (node.interactions || []).map((item) => item.id);
     if (!node) return out;
     if (typeof node.next === "string") out.push(node.next);
     else if (Array.isArray(node.next)) {
@@ -279,7 +280,13 @@
         if (target && !nodes[target]) err(where + " points to missing node: " + target);
       });
 
-      if (node.type === "qte" && (!node.successNext || !node.failureNext)) err(where + " requires success and failure targets");
+      if (node.type === "qte") {
+        const sources = node.qte?.gesture === "drag" ? node.qte.sources : null;
+        const attached = Object.values(nodes).some((scene) => scene.interactions?.some((item) => item.id === id));
+        if (!attached && (!node.failureNext || (sources?.length ? sources.some((source) => !source.next) : !node.successNext))) {
+          err(where + " requires interaction branch targets");
+        }
+      }
       if (!node.video && ["scene", "ending"].includes(node.type)) {
         warn(where + " has no video (text-only node)");
       }

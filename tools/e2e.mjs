@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import ffmpeg from "@ffmpeg-installer/ffmpeg";
 import { existsSync, readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import puppeteer from "puppeteer-core";
@@ -264,30 +265,14 @@ try {
   await openFreshEditor();
   await page.waitForSelector('.node-card[data-node="start"]');
   await page.click('[data-action="quick-build"]');
-  await page.$eval('#quick-build [name="media"]', async (input) => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 80;
-    canvas.height = 160;
-    const context = canvas.getContext("2d");
-    const stream = canvas.captureStream(20);
-    const recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
-    const chunks = [];
-    const stopped = new Promise(resolve => recorder.onstop = resolve);
-    recorder.ondataavailable = event => chunks.push(event.data);
-    recorder.start();
-    for (let i = 0; i < 5; i++) {
-      context.fillStyle = i % 2 ? "#808080" : "#111111";
-      context.fillRect(0, 0, 80, 160);
-      await new Promise(resolve => setTimeout(resolve, 65));
-    }
-    recorder.stop();
-    await stopped;
-    stream.getTracks().forEach(track => track.stop());
+  const verticalClip = execFileSync(ffmpeg.path, ["-hide_banner", "-loglevel", "error", "-f", "lavfi",
+    "-i", "testsrc=size=80x160:rate=20", "-t", "1", "-c:v", "libvpx", "-pix_fmt", "yuv420p", "-f", "webm", "pipe:1"]);
+  await page.$eval('#quick-build [name="media"]', (input, bytes) => {
     const data = new DataTransfer();
-    data.items.add(new File(chunks, "quick-upload.webm", { type: "video/webm" }));
+    data.items.add(new File([new Uint8Array(bytes)], "quick-upload.webm", { type: "video/webm" }));
     input.files = data.files;
     input.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  }, [...verticalClip]);
   await page.waitForFunction(() =>
     Array.from(document.querySelectorAll(".quick-video-row")).some(row =>
       row.textContent.includes("quick-upload") && row.querySelector("input").checked));
@@ -299,6 +284,26 @@ try {
   assert.ok(uploaded.local);
   assert.equal(imported.nodes.at(-1).clipId, uploaded.id);
   assert.equal(imported.nodes.find(node => node.id === "start").clipId ?? null, null);
+  await page.$eval('.tree-node[data-node="' + imported.nodes.at(-1).id + '"]', button => button.click());
+  await page.$eval('[data-act="add-affection"]', button => button.click());
+  await page.waitForSelector(".affection-preview video");
+  await page.$eval("[data-affection-position]", slider => {
+    slider.value = Math.min(0.08, Number(slider.max) / 2);
+    slider.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.waitForFunction(() => {
+    const clip = document.querySelector(".affection-preview video");
+    const slider = document.querySelector("[data-affection-position]");
+    return clip.readyState >= 2 && Math.abs(clip.currentTime - Number(slider.value)) < 0.025;
+  }, { timeout: 5000 }).catch(async error => {
+    const details = await page.$eval(".affection-preview video", clip => ({
+      currentTime: clip.currentTime, duration: clip.duration, readyState: clip.readyState, source: clip.getAttribute("src")?.slice(0, 35), error: clip.error?.message,
+      input: document.querySelector("[data-affection-position]").value,
+    }));
+    throw new Error(JSON.stringify(details), { cause: error });
+  });
+  assert.match(await page.$eval('[data-affection-editor] output', output => output.textContent), /秒$/);
+  assert.equal(await page.$eval(".affection-preview video", video => getComputedStyle(video).objectFit), "cover");
   assert.deepEqual(errors, []);
   console.log("✓ 快速编排生成顺播和二选一分支，可直接导入视频、接入已有剧情并打开试玩");
 
@@ -310,12 +315,12 @@ try {
   await page.$eval('[data-side-action="add-node"]', button => button.click());
   await page.$eval('[data-add-type="qte"]', button => button.click());
   await page.waitForSelector("[data-qte-preview]", { visible: true });
-  await page.select('[data-qte="gesture"]', "right");
+  await page.select('[data-qte="gesture"]', "repeat");
   await page.select('[data-field="trueNext"]', "right");
   await page.select('[data-field="falseNext"]', "left");
   await page.waitForFunction(() =>
     JSON.parse(localStorage.getItem("fmv.editor.project.v1")).nodes.some(node =>
-      node.type === "qte" && node.qte?.gesture === "right" && node.trueNext === "right" && node.falseNext === "left"));
+      node.type === "qte" && node.qte?.gesture === "repeat" && node.trueNext === "right" && node.falseNext === "left"));
 
   for (const [key, value] of Object.entries({ x: 52.5, y: 71, size: 28, timeout: 4 })) {
     await page.$eval('[data-qte="' + key + '"]', (input, next) => {
@@ -333,7 +338,7 @@ try {
   const qteId = await qteCard.evaluate(card => card.dataset.node);
   await page.$eval('.tree-node[data-node="' + qteId + '"]', button => button.click());
   assert.equal(await page.$eval('[data-qte="text"]', input => input.value), "滑动确认");
-  assert.equal(await page.$eval('[data-qte="gesture"]', input => input.value), "right");
+  assert.equal(await page.$eval('[data-qte="gesture"]', input => input.value), "repeat");
   for (const [key, expected] of Object.entries({ x: "52.5", y: "71", size: "28", timeout: "4" })) {
     assert.equal(await page.$eval('[data-qte="' + key + '"]', input => input.value), expected);
   }
@@ -341,7 +346,46 @@ try {
   assert.equal(await page.$eval('[data-field="trueNext"]', input => input.value), "right");
   assert.equal(await page.$eval('[data-field="falseNext"]', input => input.value), "left");
 
+  await page.select('[data-qte="gesture"]', "drag");
+  for (const [handle, coordinate] of [["1", '[data-qte-source="1"][data-source-field="x"]'], ["drop", '[data-qte="dropX"]']]) {
+    const marker = await page.$('[data-qte-preview-handle="' + handle + '"]');
+    await marker.scrollIntoView();
+    const before = Number(await page.$eval(coordinate, input => input.value));
+    const box = await marker.boundingBox();
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 18, y - 12, { steps: 4 });
+    await page.mouse.up();
+    assert.ok(Number(await page.$eval(coordinate, input => input.value)) > before);
+  }
+  await page.waitForFunction((id) => {
+    const qte = JSON.parse(localStorage.getItem("fmv.editor.project.v1")).nodes.find(node => node.id === id)?.qte;
+    return qte?.sources?.[1]?.x > 30 && qte.dropX > 35;
+  }, {}, qteId);
+
   await page.$eval(".tree-node[data-node=select]", button => button.click());
+  const movableOption = await page.waitForSelector('[data-choice-preview-handle="1"]', { visible: true });
+  await movableOption.scrollIntoView();
+  const optionBox = await movableOption.boundingBox();
+  const optionX = optionBox.x + optionBox.width / 2;
+  const optionY = optionBox.y + optionBox.height / 2;
+  await page.mouse.move(optionX, optionY);
+  await page.mouse.down();
+  await page.mouse.move(optionX + 20, optionY - 24, { steps: 4 });
+  await page.mouse.up();
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("fmv.editor.project.v1")).nodes
+    .find(node => node.id === "select")?.choice.options[1].position?.x > 50);
+  await page.$eval("[data-interaction-sound]", input => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["sound"], "feedback.wav", { type: "audio/wav" }));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await page.waitForSelector('[data-act="clear-interaction-sound"]');
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("fmv.editor.project.v1")).nodes
+    .find(node => node.id === "select")?.choice.sound?.startsWith("data:audio/wav;base64,"));
   const playtestUrl = await page.evaluate(() => {
     const originalOpen = window.open;
     let target;
@@ -357,6 +401,10 @@ try {
   await page.goto(playtestUrl);
   await page.waitForSelector("#choice-timer", { visible: true });
   assert.equal(await page.evaluate(() => window.__FMV__.engine().state.nodeId), "select");
+  const placement = await page.$eval('#choice-list.is-positioned [data-index="1"]', button => ({
+    x: parseFloat(button.style.left), y: parseFloat(button.style.top),
+  }));
+  assert.ok(placement.x > 50 && placement.y < 84);
 
   const interactionProject = structuredClone(project);
   interactionProject.meta.settings.entry = "select";
@@ -367,7 +415,7 @@ try {
   choice.timeout = 0.4;
   interactionProject.nodes.find(node => node.id === "left").next = "qte";
   const qte = {
-    id: "qte", type: "qte", qte: { gesture: "right", x: 58, y: 65, size: 22 },
+    id: "qte", type: "qte", qte: { gesture: "tap", x: 58, y: 65, size: 22 },
     trueNext: "right", falseNext: "failed",
   };
   interactionProject.nodes.push(qte, { id: "failed", type: "scene" });
@@ -426,9 +474,8 @@ try {
   assert.equal(await page.$eval("#qte-target span", label => label.textContent), "");
   const target = await page.$("#qte-target");
   const box = await target.boundingBox();
-  await page.touchscreen.touchStart(box.x + box.width / 2, box.y + box.height / 2);
-  await page.touchscreen.touchMove(box.x + box.width / 2 + 50, box.y + box.height / 2);
-  await page.touchscreen.touchEnd();
+  assert.equal(await page.$eval("#qte-target i", ring => ring.hidden), false);
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
 
   await page.setViewport({ width: 1440, height: 900 });
@@ -463,16 +510,57 @@ try {
   await page.waitForSelector('[data-cond-editor="option:0"] [data-rule-part="character"]');
 
   await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+  const embeddedQte = structuredClone(project);
+  embeddedQte.nodes[0].next = "right";
+  embeddedQte.nodes.push(
+    { id: "first-in-scene", type: "qte", falseNext: "left", qte: { hostSceneId: "start", at: 0.12, text: "第一段互动", timeout: 0.3 } },
+    { id: "second-in-scene", type: "qte", qte: { hostSceneId: "start", at: 0.38, text: "第二段互动" } },
+  );
+  assert.deepEqual(Logic.validateStory(DemoBuild.buildStory(embeddedQte)).errors, []);
+  await startInteraction(embeddedQte);
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "start");
+  await page.evaluate(() => window.__FMV__.engine().finishNode());
+  await page.waitForSelector("#qte-target", { visible: true });
+  assert.equal(await page.$eval("#qte-target span", item => item.textContent), "第一段互动");
+  const firstQte = await page.evaluate(() => {
+    const engine = window.__FMV__.engine();
+    return { id: engine.state.nodeId, time: engine.localTime(), active: engine.activeSceneQte?.id };
+  });
+  assert.deepEqual(firstQte, { id: "start", time: 0.12, active: "first-in-scene" });
+  await page.waitForFunction(() => {
+    const engine = window.__FMV__.engine();
+    return engine.state.nodeId === "start" && engine.sceneQteNext === "left";
+  });
+  await page.waitForFunction(() => document.querySelector("#qte-target span").textContent === "第二段互动");
+  assert.equal(await page.evaluate(() => window.__FMV__.engine().localTime()), 0.38);
+  await page.tap("#qte-target");
+  const savedScene = await page.evaluate(() => window.__FMV__.engine().snapshot());
+  assert.equal(savedScene.nodeId, "start");
+  assert.equal(Object.hasOwn(savedScene, "sceneQteNext"), false);
+  assert.equal(Object.hasOwn(savedScene, "qteCompleted"), false);
+  await page.evaluate(() => window.__FMV__.engine().finishNode());
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "left");
+  await page.evaluate(() => window.__FMV__.engine().finishNode());
+  await page.waitForSelector("#deadend-root", { visible: true });
+  assert.equal(await page.$eval(".story-node.is-current", item => item.dataset.storyJump), "left");
+  await page.evaluate(saved => {
+    const engine = window.__FMV__.engine();
+    engine.restore({ ...saved, time: 0.5 });
+    engine.finishNode();
+  }, savedScene);
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
+
   const affectionProject = structuredClone(project);
   affectionProject.fields.push({ id: "aff_test", label: "测试角色", type: "number", default: 2 });
   affectionProject.nodes[0].affectionEvents = [
-    { id: "heart", field: "aff_test", delta: 3, at: 0.15, x: 55, y: 40, size: 20 },
+    { id: "heart", field: "aff_test", delta: 3, at: 0.15, x: 55, y: 40, size: 20, duration: 1.8 },
   ];
   affectionProject.nodes[1].choice.options[0].condition = { rules: [{ field: "aff_test", op: ">=", value: 5 }] };
   affectionProject.nodes[1].choice.options[1].condition = { rules: [{ field: "money", op: ">=", value: 100 }] };
   await startInteraction(affectionProject);
   await page.waitForSelector(".affection-heart", { visible: true });
   assert.equal(await page.$eval(".affection-heart", heart => heart.textContent), "♥测试角色");
+  assert.equal(await page.$eval(".affection-heart", heart => heart.getAnimations()[0].effect.getTiming().duration), 1800);
   const savedAffection = await page.evaluate(() => window.__FMV__.engine().snapshot());
   assert.equal(savedAffection.flags.aff_test, 5);
   await page.evaluate(saved => window.__FMV__.engine().restore(saved), savedAffection);
@@ -487,6 +575,62 @@ try {
   await startInteraction(interactionProject);
   await page.waitForSelector("#qte-target", { visible: true });
   assert.equal(await page.$eval("#qte-target span", label => label.textContent), "向右闪避");
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "failed");
+  for (const gesture of ["hold", "repeat", "drag"]) {
+    qte.qte = { gesture, x: 62, y: 67, size: 22, holdSeconds: 0.65, timeout: 0.45, tapCount: 2, dropX: 35, dropY: 40 };
+    await startInteraction(interactionProject);
+    const button = await page.waitForSelector("#qte-target", { visible: true });
+    assert.equal(await button.$eval("i", ring => ring.hidden), false);
+    const box = await button.boundingBox();
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    async function verifyFrozenRing() {
+      await page.waitForFunction(() => Number(document.querySelector("#qte-target i").dataset.freezeUntil) <= performance.now());
+      assert.equal(await page.evaluate(() => window.__FMV__.engine().state.nodeId), "qte");
+      assert.equal(await button.$eval("i", ring => ring.style.transform === ring.dataset.frozenTransform), true);
+    }
+    async function recordRing() {
+      await button.$eval("i", ring => {
+        ring.dataset.frozenTransform = ring.style.transform;
+        ring.dataset.freezeUntil = performance.now() + 500;
+      });
+    }
+    if (gesture === "repeat") {
+      await page.touchscreen.tap(x, y);
+      await recordRing();
+      await verifyFrozenRing();
+      await page.touchscreen.tap(x, y);
+    } else {
+      await page.touchscreen.touchStart(x, y);
+      await recordRing();
+      await verifyFrozenRing();
+      if (gesture === "drag") {
+        const drop = await (await page.$("#qte-drop")).boundingBox();
+        await page.touchscreen.touchMove(drop.x + drop.width / 2, drop.y + drop.height / 2);
+        await page.touchscreen.touchEnd();
+      }
+    }
+    await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
+    if (gesture === "hold") await page.touchscreen.touchEnd();
+  }
+  qte.qte = { gesture: "drag", size: 22, dropX: 48, dropY: 38, sources: [
+    { label: "目标 A", x: 25, y: 67, next: "right" },
+    { label: "目标 B", x: 53, y: 67, next: "failed" },
+    { label: "目标 C", x: 79, y: 67, next: "left" },
+  ] };
+  await startInteraction(interactionProject);
+  const targetB = await page.waitForSelector('[data-qte-index="1"]', { visible: true });
+  assert.equal(await targetB.evaluate(element => getComputedStyle(element).borderTopStyle), "dashed");
+  assert.equal(await page.$$eval(".qte-source i", rings => rings.filter(ring => !ring.hidden).length), 3);
+  const boxB = await targetB.boundingBox();
+  const drop = await page.waitForSelector("#qte-drop", { visible: true });
+  assert.equal(await drop.$("i"), null);
+  const boxDrop = await drop.boundingBox();
+  await page.touchscreen.tap(boxB.x + boxB.width / 2, boxB.y + boxB.height / 2);
+  assert.equal(await page.evaluate(() => window.__FMV__.engine().state.nodeId), "qte");
+  await page.touchscreen.touchStart(boxB.x + boxB.width / 2, boxB.y + boxB.height / 2);
+  await page.touchscreen.touchMove(boxDrop.x + boxDrop.width / 2, boxDrop.y + boxDrop.height / 2);
+  await page.touchscreen.touchEnd();
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "failed");
   assert.deepEqual(errors, []);
   console.log("✓ 限时选项优先选择较早收束的分支或指定选项，手机手势与 QTE 超时分别触发成功与失败分支");

@@ -114,6 +114,16 @@
       chapterMap[chapter.id] = chapter;
     });
 
+    const scenesById = new Map(sourceNodes.filter((node) => node.type === "scene").map((node) => [node.id, node]));
+    const qtesByScene = new Map();
+    for (const qte of sourceNodes.filter((node) => node.type === "qte")) {
+      const scene = qte.qte?.hostSceneId ? scenesById.get(qte.qte.hostSceneId) :
+        [...scenesById.values()].find((candidate) => candidate.next === qte.id);
+      if (!scene) continue;
+      if (!qtesByScene.has(scene.id)) qtesByScene.set(scene.id, []);
+      qtesByScene.get(scene.id).push(qte);
+    }
+
     const firstNodeByChapter = Object.create(null);
     sourceNodes.forEach((node) => {
       const id = node.chapter || (chapters[0] && chapters[0].id) || "ch1";
@@ -193,8 +203,13 @@
           : node.type === "choice" && node.choice && node.choice.prompt
           ? node.choice.prompt
           : node.id;
+      const sceneQtes = qtesByScene.get(node.id) || [];
+      const durationLocal = asset ? Math.max(0.4, duration - startTime) : 2.5;
+      const interactions = sceneQtes.map((qte) => ({
+        id: qte.id, at: Math.max(0, Math.min(durationLocal, Number(qte.qte?.at ?? durationLocal) || 0)),
+      })).sort((a, b) => a.at - b.at);
       const condition = conditionToRuntime(node.nextCondition);
-      const next = node.next
+      const next = node.next && !sceneQtes.some((qte) => qte.id === node.next)
         ? condition
           ? { to: node.next, if: condition }
           : node.next
@@ -212,6 +227,7 @@
         duration: asset ? duration : 2.5,
         start: asset ? startTime : 0,
         next,
+        ...(interactions.length ? { interactions } : {}),
         ...(node.type === "scene" && node.affectionEvents?.length ? { affectionEvents: node.affectionEvents.filter((event) =>
           event.field?.startsWith("aff_") && (p.fields || []).some((field) => field.id === event.field)).map((event) => ({
           ...event, characterName: p.fields.find((field) => field.id === event.field).label || "",
@@ -225,6 +241,7 @@
         out.prompt = choice.prompt && choice.prompt !== "选择……" ? choice.prompt : "选择";
         out.options = (choice.options || []).map((option) => {
           const item = { id: option.id, text: option.text || "选项", next: option.target || null, hint: option.hint || "" };
+          if (option.position) item.position = option.position;
           const require = conditionToRuntime(option.condition || option.require);
           if (require) item.require = require;
           if (option.add && Object.keys(option.add).length) item.add = option.add;
@@ -236,6 +253,7 @@
         out.defaultOptionId = choice.defaultOptionId || null;
         out.timerTrack = choice.timerTrack || "";
         out.timerFill = choice.timerFill || "";
+        out.sound = choice.sound || "";
         if (!asset) {
           out.duration = 0;
           out.start = 0;

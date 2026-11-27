@@ -742,11 +742,14 @@ button:focus-visible,
 .affection-heart { position: absolute; z-index: 18; display: grid; place-items: center; aspect-ratio: 1; pointer-events: none; color: #ff76aa; line-height: 1; container-type: inline-size; }
 .affection-heart b { font-size: 88cqw; }
 .affection-heart img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.affection-heart-name { position: absolute; top: 50%; right: calc(100% + 6px); transform: translateY(-50%); width: max-content; max-width: 120px; text-align: right; overflow-wrap: anywhere; color: #fff1f7; font-size: 16px; font-weight: 700; line-height: 1.2; text-shadow: 0 1px 4px #000; }
+.affection-heart-name { position: absolute; top: 50%; right: 100%; transform: translateY(-50%); width: max-content; max-width: 120px; text-align: right; overflow-wrap: anywhere; color: #fff1f7; font-size: 16px; font-weight: 700; line-height: 1.2; text-shadow: 0 1px 4px #000; }
 
 .qte-layer { position: absolute; inset: 0; z-index: 12; }
 .qte-layer.is-strict { touch-action: none; }
 .qte-target { position: absolute; transform: translate(-50%, -50%); aspect-ratio: 1; border: 2px solid white; border-radius: 50%; background: #15222bd9; color: white; font-weight: 700; font-size: clamp(14px, 4vw, 22px); touch-action: none; user-select: none; }
+.qte-drop { position: absolute; transform: translate(-50%, -50%); aspect-ratio: 1; border: 2px solid #7af2d2; border-radius: 50%; background: #7af2d222; pointer-events: none; }
+.qte-target.qte-source { border-style: dashed; }
+.qte-target::before { content: ""; position: absolute; inset: 3px; border-radius: 50%; pointer-events: none; background: conic-gradient(#7af2d255 var(--qte-progress, 0%), transparent 0); }
 .qte-target span { display: block; overflow-wrap: anywhere; }
 .qte-target i { position: absolute; inset: 0; border: 2px solid #7af2d2; border-radius: 50%; pointer-events: none; }
 
@@ -768,6 +771,8 @@ button:focus-visible,
 .choice-timer-track, .choice-timer-track i { background-size: 100% 100%; }
 
 .choice-list { display: grid; gap: 9px; }
+.choice-layer .choice-list.is-positioned { position: absolute; inset: 0; display: block; max-height: none; overflow: visible; pointer-events: none; z-index: 1; }
+.choice-list.is-positioned .choice-card { position: absolute; width: min(var(--choice-width), 70cqw); translate: -50% -50%; pointer-events: auto; }
 
 .choice-card {
   display: grid;
