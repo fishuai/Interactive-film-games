@@ -144,6 +144,8 @@ async function main() {
     const columns = [
       ["FMV_PROJECT_SETTINGS", "WALLET_JSON", "VARCHAR2(1000)"],
       ["FMV_PROJECT_SETTINGS", "BUTTON_LAYOUT_JSON", "CLOB"],
+      ["FMV_PROJECT_SETTINGS", "DETACHED_EVENTS_JSON", "CLOB"],
+      ["FMV_PROJECT_SETTINGS", "JOURNAL_STYLE_JSON", "CLOB"],
       ["FMV_NODES", "MONEY_DELTA", "NUMBER(15,0)"],
       ["FMV_NODES", "INTERACTION_JSON", "CLOB"],
     ];
@@ -191,8 +193,8 @@ async function main() {
 
     await connection.execute(
       `INSERT INTO FMV_PROJECT_SETTINGS
-         (PROJECT_ID, ENTRY_NODE_ID, RESOLUTION, FPS, ASPECT, LOCALE, AUTOSAVE, WALLET_JSON, BUTTON_LAYOUT_JSON)
-       VALUES (:projectId, :entry, :resolution, :fps, :aspect, :locale, 1, :wallet, :buttonLayout)`,
+         (PROJECT_ID, ENTRY_NODE_ID, RESOLUTION, FPS, ASPECT, LOCALE, AUTOSAVE, WALLET_JSON, BUTTON_LAYOUT_JSON, DETACHED_EVENTS_JSON, JOURNAL_STYLE_JSON)
+       VALUES (:projectId, :entry, :resolution, :fps, :aspect, :locale, 1, :wallet, :buttonLayout, :detachedEvents, :journalStyle)`,
       {
         projectId,
         entry: text(project.meta?.settings?.entry),
@@ -201,6 +203,8 @@ async function main() {
         aspect: text(project.meta?.settings?.aspect),
         locale: text(project.meta?.settings?.locale),
         wallet: project.meta?.settings?.wallet ? JSON.stringify(project.meta.settings.wallet) : null,
+        journalStyle: { type: oracledb.CLOB, val: project.meta?.settings?.journalAppearance ? JSON.stringify(project.meta.settings.journalAppearance) : null },
+        detachedEvents: { type: oracledb.CLOB, val: project.meta?.settings?.detachedEvents?.length ? JSON.stringify(project.meta.settings.detachedEvents) : null },
         buttonLayout: {
           type: oracledb.CLOB,
           val: project.meta?.settings?.buttonLayout ? JSON.stringify(project.meta.settings.buttonLayout) : null,
@@ -345,7 +349,7 @@ async function main() {
         optionPositions: node.choice.options?.map((option) => option.position || null),
         defaultOptionIndex: (node.choice.options || []).findIndex((option) =>
           node.choice.defaultOptionId && option.id === node.choice.defaultOptionId),
-      } : node.affectionEvents?.length ? { affectionEvents: node.affectionEvents } : null;
+      } : (node.affectionEvents?.length || node.journalEvents?.length) ? { affectionEvents: node.affectionEvents, journalEvents: node.journalEvents } : null;
       if (interaction) {
         await connection.execute("UPDATE FMV_NODES SET INTERACTION_JSON = :value WHERE NODE_ID = :id", {
           id: nodeId,

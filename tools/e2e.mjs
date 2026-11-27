@@ -82,6 +82,20 @@ try {
     await page.goto(new URL("editor-prototype/", base).href);
     await page.removeScriptToEvaluateOnNewDocument(reset.identifier);
   }
+  async function addCanvasEvent(type, sceneId) {
+    await page.$eval("#canvas-viewport", canvas => canvas.dispatchEvent(new MouseEvent("dblclick", {
+      bubbles: true, clientX: 380, clientY: 230,
+    })));
+    await page.waitForSelector('[data-add-type="' + type + '"]', { visible: true });
+    await page.$eval('[data-add-type="' + type + '"]', button => button.click());
+    await page.waitForSelector("[data-detached-event]");
+    await page.$eval('.node-card[data-node="' + sceneId + '"]', card => {
+      const source = document.querySelector("[data-detached-event]");
+      const dataTransfer = new DataTransfer();
+      source.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer }));
+      card.dispatchEvent(new DragEvent("drop", { bubbles: true, dataTransfer }));
+    });
+  }
   await openFreshEditor();
   await page.waitForSelector('.node-card[data-node="start"]');
   assert.equal(await page.$eval("[data-money-delta]", field => field.value), "-25");
@@ -285,7 +299,7 @@ try {
   assert.equal(imported.nodes.at(-1).clipId, uploaded.id);
   assert.equal(imported.nodes.find(node => node.id === "start").clipId ?? null, null);
   await page.$eval('.tree-node[data-node="' + imported.nodes.at(-1).id + '"]', button => button.click());
-  await page.$eval('[data-act="add-affection"]', button => button.click());
+  await addCanvasEvent("affection-event", imported.nodes.at(-1).id);
   await page.waitForSelector(".affection-preview video");
   await page.$eval("[data-affection-position]", slider => {
     slider.value = Math.min(0.08, Number(slider.max) / 2);
@@ -480,12 +494,61 @@ try {
 
   await page.setViewport({ width: 1440, height: 900 });
   await openFreshEditor();
+  assert.equal(await page.$('[data-action="journal-editor"]'), null);
+  assert.equal(await page.$('.node-card[data-node="start"] [data-scene-qte-add]'), null);
+  await addCanvasEvent("journal-event", "start");
+  await page.waitForSelector("[data-journal-editor]");
+  await page.$eval('[data-journal-field="title"]', input => {
+    input.value = "入场线索";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await page.$eval('[data-journal-field="detail"]', input => {
+    input.value = "桌上的纸条";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.$eval("[data-journal-preview]", preview => {
+    const rect = preview.getBoundingClientRect();
+    preview.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: rect.left + rect.width * .65, clientY: rect.top + rect.height * .3 }));
+  });
+  await page.waitForFunction(() => {
+    const item = JSON.parse(localStorage.getItem("fmv.editor.project.v1")).nodes[0].journalEvents?.[0];
+    return item?.title === "入场线索" && item.detail === "桌上的纸条" && item.x === 65 && item.y === 30;
+  });
+  assert.equal(await page.$(".is-panning"), null);
+  assert.equal(await page.$("[data-journal-editor] button:not([data-act=delete-journal])"), null);
+  assert.equal(await page.$("[data-affection-editor]"), null);
+  await page.$eval('[data-journal-field="titleColor"]', input => {
+    input.value = "#ffaa44";
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await page.click('[data-action="journal-panel"]');
+  await page.click("[data-journal-catalog]");
+  assert.equal(await page.$eval(".journal-panel-frame figcaption", node => node.textContent), "桌上的纸条");
+  await page.select('[data-journal-appearance="fit"]', "cover");
+  assert.equal(await page.$eval(".journal-panel-frame", frame => frame.style.getPropertyValue("--journal-image-fit")), "cover");
+  await page.click('[data-action="journal-panel-close"]');
+  assert.equal(await page.$eval("#journal-panel", panel => panel.hidden), true);
+  const journalMarker = await page.$("[data-journal-preview-handle]");
+  await journalMarker.scrollIntoView();
+  const markerBox = await journalMarker.boundingBox();
+  const markerX = markerBox.x + markerBox.width / 2;
+  const markerY = markerBox.y + markerBox.height / 2;
+  await page.mouse.move(markerX, markerY);
+  await page.mouse.down();
+  await page.mouse.move(markerX - 16, markerY + 12, { steps: 4 });
+  await page.mouse.up();
+  await page.waitForFunction(() => {
+    const entry = JSON.parse(localStorage.getItem("fmv.editor.project.v1")).nodes[0].journalEvents[0];
+    return entry.x < 65 && entry.y > 30 && window.getSelection().isCollapsed;
+  });
+  await page.click('[data-act="close-journal-inspector"]');
   await page.waitForSelector('[data-act="affection-characters"]');
   await page.click('[data-act="affection-characters"]');
   await page.type('#affection-characters [name="label"]', "测试角色");
   await page.click("#affection-characters button");
   await page.click(".modal-close");
-  await page.click('[data-act="add-affection"]');
+  await addCanvasEvent("affection-event", "start");
   await page.waitForSelector("[data-affection-event]");
   await page.waitForSelector("[data-affection-event] .affection-name-warning");
   const characterSelect = '[data-affection-field="field"]';
@@ -557,11 +620,32 @@ try {
   ];
   affectionProject.nodes[1].choice.options[0].condition = { rules: [{ field: "aff_test", op: ">=", value: 5 }] };
   affectionProject.nodes[1].choice.options[1].condition = { rules: [{ field: "money", op: ">=", value: 100 }] };
+  affectionProject.meta.settings.journalAppearance = { fit: "cover", width: 80, opacity: 75 };
+  affectionProject.nodes[0].journalEvents = [{
+    id: "clue", title: "入场线索", titleColor: "#ffaa44", titleSize: 24, detail: "桌上的纸条", at: 0.2, x: 65, y: 30,
+    image: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=",
+  }];
   await startInteraction(affectionProject);
   await page.waitForSelector(".affection-heart", { visible: true });
   assert.equal(await page.$eval(".affection-heart", heart => heart.textContent), "♥测试角色");
   assert.equal(await page.$eval(".affection-heart", heart => heart.getAnimations()[0].effect.getTiming().duration), 1800);
+  await page.waitForFunction(() => document.querySelector("[data-journal-count]").textContent === "1");
+  assert.deepEqual(await page.$eval(".journal-unlock", notice => [notice.style.left, notice.style.top]), ["65%", "30%"]);
+  await page.tap('[data-action="journal"]');
+  await page.waitForSelector(".journal-list-card img", { visible: true });
+  assert.equal(await page.$eval(".journal-list-card", card => card.textContent), "入场线索");
+  await page.tap(".journal-list-card");
+  await page.waitForSelector(".journal-detail figcaption", { visible: true });
+  assert.equal(await page.$eval(".journal-detail figcaption", caption => caption.textContent), "桌上的纸条");
+  assert.deepEqual(await page.$eval(".journal-detail img", img => [getComputedStyle(img).objectFit, getComputedStyle(img).opacity]), ["cover", "0.75"]);
+  assert.equal(await page.$eval(".journal-list-card b", title => getComputedStyle(title).fontSize), "24px");
+  assert.equal(await page.$eval(".journal-grid", grid => grid.closest(".modal").inert), true);
+  for (let i = 0; i < 2; i++) {
+    await page.tap(".modal-backdrop:not(.is-closing):last-child .modal-close");
+    await page.waitForSelector(".modal-backdrop.is-closing", { hidden: true });
+  }
   const savedAffection = await page.evaluate(() => window.__FMV__.engine().snapshot());
+  assert.deepEqual(savedAffection.journalUnlocked, ["clue"]);
   assert.equal(savedAffection.flags.aff_test, 5);
   await page.evaluate(saved => window.__FMV__.engine().restore(saved), savedAffection);
   await page.evaluate(() => window.__FMV__.engine().finishNode());

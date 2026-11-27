@@ -13,7 +13,13 @@
 .affection-preview-art img { display: block; width: 100%; }
 .affection-preview-art:has(img) { width: 100%; }
 .affection-badges.top { bottom: 100%; }
-.affection-badges.bottom { top: 100%; }
+.detached-event { position: absolute; display: flex; border: 1px dashed #a09373; border-radius: 4px; background: #372e21; color: #fff1c7; }
+.detached-event.affection { border-color: #db79a4; background: #592b43; color: #ffd3e4; }
+.detached-event button { padding: 4px 6px; cursor: grab; }
+.scene-journal-toolbar { position: absolute; top: 100%; left: 0; right: 0; display: flex; gap: 3px; overflow-x: auto; }
+.scene-journal-toolbar button { flex: 0 0 auto; border: 1px solid #7c6943; padding: 3px 5px; background: #352e21; color: #f4dcab; font-size: 10px; cursor: pointer; }
+.journal-editor-thumbnail { max-width: 100px; max-height: 100px; object-fit: contain; }
+.journal-editor-list { margin-top: 12px; }
 .affection-badges button { border: 1px solid #ca6791; border-radius: 4px; padding: 3px 6px; background: #632d49; color: #ffd4e7; font-size: 11px; cursor: grab; }
 
 .qte-preview { position: relative; width: min(100%, 150px); aspect-ratio: var(--preview-ratio, 9 / 19.5); margin: 8px auto; overflow: hidden; background: #141b24; border: 1px solid #64748b; border-radius: 8px; cursor: crosshair; }
@@ -1675,3 +1681,23 @@ button:focus:not(:focus-visible), video:focus, .pt-transport button:focus { outl
 .qte-editor-stage [data-qte-preview-handle] { pointer-events: auto; cursor: grab; touch-action: none; user-select: none; }
 .qte-editor-stage [data-qte-preview-handle]:active { cursor: grabbing; }
 .choice-position-preview .choice-preview-option { position: absolute; transform: translate(-50%, -50%); width: 70%; padding: 3px 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #fff; background: #263140ed; border: 1px solid #7d99b8; border-radius: 4px; font-size: 10px; cursor: grab; touch-action: none; user-select: none; }
+
+[data-journal-time] { display: block; width: 100%; }
+.journal-position-preview video, .journal-position-preview .journal-frame { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.journal-position-preview span { position: absolute; transform: translate(-50%, -50%); max-width: 90%; padding: 3px; border-radius: 4px; color: #fff1c7; background: #322b21eb; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.journal-position-preview [data-journal-preview-handle] { cursor: grab; touch-action: none; user-select: none; }
+.journal-position-preview [data-journal-preview-handle]:active { cursor: grabbing; }
+
+#journal-panel { position: absolute; inset: 0 auto 0 0; width: min(290px, 100%); z-index: 18; overflow: auto; padding: 12px; background: var(--panel, #20242c); color: var(--text, #ebeff5); border-right: 1px solid #505769; }
+#journal-panel h2 { margin: 0 0 10px; font-size: 16px; }
+#journal-panel h2 button { display: flex; justify-content: space-between; width: 100%; padding: 2px; color: inherit; text-align: left; }
+.journal-position-preview { user-select: none; touch-action: none; }
+.journal-panel-phone { aspect-ratio: 9 / 19.5; overflow: auto; padding: 8px; border: 1px solid #5d6675; border-radius: 12px; background: #11151d; }
+.journal-panel-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.journal-panel-grid button { min-width: 0; overflow-wrap: anywhere; background: #2c3340; border: 1px solid #565f70; border-radius: 6px; text-align: left; }
+.journal-panel-grid img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
+.journal-panel-grid b { display: block; padding: 4px; }
+.journal-panel-frame { display: grid; align-items: end; margin: 0; min-height: 130px; background: #222935; }
+.journal-panel-frame img, .journal-panel-frame figcaption { grid-area: 1 / 1; }
+.journal-panel-frame img { justify-self: center; width: var(--journal-image-width, 100%); height: clamp(150px, 32vh, 330px); object-fit: var(--journal-image-fit, contain); opacity: var(--journal-image-opacity, 1); }
+.journal-panel-frame figcaption { z-index: 1; padding: 7px; background: #111b; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -96,6 +96,7 @@
     }
 
     startNew(startId) {
+      this.journalUnlocked = new Set();
       this.state = {
         nodeId: null,
         flags: this._defaultFlags(),
@@ -116,6 +117,7 @@
       if (!snapshot || !snapshot.nodeId) return false;
       this.state.flags = { ...this._defaultFlags(), ...L.clone(snapshot.flags || {}) };
       this.state.history = L.clone(snapshot.history || []);
+      this.journalUnlocked = new Set(Array.isArray(snapshot.journalUnlocked) ? snapshot.journalUnlocked : []);
       this.state.trail = Array.isArray(snapshot.trail) ? snapshot.trail.filter((id) => Object.hasOwn(this.story.nodes, id)) : [];
       this.state.entries = Object.assign(Object.create(null), snapshot.entries || {});
       this.state.playtime = Number(snapshot.playtime) || 0;
@@ -484,7 +486,17 @@
       return true;
     }
 
+    applySceneJournal(elapsed) {
+      this.journalUnlocked ||= new Set();
+      for (const item of this.node.journalEvents || []) {
+        if (!item.id || Number(item.at) > elapsed || this.journalUnlocked.has(item.id)) continue;
+        this.journalUnlocked.add(item.id);
+        this.emit("journal", { id: item.id });
+      }
+    }
+
     applySceneAffection(elapsed) {
+      this.applySceneJournal(elapsed);
       for (const event of this.node.affectionEvents || []) {
         if (this.affectionApplied.has(event.id) || Number(event.at) > elapsed) continue;
         this.affectionApplied.add(event.id);
@@ -792,6 +804,7 @@
         time: this.localTime(),
         flags: L.clone(this.state.flags),
         affectionApplied: [...(this.affectionApplied || [])],
+        journalUnlocked: [...(this.journalUnlocked || [])],
         sceneMoneyApplied: this.sceneMoneyApplied,
         history: this.state.history.slice(-180),
         trail: this.state.trail.slice(),

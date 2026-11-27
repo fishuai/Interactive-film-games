@@ -52,6 +52,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5"></path><path d="M4 19h16"></path></svg>
         <span>打包</span>
       </button>
+      <button class="rail-btn" data-action="journal-panel" type="button" aria-expanded="false" title="背包"><span aria-hidden="true">▤</span><span>背包</span></button>
       <button class="rail-btn" data-action="button-layout" type="button" title="页面布局"><span aria-hidden="true">▣</span><span>布局</span></button>
       <span class="rail-spacer"></span>
       <button class="rail-btn" data-action="project-settings" title="项目设置">
@@ -88,6 +89,7 @@
 
       </section>
 
+      <aside id="journal-panel" aria-label="背包" hidden></aside>
       <section class="view view-assets" id="view-assets" hidden></section>
       <section class="view view-build" id="view-build" hidden></section>
     </main>
@@ -99,7 +101,9 @@
 
   <div class="node-menu" id="node-menu" hidden>
     <button data-add-type="scene"><b>场景</b><span>视频片段</span></button>
-    <button data-add-type="qte"><b>QTE</b><span>点按或滑动</span></button>
+    <button data-add-type="qte"><b>QTE</b><span>片内互动</span></button>
+    <button data-add-type="affection-event"><b>好感度</b><span>吸附到场景上侧</span></button>
+    <button data-add-type="journal-event"><b>日志</b><span>吸附到场景下侧</span></button>
     <button data-add-type="choice"><b>选项</b><span>玩家选择</span></button>
     <button data-add-type="ending"><b>结局</b><span>结束节点</span></button>
     <button data-add-type="branch_end"><b>分支结局</b><span>回看剧情树</span></button>

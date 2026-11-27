@@ -18,6 +18,8 @@
     return;
   }
   const L = window.FMVLogic;
+  const journalItems = new Map(Object.values(story.nodes).flatMap((node) =>
+    (node.journalEvents || []).map((item) => [item.id, item])));
 
   const $ = (sel, root) => (root || document).querySelector(sel);
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
@@ -241,6 +243,8 @@
     currentScreen = name;
     el.app.dataset.screen = name;
     $("[data-game-pause]").hidden = name !== "game";
+    $('[data-action="journal"]').hidden = name !== "game" || !journalItems.size;
+    updateJournalCount();
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     const menuOn = name === "menu";
     const gameOn = name === "game";
@@ -379,6 +383,11 @@
       case "ending":
         activity.record("info", "达成结局", data.ending.title);
         showStoryTreeAfterPause(sceneBeforeLastChoice() || fallbackCutoffScene(), data.ending, () => onEnding(data));
+        break;
+      case "journal":
+        showJournalUnlock(journalItems.get(data.id));
+        updateJournalCount();
+        scheduleAutosave();
         break;
       case "affection":
         showAffectionHeart(data);
@@ -525,6 +534,7 @@
   }
 
   function onNode(data) {
+    updateJournalCount();
     clearTimeout(storyTreeTimer);
     $("[data-story-toggle]").hidden = true;
     const node = data.node;
@@ -1498,6 +1508,74 @@
 
   // ================================================================= modals
 
+  function showJournalUnlock(item) {
+    if (!item) return;
+    const notice = document.createElement("span");
+    notice.className = "journal-unlock";
+    notice.style.left = (item.x ?? 50) + "%";
+    notice.style.top = (item.y ?? 35) + "%";
+    notice.setAttribute("role", "status");
+    notice.innerHTML = journalImage(item) + '<b>' + esc(item.title) + '</b>';
+    el.app.appendChild(notice);
+    const animation = notice.animate([
+      { opacity: 0, transform: "translate(-50%, -35%) scale(.85)" },
+      { opacity: 1, transform: "translate(-50%, -50%) scale(1)", offset: 0.22 },
+      { opacity: 1, transform: "translate(-50%, -50%) scale(1)", offset: 0.62 },
+      { opacity: 0, transform: "translate(-50%, -105%) scale(1)" },
+    ], { duration: 1550, easing: "ease-out" });
+    animation.finished.then(() => notice.remove(), () => notice.remove());
+  }
+
+  function updateJournalCount() {
+    const count = $("[data-journal-count]");
+    if (count) count.textContent = String(engine?.journalUnlocked?.size || "");
+  }
+
+  function journalImage(item) {
+    return /^data:image\/(png|jpeg|webp);base64,/i.test(item.image || "")
+      ? '<img src="' + esc(item.image) + '" alt="">' : "";
+  }
+
+  function journalTitleStyle(item) {
+    const color = /^#[0-9a-f]{6}$/i.test(item.titleColor || "") ? item.titleColor : "#ffffff";
+    const size = Math.max(12, Math.min(36, Number(item.titleSize) || 18));
+    return 'color:' + color + ';font-size:' + size + 'px';
+  }
+
+  function openJournal() {
+    if (currentScreen !== "game" || modalStack.length) return;
+    if (pauseGameForModal()) ui.resumeAfterModal = true;
+    const unlocked = [...(engine?.journalUnlocked || [])].map((id) => journalItems.get(id)).filter(Boolean);
+    openModal({
+      title: "背包",
+      body: unlocked.length ? '<div class="journal-grid">' + unlocked.map((item, index) =>
+        '<button type="button" class="journal-list-card" data-journal-open="' + index + '">' +
+        journalImage(item) + '<b style="' + journalTitleStyle(item) + '">' + esc(item.title) + '</b></button>').join("") + '</div>' :
+        '<p class="journal-empty">还没有日志</p>',
+      onMount(body, modal) {
+        $$("[data-journal-open]", body).forEach((button) => button.onclick = () => {
+          const item = unlocked[Number(button.dataset.journalOpen)];
+          modal.inert = true;
+          const style = story.journalAppearance || {};
+          const fit = style.fit === "cover" ? "cover" : "contain";
+          const opacity = Math.max(0, Math.min(100, Number(style.opacity ?? 100))) / 100;
+          const width = Math.max(40, Math.min(100, Number(style.width ?? 100)));
+          const detail = openModal({
+            title: item.title,
+            bodyClass: "journal-detail",
+            body: '<figure style="--journal-image-fit:' + fit + ';--journal-image-opacity:' + opacity +
+              ';--journal-image-width:' + width + '%">'  + journalImage(item) + '<figcaption>' + esc(item.detail || "") + '</figcaption></figure>',
+            onClose() {
+              modal.inert = false;
+              button.focus({ preventScroll: true });
+            },
+          });
+          detail.querySelector("h2").style.cssText = journalTitleStyle(item);
+        });
+      },
+    });
+  }
+
   function openModal(options) {
     hidePlayerControls();
     const opts = options || {};
@@ -2396,6 +2474,9 @@
         break;
       case "skip":
         skipCurrentNode();
+        break;
+      case "journal":
+        openJournal();
         break;
       case "backlog":
         openBacklog();

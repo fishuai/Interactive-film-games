@@ -352,6 +352,29 @@
 
     $("#sidebar").addEventListener("click", onSidebarClick);
     $("#sidebar").addEventListener("input", onSidebarInput);
+    $("#journal-panel").addEventListener("click", (event) => {
+      const entry = event.target.closest("[data-journal-catalog]");
+      if (entry) {
+        state.journalCatalog = entry.dataset.journalCatalog;
+        renderJournalPanel();
+      } else if (event.target.closest("[data-journal-catalog-back]")) {
+        state.journalCatalog = null;
+        renderJournalPanel();
+      }
+    });
+    $("#journal-panel").addEventListener("input", (event) => {
+      const input = event.target;
+      const key = input.dataset.journalAppearance;
+      if (!key) return;
+      const style = P.meta.settings.journalAppearance ||= {};
+      style[key] = key === "fit" ? input.value : Number(input.value);
+      const frame = $("#journal-panel .journal-panel-frame");
+      if (!frame) { markDirty(); return; }
+      frame.style.setProperty("--journal-image-fit", style.fit || "contain");
+      frame.style.setProperty("--journal-image-opacity", (style.opacity ?? 100) / 100);
+      frame.style.setProperty("--journal-image-width", (style.width ?? 100) + "%");
+      markDirty();
+    });
 
     const chapterSelect = $("#chapter-select");
     if (chapterSelect) {
@@ -362,6 +385,7 @@
       if (e.target.closest(".node-card") || e.target.closest(".canvas-toolbar") ||
           e.target.closest(".canvas-hint") ||
           e.target.closest(".chapter-frame-head")) return;
+      onPointerUp(e);
       const point = clientToWorld(e.clientX, e.clientY);
       openNodeMenuAt(e.clientX, e.clientY, point.x, point.y, state.activeChapter);
     };
@@ -386,31 +410,61 @@
     const nodeLayer = $("#node-layer");
     nodeLayer.addEventListener("pointerdown", onNodePointerDown);
     nodeLayer.addEventListener("dragstart", (event) => {
-      const card = event.target.closest("[data-affection-event]");
-      if (card) event.dataTransfer.setData("application/x-fmv-affection", card.dataset.affectionEvent);
+      const card = event.target.closest("[data-affection-event], [data-scene-journal], [data-detached-event]");
+      const id = card?.dataset.affectionEvent || card?.dataset.sceneJournal || card?.dataset.detachedEvent;
+      if (!id) return;
+      onPointerUp(event);
+      event.dataTransfer.setData("application/x-fmv-event", id);
     });
-    nodeLayer.addEventListener("dragover", (event) => {
-      if (event.target.closest(".node-card.type-scene") &&
-          event.dataTransfer.types.includes("application/x-fmv-affection")) event.preventDefault();
+    const canvas = $("#canvas-viewport");
+    canvas.addEventListener("dragover", (event) => {
+      if (event.dataTransfer.types.includes("application/x-fmv-event")) event.preventDefault();
     });
-    nodeLayer.addEventListener("drop", (event) => {
-      const card = event.target.closest(".node-card.type-scene");
-      const id = event.dataTransfer.getData("application/x-fmv-affection");
-      if (!card || !id) return;
+    canvas.addEventListener("drop", (event) => {
+      const id = event.dataTransfer.getData("application/x-fmv-event");
+      if (!id) return;
+      const card = event.target.closest(".node-card");
+      const target = card && getNode(card.dataset.node);
+      if (card && target?.type !== "scene") return;
       event.preventDefault();
-      const source = P.nodes.find((node) => node.affectionEvents?.some((item) => item.id === id));
-      const target = getNode(card.dataset.node);
-      if (!source || !target) return;
-      const [item] = source.affectionEvents.splice(source.affectionEvents.findIndex((entry) => entry.id === id), 1);
-      const box = card.getBoundingClientRect();
-      item.at = Math.min(item.at, durationOf(target));
-      item.side = event.clientY < box.top + box.height / 2 ? "top" : "bottom";
-      (target.affectionEvents ||= []).push(item);
-      state.selectedNode = target.id;
+      const detached = P.meta.settings.detachedEvents ||= [];
+      const loose = detached.find((item) => item.id === id);
+      const owner = P.nodes.find((node) => node.affectionEvents?.some((item) => item.id === id) ||
+        node.journalEvents?.some((item) => item.id === id));
+      const type = loose?.type || (owner?.affectionEvents?.some((item) => item.id === id) ? "affection" : "journal");
+      const collection = type === "affection" ? "affectionEvents" : "journalEvents";
+      const source = loose ? detached : owner?.[collection];
+      if (!source) return;
+      const [item] = source.splice(source.findIndex((entry) => entry.id === id), 1);
+      if (target) {
+        delete item.type;
+        delete item.xOnCanvas;
+        delete item.yOnCanvas;
+        item.at = Math.min(item.at, durationOf(target));
+        (target[collection] ||= []).push(item);
+        state.selectedNode = target.id;
+        state.journalSelection = type === "journal" ? item.id : null;
+      } else {
+        const point = clientToWorld(event.clientX, event.clientY);
+        detached.push({ ...item, type, xOnCanvas: point.x, yOnCanvas: point.y });
+      }
       markDirty();
       renderAll();
+      if (target && type === "journal") document.getElementById("journal-" + item.id)?.scrollIntoView({ block: "nearest" });
     });
     nodeLayer.addEventListener("click", (event) => {
+      const remove = event.target.closest("[data-remove-detached]");
+      if (remove) {
+        P.meta.settings.detachedEvents = (P.meta.settings.detachedEvents || []).filter((item) => item.id !== remove.dataset.removeDetached);
+        markDirty();
+        renderCanvas();
+        return;
+      }
+      const journal = event.target.closest("[data-scene-journal]");
+      if (journal) {
+        openJournalInspector(journal.closest(".node-card").dataset.node, journal.dataset.sceneJournal);
+        return;
+      }
       const openQte = event.target.closest("[data-scene-qte]");
       if (openQte) {
         selectNode(openQte.dataset.sceneQte, true);
@@ -917,6 +971,7 @@
   function renderAll() {
     renderTop();
     renderSidebar();
+    renderJournalPanel();
     renderMain();
     renderInspector();
   }
@@ -1101,6 +1156,7 @@
     if (scene.type !== "scene") return "";
     const items = P.nodes.filter((node) => node.type === "qte" && qteHost(node)?.id === scene.id)
       .sort((a, b) => (a.qte?.at ?? durationOf(scene)) - (b.qte?.at ?? durationOf(scene)));
+    if (!items.length) return "";
     return '<div class="scene-qte-toolbar"><button type="button" data-scene-qte-add title="添加片内 QTE">＋ QTE</button>' +
       items.map((item) => '<button type="button" data-scene-qte="' + esc(item.id) + '" title="' + esc(item.title || item.code) + '">' +
         fmt(item.qte?.at ?? durationOf(scene), 2) + 's · ' + esc(item.title || item.code || "QTE") + '</button>').join("") + '</div>';
@@ -1123,7 +1179,8 @@
   function renderCanvas() {
     const layer = $("#node-layer");
     renderChapterFrames();
-    if (!P.nodes.length) {
+    const detached = P.meta.settings.detachedEvents || [];
+    if (!P.nodes.length && !detached.length) {
       const vp = $("#canvas-viewport").getBoundingClientRect();
       const cx = (vp.width / 2 - state.pan.x) / state.zoom;
       const cy = (vp.height / 2 - state.pan.y) / state.zoom;
@@ -1172,10 +1229,14 @@
           '<div class="node-meta"><span class="node-code">' + esc(node.id) + "</span><span class=\"node-dur\">" +
           (node.type === "if" || node.type === "switch" || node.type === "branch_end" ? "logic" : fmt(durationOf(node)) + "s") + "</span></div>" +
           '<div class="node-sub">' + nodeSub(node, clip) + "</div>" +
-          "</div>" + sceneQteToolbar(node) + affectionBadges(node) + "</article>"
+          "</div>" + sceneQteToolbar(node) + affectionBadges(node) + sceneJournalToolbar(node) + "</article>"
         );
       })
-      .join("");
+      .join("") + detached.map((item) =>
+        '<div class="detached-event ' + esc(item.type) + '" style="left:' + Number(item.xOnCanvas) + 'px;top:' + Number(item.yOnCanvas) +
+        'px"><button type="button" draggable="true" data-detached-event="' + esc(item.id) + '" title="拖到场景吸附">' +
+        esc(item.type === "affection" ? "♥ 好感度" : item.title || "▤ 日志") + '</button>' +
+        '<button type="button" data-remove-detached="' + esc(item.id) + '" aria-label="删除未吸附事件">×</button></div>').join("");
     renderEdges();
     applyTransform();
   }
@@ -1382,7 +1443,7 @@
       startConnection(node, e, portEl.dataset.port);
       return;
     }
-    if (e.target.closest(".port.in, [data-affection-event], [data-scene-qte], [data-scene-qte-add]")) return;
+    if (e.target.closest(".port.in, [data-affection-event], [data-scene-qte], [data-scene-qte-add], [data-scene-journal]")) return;
     selectNode(node.id, false, true);
     $$("#node-layer .node-card").forEach((el) => {
       el.classList.toggle("is-selected", el.dataset.node === node.id);
@@ -1577,7 +1638,7 @@
 
   function onCanvasPointerDown(e) {
     if (e.button !== 0) return;
-    if (e.target.closest(".node-card") || e.target.closest(".canvas-toolbar") ||
+    if (e.target.closest(".node-card, .detached-event") || e.target.closest(".canvas-toolbar") ||
         e.target.closest(".canvas-legend") || e.target.closest(".canvas-hint") ||
         e.target.closest(".chapter-frame-head")) return;
     drag.pan = { startX: e.clientX, startY: e.clientY, panX: state.pan.x, panY: state.pan.y };
@@ -1585,6 +1646,7 @@
   }
 
   function onPointerMove(e) {
+    if (e.buttons === 0 && (drag.node || drag.pan)) onPointerUp(e);
     if (state.connect) {
       updateTempConnection(e.clientX, e.clientY);
       return;
@@ -1647,7 +1709,7 @@
     const scrollTop = sameNode && current ? current.scrollTop : 0;
     state.inspectorNodeId = node ? node.id : null;
     renderInspectorInner();
-    $$("#inspector [data-affection-position], #inspector [data-qte-time]").forEach(updateAffectionFrame);
+    $$("#inspector [data-affection-position], #inspector [data-qte-time], #inspector [data-journal-time]").forEach(updateAffectionFrame);
     requestAnimationFrame(() => {
       const next = $("#inspector .insp-scroll");
       if (next && scrollTop > 0) next.scrollTop = scrollTop;
@@ -1660,6 +1722,12 @@
       const node = selectedNode();
       if (!node) {
         insp.innerHTML = '<div class="empty-hint">从左侧或画布选择一个节点</div>';
+        return;
+      }
+      const journal = node.journalEvents?.find((item) => item.id === state.journalSelection);
+      if (journal) {
+        insp.innerHTML = '<div class="insp-scroll journal-only"><button class="mini-btn" type="button" data-act="close-journal-inspector">返回场景</button>' +
+          journalSection(node, journal.id) + '</div>';
         return;
       }
       renderNodeInspector(insp, node);
@@ -1817,8 +1885,8 @@
   }
 
   function affectionBadges(node) {
-    return ["top", "bottom"].map((side) => {
-      const items = (node.affectionEvents || []).filter((item) => (item.side || "bottom") === side);
+    return ["top"].map((side) => {
+      const items = node.affectionEvents || [];
       if (!items.length) return "";
       return '<div class="affection-badges ' + side + '">' + items.map((item) => {
         const name = affectionCharacters().find((field) => field.id === item.field)?.label?.trim();
@@ -1828,12 +1896,77 @@
     }).join("");
   }
 
+  function sceneJournalToolbar(scene) {
+    if (scene.type !== "scene") return "";
+    if (!scene.journalEvents?.length) return "";
+    return '<div class="scene-journal-toolbar">' +
+      (scene.journalEvents || []).slice().sort((a, b) => a.at - b.at).map((item) =>
+        '<button type="button" draggable="true" data-scene-journal="' + esc(item.id) + '">' + fmt(item.at, 2) + 's · ' + esc(item.title || "未填写标题") + '</button>').join("") + '</div>';
+  }
+
+  function openJournalInspector(sceneId, itemId) {
+    selectNode(sceneId, false);
+    state.journalSelection = itemId;
+    renderInspector();
+  }
+
+  function renderJournalPanel() {
+    const panel = $("#journal-panel");
+    if (panel.hidden) return;
+    const entries = P.nodes.flatMap((node) => node.journalEvents || []);
+    const item = entries.find((entry) => entry.id === state.journalCatalog);
+    const style = P.meta.settings.journalAppearance || {};
+    const image = (entry) => entry.image ? '<img src="' + esc(entry.image) + '" alt="">' : "";
+    const titleStyle = (entry) => ' style="color:' + esc(entry.titleColor || "#ffffff") + ';font-size:' + Number(entry.titleSize || 18) + 'px"';
+    panel.innerHTML = '<h2><button type="button" data-action="journal-panel-close" aria-label="收拢背包">背包 <span aria-hidden="true">▾</span></button></h2><div class="journal-panel-phone">' + (item
+      ? '<button type="button" class="mini-btn" data-journal-catalog-back>返回列表</button><h3' + titleStyle(item) + '>' +
+        esc(item.title || "未填写标题") + '</h3><figure class="journal-panel-frame" style="--journal-image-fit:' +
+        (style.fit === "cover" ? "cover" : "contain") + ';--journal-image-opacity:' + ((style.opacity ?? 100) / 100) + ';--journal-image-width:' + (style.width ?? 100) + '%">' + image(item) +
+        '<figcaption>' + esc(item.detail || "") + '</figcaption></figure>'
+      : '<div class="journal-panel-grid">' + entries.map((entry) => '<button type="button" data-journal-catalog="' +
+        esc(entry.id) + '">' + image(entry) + '<b' + titleStyle(entry) + '>' + esc(entry.title || "未填写标题") + '</b></button>').join("") +
+        (entries.length ? '</div>' : '<p>还没有日志</p></div>')) + '</div>' +
+      '<div class="field"><label>大图填充<select class="select" data-journal-appearance="fit"><option value="contain">完整显示</option>' +
+      '<option value="cover"' + (style.fit === "cover" ? ' selected' : '') + '>填满</option></select></label></div>' +
+      '<div class="field"><label>大图宽度<input type="range" min="40" max="100" value="' + (style.width ?? 100) + '" data-journal-appearance="width"></label></div>' +
+      '<div class="field"><label>大图不透明度<input type="range" min="0" max="100" value="' + (style.opacity ?? 100) + '" data-journal-appearance="opacity"></label></div>';
+  }
+
+  function journalSection(node, selectedId) {
+    if (!node.journalEvents?.length) return "";
+    const clip = getClip(node);
+    const start = Number(node.in) || 0;
+    const duration = Math.max(0, Math.min(durationOf(node), clip?.duration > 0 ? clip.duration - start : Infinity));
+    return '<details class="insp-section" open><summary>日志</summary>' + node.journalEvents.map((item, index) => {
+      if (item.id !== selectedId) return "";
+      const attrs = ' data-journal-index="' + index + '" data-journal-field="';
+      return '<div class="choice-style-box" id="journal-' + esc(item.id) + '" data-journal-editor>' +
+        '<div class="section-head"><h3>解锁日志</h3><button type="button" class="mini-btn danger" data-act="delete-journal" data-index="' +
+        index + '">删除</button></div>' +
+        '<div class="field"><label>大标题<input class="input"' + attrs + 'title" value="' + esc(item.title || "") + '"></label></div>' +
+        '<div class="field-row"><label>标题字号<input class="input" type="number" min="12" max="36"' + attrs + 'titleSize" value="' + Number(item.titleSize || 18) + '"></label>' +
+        '<label>标题颜色<input type="color"' + attrs + 'titleColor" value="' + esc(item.titleColor || "#ffffff") + '"></label></div>' +
+        '<div class="qte-preview journal-position-preview" title="点击或拖动设置日志提示位置" data-journal-preview="' + index + '"' + interactionPreviewRatio(clip) + '>' +
+        (clip?.file ? '<video src="' + esc(clip.file) + '" data-scene-start="' + start + '" preload="auto" muted playsinline' +
+          (clip.poster ? ' poster="' + esc(clip.poster) + '"' : '') + '></video>' :
+          clip?.poster ? '<img class="journal-frame" src="' + esc(clip.poster) + '" alt="">' : '') +
+        '<span data-journal-preview-handle style="left:' + Number(item.x ?? 50) + '%;top:' + Number(item.y ?? 35) + '%">▤ <b>' +
+        esc(item.title || "日志") + '</b></span></div>' +
+        '<label>解锁时间 <output></output><input type="range" min="0" max="' + duration +
+        '" step="0.01" data-journal-time="' + index + '" value="' + Math.min(duration, Number(item.at) || 0) + '"></label>' +
+        '<div class="field"><label>缩略图<input type="file" accept="image/png,image/webp,image/jpeg"' + attrs + 'image"></label>' +
+        (item.image ? '<img class="journal-editor-thumbnail" src="' + esc(item.image) + '" alt="">' : '') +
+        '</div><div class="field"><label>详情<textarea class="input" rows="4"' + attrs + 'detail">' +
+        esc(item.detail || "") + '</textarea></label></div></div>';
+    }).join("") + '</details>';
+  }
+
   function affectionNameWarning() {
     return '<b class="affection-name-warning" title="请先选择好感度角色" aria-label="请先选择好感度角色">!</b>';
   }
 
   function updateAffectionFrame(slider) {
-    const row = slider.closest("[data-affection-editor], .qte-inspector");
+    const row = slider.closest("[data-affection-editor], [data-journal-editor], .qte-inspector");
     const clip = row.querySelector("video");
     row.querySelector("output").textContent = fmt(slider.value, 2) + " 秒";
     if (!clip) return;
@@ -1855,8 +1988,7 @@
     const sceneStart = Math.max(0, Number(node.in) || 0);
     const duration = Math.max(0, Math.min(durationOf(node), clip?.duration > 0 ? clip.duration - sceneStart : Infinity));
     return '<details class="insp-section" open><summary>好感度</summary>' +
-      '<button type="button" class="mini-btn" data-act="affection-characters">管理角色</button> ' +
-      '<button type="button" class="mini-btn" data-act="add-affection">＋ 变化事件</button>' +
+      '<button type="button" class="mini-btn" data-act="affection-characters">管理角色</button>' +
       (node.affectionEvents || []).map((item, index) => {
         const name = affectionCharacters().find((field) => field.id === item.field)?.label?.trim();
         const attr = ' data-affection-index="' + index + '" data-affection-field="';
@@ -1876,8 +2008,7 @@
           number("duration", "持续时长（秒）", 0.2, 20, 0.1) +
           '<div class="field-row">' + number("x", "横向 %", 0, 100, 1) + number("y", "纵向 %", 0, 100, 1) +
           number("size", "宽度 %", 5, 60, 1) + '</div>' +
-          '<select class="select"' + attr + 'side"><option value="bottom">吸附下方</option><option value="top"' +
-          (item.side === "top" ? " selected" : "") + '>吸附上方</option></select>' +
+
           '<label>爱心图片<input type="file" accept="image/png,image/webp,image/jpeg"' + attr + 'image"></label>' +
           (item.image ? '<button class="mini-btn" data-act="clear-affection-image" data-index="' + index + '">恢复默认爱心</button>' : '') +
           '<button type="button" class="mini-btn danger" data-act="delete-affection" data-index="' + index + '">删除事件</button></div>';
@@ -2168,7 +2299,7 @@
   // ------------------------------------------------------------- inspector events
 
   function startInteractionPreviewDrag(event) {
-    const marker = event.target.closest("[data-qte-preview-handle], [data-choice-preview-handle]");
+    const marker = event.target.closest("[data-qte-preview-handle], [data-choice-preview-handle], [data-journal-preview-handle]");
     const node = selectedNode();
     if (!marker || !node || event.button !== 0 || !event.isPrimary) return;
 
@@ -2176,8 +2307,10 @@
     const isDrop = handle === "drop";
     const choice = marker.dataset.choicePreviewHandle != null;
     const option = choice ? node.choice?.options?.[Number(marker.dataset.choicePreviewHandle)] : null;
-    const box = marker.closest("[data-qte-preview]").getBoundingClientRect();
-    const item = choice ? { ...option?.position } :
+    const journal = marker.closest("[data-journal-preview]");
+    const box = (journal || marker.closest("[data-qte-preview]")).getBoundingClientRect();
+    const item = journal ? node.journalEvents?.[Number(journal.dataset.journalPreview)] :
+      choice ? { ...option?.position } :
       isDrop ? node.qte : (node.qte.sources ||= qteDragSources(node))[Number(handle)];
     if (!item || (choice && !option) || !box.width || !box.height) return;
 
@@ -2217,7 +2350,20 @@
   }
 
   function onInspectorClick(e) {
-    if (e.target.closest("[data-qte-preview-handle], [data-choice-preview-handle]")) return;
+    if (e.target.closest("[data-qte-preview-handle], [data-choice-preview-handle], [data-journal-preview-handle]")) return;
+    const journalPreview = e.target.closest("[data-journal-preview]");
+    if (journalPreview) {
+      const item = selectedNode()?.journalEvents?.[Number(journalPreview.dataset.journalPreview)];
+      if (!item) return;
+      const box = journalPreview.getBoundingClientRect();
+      item.x = Math.round(100 * (e.clientX - box.left) / box.width);
+      item.y = Math.round(100 * (e.clientY - box.top) / box.height);
+      const marker = journalPreview.querySelector("span");
+      marker.style.left = item.x + "%";
+      marker.style.top = item.y + "%";
+      markDirty();
+      return;
+    }
     const affectionPreview = e.target.closest("[data-affection-preview]");
     if (affectionPreview) {
       const item = selectedNode()?.affectionEvents?.[Number(affectionPreview.dataset.affectionPreview)];
@@ -2262,7 +2408,17 @@
     if (!act) return;
     const action = act.dataset.act;
     const node = selectedNode();
-    if (action === "reset-choice-positions" && node?.choice) {
+    if (action === "close-journal-inspector") {
+      state.journalSelection = null;
+      renderInspector();
+    } else if (action === "delete-journal" && node?.journalEvents) {
+      node.journalEvents.splice(Number(act.dataset.index), 1);
+      state.journalSelection = null;
+      renderJournalPanel();
+      markDirty();
+      renderInspector();
+      renderCanvas();
+    } else if (action === "reset-choice-positions" && node?.choice) {
       for (const option of node.choice.options) delete option.position;
       markDirty();
       renderInspector();
@@ -2282,12 +2438,6 @@
       renderCanvas();
     } else if (action === "affection-characters") {
       openAffectionCharacters();
-    } else if (action === "add-affection" && node?.type === "scene") {
-      (node.affectionEvents ||= []).push({ id: crypto.randomUUID(), field: "", at: 0,
-        delta: 1, x: 68, y: 38, size: 16, side: "bottom" });
-      markDirty();
-      renderInspector();
-      renderCanvas();
     } else if ((action === "delete-affection" || action === "clear-affection-image") && node?.affectionEvents) {
       const index = Number(act.dataset.index);
       if (action === "delete-affection") node.affectionEvents.splice(index, 1);
@@ -2405,6 +2555,26 @@
   function onInspectorInput(e) {
     const t = e.target;
     const node = selectedNode();
+
+    if (t.dataset.journalTime != null && node?.journalEvents) {
+      const item = node.journalEvents[Number(t.dataset.journalTime)];
+      if (!item) return;
+      item.at = Number(t.value);
+      updateAffectionFrame(t);
+      markDirty();
+      return;
+    }
+    if (["title", "detail"].includes(t.dataset.journalField) && node?.journalEvents) {
+      const item = node.journalEvents[Number(t.dataset.journalIndex)];
+      if (!item) return;
+      item[t.dataset.journalField] = t.value;
+      if (t.dataset.journalField === "title") {
+        const marker = t.closest("[data-journal-editor]").querySelector("[data-journal-preview] b");
+        marker.textContent = t.value || "日志";
+      }
+      markDirty();
+      return;
+    }
 
     if (t.hasAttribute("data-qte-time") && node?.type === "qte") {
       (node.qte ||= {}).at = Number(t.value);
@@ -2554,6 +2724,31 @@
     const t = e.target;
     const node = selectedNode();
     if (!node) return;
+    if (t.dataset.journalTime != null || t.dataset.journalField === "title") {
+      renderCanvas();
+      renderJournalPanel();
+      return;
+    }
+    if (["titleSize", "titleColor"].includes(t.dataset.journalField)) {
+      const item = node.journalEvents?.[Number(t.dataset.journalIndex)];
+      if (!item) return;
+      item[t.dataset.journalField] = t.type === "color" ? t.value : Math.max(12, Math.min(36, Number(t.value) || 18));
+      markDirty();
+      renderJournalPanel();
+      return;
+    }
+    if (t.dataset.journalField === "image") {
+      const item = node.journalEvents?.[Number(t.dataset.journalIndex)];
+      const file = t.files[0];
+      if (!item || !file || !/^image\/(png|webp|jpeg)$/.test(file.type)) return;
+      const image = await imageFileToDataUrl(file, 1100, 1100);
+      if (!image || !P.nodes.some((entry) => entry.journalEvents?.includes(item))) return;
+      item.image = image;
+      markDirty();
+      renderJournalPanel();
+      renderInspector();
+      return;
+    }
     if (t.hasAttribute("data-qte-host") && node.type === "qte") {
       const oldHost = qteHost(node);
       if (oldHost?.next === node.id) oldHost.next = null;
@@ -2829,6 +3024,7 @@
   function selectNode(id, center, skipCanvas) {
     if (!getNode(id)) return;
     state.selectedNode = id;
+    state.journalSelection = null;
     if (getNode(id).chapter) state.activeChapter = getNode(id).chapter;
     state.inspectorTab = "node";
     renderSidebar();
@@ -3474,6 +3670,18 @@
     const y = state.newNodePosition
       ? Math.round(state.newNodePosition.y)
       : Math.round((rect.height / 2 - state.pan.y) / state.zoom - NODE_H / 2);
+    if (type === "affection-event" || type === "journal-event") {
+      onPointerUp({ clientX: rect.left, clientY: rect.top });
+      const affection = type === "affection-event";
+      (P.meta.settings.detachedEvents ||= []).push({
+        id: crypto.randomUUID(), type: affection ? "affection" : "journal", xOnCanvas: x, yOnCanvas: y, at: 0,
+        ...(affection ? { field: "", delta: 1, x: 68, y: 38, size: 16, side: "top" } : { title: "", detail: "", image: "" }),
+      });
+      state.newNodePosition = null;
+      markDirty();
+      renderCanvas();
+      return;
+    }
     const id = nextNodeId();
     const chapterId = null;
     const finalChapter = null;
@@ -4796,7 +5004,7 @@
       return;
     }
     const start = state.selectedNode || P.meta.settings.entry || P.nodes[0].id;
-    if (affectionCharacters().length || P.nodes.some((node) => node.type === "qte" || node.affectionEvents?.length ||
+    if (affectionCharacters().length || P.nodes.some((node) => node.type === "qte" || node.affectionEvents?.length || node.journalEvents?.length ||
       (node.choice && (node.choice.timerEnabled ?? Number(node.choice.timeout) > 0)))) {
       openLocalDemo(start);
       return;
@@ -5025,6 +5233,15 @@
         closeModal();
         toast("原型：真实版本会提供一键修复建议");
       } else if (act === "project-settings") openProjectSettings();
+      else if (act === "journal-panel" || act === "journal-panel-close") {
+        const panel = $("#journal-panel");
+        panel.hidden = act === "journal-panel-close" || !panel.hidden;
+        const rail = $('#wb-rail [data-action="journal-panel"]');
+        rail.setAttribute("aria-expanded", String(!panel.hidden));
+        rail.classList.toggle("is-active", !panel.hidden);
+        if (act === "journal-panel-close") rail.focus();
+        renderJournalPanel();
+      }
       else if (act === "button-layout") {
         if (saveProject()) window.FMVLayoutEditor.open(P.meta.settings.buttonLayout || {}, (layout) => {
           const previous = P.meta.settings.buttonLayout;

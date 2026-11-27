@@ -192,6 +192,7 @@ export async function loadProject(projectId) {
         choice: null,
         returnTo: branchTargets.get(node.NODE_ID) || null,
       };
+      if (Array.isArray(interaction.journalEvents)) current.journalEvents = interaction.journalEvents;
       if (Array.isArray(interaction.affectionEvents)) current.affectionEvents = interaction.affectionEvents;
       if (node.NODE_TYPE === "qte") current.qte = interaction.qte || {};
       if (node.NODE_TYPE === "choice") {
@@ -287,6 +288,8 @@ export async function loadProject(projectId) {
           fps: Number(settings.FPS) || 24,
           aspect: settings.ASPECT || "16:9",
           ...(settings.WALLET_JSON ? { wallet: JSON.parse(settings.WALLET_JSON) } : {}),
+          ...(settings.JOURNAL_STYLE_JSON ? { journalAppearance: JSON.parse(settings.JOURNAL_STYLE_JSON) } : {}),
+          ...(settings.DETACHED_EVENTS_JSON ? { detachedEvents: JSON.parse(settings.DETACHED_EVENTS_JSON) } : {}),
           ...(settings.BUTTON_LAYOUT_JSON ? { buttonLayout: JSON.parse(settings.BUTTON_LAYOUT_JSON) } : {}),
         },
       },

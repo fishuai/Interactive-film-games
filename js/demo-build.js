@@ -228,6 +228,7 @@
         start: asset ? startTime : 0,
         next,
         ...(interactions.length ? { interactions } : {}),
+        ...(node.type === "scene" && node.journalEvents?.length ? { journalEvents: node.journalEvents.filter((item) => item.title?.trim()) } : {}),
         ...(node.type === "scene" && node.affectionEvents?.length ? { affectionEvents: node.affectionEvents.filter((event) =>
           event.field?.startsWith("aff_") && (p.fields || []).some((field) => field.id === event.field)).map((event) => ({
           ...event, characterName: p.fields.find((field) => field.id === event.field).label || "",
@@ -291,6 +292,7 @@
       version: meta.version || "0.1.0",
       start,
       ...(settings.wallet ? { wallet: settings.wallet } : {}),
+      ...(settings.journalAppearance ? { journalAppearance: settings.journalAppearance } : {}),
       ...(settings.buttonLayout ? { buttonLayout: settings.buttonLayout } : {}),
       menu: {
         video: firstVideo ? mediaPath(firstVideo) : "",

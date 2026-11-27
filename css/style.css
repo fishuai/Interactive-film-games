@@ -2019,6 +2019,17 @@ input[type="range"]::-moz-range-thumb {
 .screen-menu .nav-item[data-action="new"] { background: #2d3d42; }
 .screen-menu .nav-label { font-size: 17px; letter-spacing: 0; }
 .screen-menu .nav-item::before { display: none; }
+.game-journal { position: absolute; z-index: 72; right: max(14px, env(safe-area-inset-right)); top: calc(max(12px, env(safe-area-inset-top)) + 56px); min-height: 44px; min-width: 48px; font-size: 13px; }
+.game-journal span:not(:empty) { margin-inline-start: 3px; color: #ffdf9a; }
+.journal-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.journal-list-card { min-width: 0; overflow: hidden; border: 1px solid #69727c; border-radius: 8px; background: #242933; color: white; text-align: left; }
+.journal-list-card img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
+.journal-list-card b { display: block; padding: 10px; overflow-wrap: anywhere; }
+.journal-detail figure { position: relative; display: grid; align-items: end; min-height: 180px; margin: 0; background: #222935; border-radius: 8px; overflow: hidden; }
+.journal-detail img, .journal-detail figcaption { grid-row: 1; grid-column: 1; }
+.journal-detail img { justify-self: center; width: var(--journal-image-width, 100%); height: min(62dvh, 560px); object-fit: var(--journal-image-fit, contain); opacity: var(--journal-image-opacity, 1); }
+.journal-detail figcaption { max-height: 42dvh; overflow: auto; padding: 24px 14px 12px; background: linear-gradient(transparent, #111e 30%); color: white; white-space: pre-wrap; overflow-wrap: anywhere; }
+.journal-detail figcaption:empty { display: none; }
 .game-pause { position: absolute; top: max(12px, env(safe-area-inset-top)); right: max(14px, env(safe-area-inset-right)); z-index: 73; width: 48px; height: 48px; }
 .hud-right { margin-right: 52px; }
 .wallet-notice { border: 0; font-weight: 700; }
@@ -2050,3 +2061,7 @@ input[type="range"]::-moz-range-thumb {
   .screen-menu .menu-main { padding-bottom: 4cqh; }
   .choice-layer.is-layout-bottom .choice-panel { max-height: 76cqh; overflow: auto; }
 }
+
+.journal-unlock { position: absolute; z-index: 65; display: inline-flex; align-items: center; gap: 7px; max-width: 76cqw; padding: 7px 10px; border: 1px solid #ad9160; border-radius: 6px; color: #fff1c7; background: #292318eb; font-size: 15px; pointer-events: none; }
+.journal-unlock img { width: 30px; height: 30px; object-fit: cover; border-radius: 3px; }
+.journal-unlock b { min-width: 0; overflow-wrap: anywhere; }
