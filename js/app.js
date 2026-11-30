@@ -656,7 +656,7 @@
   }
 
   function storyNodeTargets(node) {
-    if (node.type === "qte") return [node.successNext, node.failureNext, ...(node.qte?.sources || []).map((source) => source.next)].filter(Boolean);
+    if (node.type === "qte") return [node.successNext, node.failureNext, node.qte?.paint?.timeoutNext, node.qte?.paint?.idleNext, ...(node.qte?.sources || []).map((source) => source.next)].filter(Boolean);
     const targets = (node.interactions || []).map((item) => item.id);
     if (typeof node.next === "string") targets.push(node.next);
     else if (node.next?.to) targets.push(node.next.to);
@@ -835,7 +835,7 @@
   function storyPointsTo(node, targetId) {
     if (!node || !targetId) return false;
     return node.next === targetId ||
-      node.interactions?.some((item) => item.id === targetId) || node.successNext === targetId || node.failureNext === targetId || node.qte?.sources?.some((source) => source.next === targetId) ||
+      node.interactions?.some((item) => item.id === targetId) || node.successNext === targetId || node.failureNext === targetId || node.qte?.paint?.timeoutNext === targetId || node.qte?.paint?.idleNext === targetId || node.qte?.sources?.some((source) => source.next === targetId) ||
       node.trueNext === targetId ||
       node.falseNext === targetId ||
       node.defaultNext === targetId ||
@@ -1121,8 +1121,158 @@
     return true;
   }
 
+  let disposePaintQte = null;
+
+  function onPaintQte(config) {
+    const layer = el.qteLayer;
+    const settings = config.paint || {};
+    const bounded = (value, fallback, min, max) => {
+      const number = Number(value ?? fallback);
+      return Math.max(min, Math.min(max, Number.isFinite(number) ? number : fallback));
+    };
+    const overlay = document.createElement("div");
+    overlay.className = "qte-paint";
+    const canvas = document.createElement("canvas");
+    canvas.setAttribute("aria-label", "涂抹区域");
+    const hud = document.createElement("output");
+    hud.className = "qte-paint-hud";
+    const result = document.createElement("div");
+    result.className = "qte-paint-result";
+    result.hidden = true;
+    let background;
+    if (settings.background) {
+      background = document.createElement("video");
+      background.src = settings.background;
+      background.loop = true;
+      background.muted = true;
+      background.playsInline = true;
+      overlay.appendChild(background);
+    }
+    overlay.append(canvas, hud, result);
+    layer.appendChild(overlay);
+    el.qteTarget.hidden = true;
+    el.qteDrop.hidden = true;
+    layer.hidden = false;
+
+    const surface = window.FMVDemoBuild.paintSurface(canvas, settings);
+    const goal = bounded(settings.coverage, 65, 1, 100);
+    const failure = bounded(settings.failureCoverage, 15, 0, goal);
+    const idleLimit = bounded(settings.idleTimeout, 0, 0, 60);
+    let inactivity = 0;
+    let attempted = false;
+    let marker = null;
+    let markerTime = bounded(settings.markerTime, 2, 0, 60);
+    if (markerTime && (settings.markerImage || settings.markerText)) {
+      marker = document.createElement("div");
+      marker.className = "qte-paint-marker";
+      marker.style.left = bounded(settings.markerX, 50, 0, 100) + "%";
+      marker.style.top = bounded(settings.markerY, 42, 0, 100) + "%";
+      marker.style.width = bounded(settings.markerSize, 20, 5, 60) + "%";
+      if (/^data:image\/(png|webp|jpeg);base64,/i.test(settings.markerImage || "")) {
+        const image = document.createElement("img");
+        image.src = settings.markerImage;
+        image.alt = "";
+        marker.appendChild(image);
+      }
+      marker.append(document.createTextNode(settings.markerText || ""));
+      overlay.appendChild(marker);
+    }
+    let remaining = bounded(config.timeout, 8, 1, 60);
+    let covered = 0;
+    let pointer = null;
+    let previous = null;
+    let last = performance.now();
+    let complete = null;
+    let resultLeft = 0;
+    let raf;
+    const active = () => !engine.paused && !modalStack.length && !document.hidden;
+    const progress = surface.progress;
+    const settle = (outcome) => {
+      if (complete !== null) return;
+      complete = outcome;
+      pointer = null;
+      const animation = settings.animation || "pulse";
+      resultLeft = animation === "none" ? 0 : bounded(settings.resultTime, 0.65, 0, 5);
+      if (!resultLeft) return;
+      result.hidden = false;
+      result.textContent = {
+        success: settings.successText ?? "完成", failure: settings.failureText ?? "覆盖不足",
+        timeout: settings.timeoutText ?? "时间到", idle: settings.idleText ?? "无操作",
+      }[outcome];
+      result.dataset.result = outcome;
+      result.animate([{ opacity: 0, scale: animation === "pulse" ? 0.75 : 1 },
+        { opacity: 1, scale: 1, offset: 0.3 }, { opacity: 1, scale: 1 }], { duration: resultLeft * 1000, fill: "forwards" });
+    };
+
+    const draw = (event) => {
+      const point = surface.point(event);
+      surface.draw(previous || point, point);
+      previous = point;
+      attempted = true;
+      inactivity = 0;
+    };
+
+    canvas.onpointerdown = (event) => {
+      if (!active() || pointer !== null || complete !== null || event.button !== 0) return;
+      pointer = event.pointerId;
+      previous = null;
+      canvas.setPointerCapture(pointer);
+      playInteractionSound(config.sound);
+      draw(event);
+    };
+    canvas.onpointermove = (event) => {
+      if (event.pointerId === pointer && active() && complete === null) draw(event);
+    };
+    canvas.onlostpointercapture = canvas.onpointercancel = canvas.onpointerup = (event) => {
+      if (event.pointerId === pointer) pointer = null;
+    };
+    const tick = (now) => {
+      const dt = Math.min(0.25, Math.max(0, (now - last) / 1000));
+      last = now;
+      if (active()) {
+        if (background?.paused && !background.error) background.play().catch(() => {});
+        if (complete === null) {
+          remaining = Math.max(0, remaining - dt);
+          surface.tick(dt);
+          inactivity += dt;
+          if (marker && (markerTime -= dt) <= 0) {
+            marker.remove();
+            marker = null;
+          }
+          if (!remaining) {
+            const coverage = progress();
+            settle(coverage >= goal ? "success" : attempted && coverage < failure ? "failure" : "timeout");
+          } else if (idleLimit && inactivity >= idleLimit) settle("idle");
+        } else {
+          resultLeft -= dt;
+          if (resultLeft <= 0) {
+            engine.resolveQte(complete === "success", undefined, complete);
+            return;
+          }
+        }
+      } else if (background && !background.paused) background.pause();
+      hud.textContent = Math.floor(progress()) + "% / " + goal + "% · " + Math.ceil(remaining) + "秒";
+      raf = requestAnimationFrame(tick);
+    };
+    disposePaintQte = () => {
+      cancelAnimationFrame(raf);
+      if (background) {
+        background.pause();
+        background.removeAttribute("src");
+        background.load();
+      }
+      overlay.remove();
+      el.qteTarget.hidden = false;
+    };
+    raf = requestAnimationFrame(tick);
+  }
+
   function onQte(config) {
     hideChoice();
+    if (config.gesture === "paint") {
+      onPaintQte(config);
+      return;
+    }
     const layer = el.qteLayer;
     const button = el.qteTarget;
     const gestureLabels = { tap: "单击", repeat: "连点", hold: "长按", drag: "拖到目标" };
@@ -1253,7 +1403,10 @@
   }
 
   function hideChoice() {
+    disposePaintQte?.();
+    disposePaintQte = null;
     el.qteLayer.hidden = true;
+    el.qteLayer.onpointerdown = el.qteLayer.onpointermove = el.qteLayer.onpointerup = el.qteLayer.onpointercancel = null;
     el.qteLayer.querySelectorAll("[data-qte-generated]").forEach((element) => element.remove());
     el.qteTarget.style.translate = "";
     el.qteTarget.style.removeProperty("--qte-progress");

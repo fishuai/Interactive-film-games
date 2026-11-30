@@ -379,6 +379,20 @@ try {
     return qte?.sources?.[1]?.x > 30 && qte.dropX > 35;
   }, {}, qteId);
 
+  await page.select('[data-qte="gesture"]', "paint");
+  await page.click('[data-act="paint-mode"][data-mode="range"]');
+  const maskCanvas = await page.waitForSelector("[data-paint-canvas]", { visible: true });
+  await maskCanvas.scrollIntoView();
+  const maskBox = await maskCanvas.boundingBox();
+  await page.mouse.move(maskBox.x + maskBox.width * .23, maskBox.y + maskBox.height * .27);
+  await page.mouse.down();
+  await page.mouse.move(maskBox.x + maskBox.width * .75, maskBox.y + maskBox.height * .27, { steps: 5 });
+  await page.mouse.up();
+  await page.waitForFunction((id) => JSON.parse(localStorage.getItem("fmv.editor.project.v1")).nodes
+    .find(node => node.id === id)?.qte.paint?.mask?.startsWith("data:image/png;base64,"), {}, qteId);
+  await page.click('[data-act="paint-mode"][data-mode="trial"]');
+  assert.equal(await page.$eval('[data-act="paint-mode"][data-mode="trial"]', button => button.getAttribute("aria-pressed")), "true");
+
   await page.$eval(".tree-node[data-node=select]", button => button.click());
   const movableOption = await page.waitForSelector('[data-choice-preview-handle="1"]', { visible: true });
   await movableOption.scrollIntoView();
@@ -728,6 +742,39 @@ try {
   await page.touchscreen.touchMove(boxDrop.x + boxDrop.width / 2, boxDrop.y + boxDrop.height / 2);
   await page.touchscreen.touchEnd();
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "failed");
+  qte.qte = { gesture: "paint", timeout: 3, paint: {
+    restricted: true, x: 20, y: 20, w: 60, h: 50, brush: 30, variation: 0, fade: 0, coverage: 15,
+    opacity: 70, color: "#cb3050", animation: "none",
+  } };
+  await startInteraction(interactionProject);
+  const paintCanvas = await page.waitForSelector(".qte-paint canvas", { visible: true });
+  const paintBox = await paintCanvas.boundingBox();
+  await page.touchscreen.tap(paintBox.x + 2, paintBox.y + 2);
+  assert.equal(await paintCanvas.evaluate((canvas) => canvas.getContext("2d").getImageData(1, 1, 1, 1).data[3]), 0);
+  await page.touchscreen.touchStart(paintBox.x + paintBox.width * .29, paintBox.y + paintBox.height * .42);
+  await page.touchscreen.touchMove(paintBox.x + paintBox.width * .67, paintBox.y + paintBox.height * .42);
+  await page.touchscreen.touchEnd();
+  await page.waitForFunction(() => Number(document.querySelector(".qte-paint-hud")?.textContent.split("%")[0]) >= 15);
+  assert.equal(await page.evaluate(() => window.__FMV__.engine().state.nodeId), "qte");
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
+
+  qte.qte = { gesture: "paint", timeout: 1, paint: { brush: 4, coverage: 90, failureCoverage: 20, timeoutNext: "left", animation: "fade", resultTime: 0.3, failureText: "颜料用完" } };
+  await startInteraction(interactionProject);
+  const failedPaint = await page.waitForSelector(".qte-paint canvas", { visible: true });
+  await failedPaint.tap();
+  await page.waitForSelector('.qte-paint-result[data-result="failure"]', { visible: true });
+  assert.equal(await page.$eval(".qte-paint-result", result => result.textContent), "颜料用完");
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "failed");
+
+  await startInteraction(interactionProject);
+  await page.waitForSelector('.qte-paint-result[data-result="timeout"]', { visible: true });
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "left");
+  qte.qte.timeout = 4;
+  qte.qte.paint.idleTimeout = 0.35;
+  qte.qte.paint.idleNext = "right";
+  await startInteraction(interactionProject);
+  await page.waitForSelector('.qte-paint-result[data-result="idle"]', { visible: true });
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
   assert.deepEqual(errors, []);
   console.log("✓ 限时选项优先选择较早收束的分支或指定选项，手机手势与 QTE 超时分别触发成功与失败分支");
 } finally {

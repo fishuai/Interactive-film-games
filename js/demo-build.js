@@ -174,11 +174,17 @@
       }
 
       if (node.type === "qte") {
+        const qte = { gesture: "tap", x: 65, y: 68, size: 22, timeout: 0, ...node.qte };
+        if (qte.gesture === "paint") {
+          const background = assets[qte.paint?.backgroundId];
+          qte.timeout = Math.max(1, Math.min(60, Number(qte.timeout) || 8));
+          qte.paint = { ...qte.paint, background: background?.type === "video" ? mediaPath(background) : "" };
+        }
         nodes[node.id] = {
           type: "qte",
           chapter: "",
           sceneTitle: node.code || node.title || "QTE",
-          qte: { gesture: "tap", x: 65, y: 68, size: 22, timeout: 0, ...node.qte },
+          qte,
           successNext: node.trueNext || null,
           failureNext: node.falseNext || null,
         };
@@ -342,7 +348,126 @@
     return "window.FMV_STORY = " + JSON.stringify(story, null, 2).replace(/<\//g, "<\\/") + ";\n";
   }
 
+  function paintSurface(canvas, options = {}) {
+    const limit = (value, fallback, min, max) => Math.max(min, Math.min(max, Number.isFinite(Number(value)) && value != null ? Number(value) : fallback));
+    const rect = canvas.getBoundingClientRect();
+    const width = canvas.width = 320;
+    const height = canvas.height = Math.max(1, Math.round(width * (rect.height / rect.width || 16 / 9)));
+    const ctx = canvas.getContext("2d");
+    const mask = canvas.ownerDocument.createElement("canvas");
+    mask.width = width;
+    mask.height = height;
+    const region = mask.getContext("2d", { willReadFrequently: true });
+    const columns = Math.ceil(width / 4);
+    const rows = Math.ceil(height / 4);
+    const eligible = new Uint8Array(columns * rows);
+    const touched = new Uint8Array(eligible.length);
+    let covered = 0;
+    let area = 0;
+    let ready = !options.mask;
+    const brush = width * limit(options.brush, 12, 2, 50) / 200;
+    const variation = limit(options.variation, 25, 0, 75) / 100;
+    const color = /^#[a-f0-9]{6}$/i.test(options.color || "") ? options.color : "#df446e";
+    const fade = limit(options.fade, 2, 0, 30);
+    canvas.style.opacity = limit(options.opacity, 85, 5, 100) / 100;
+    const loadImage = (value, onLoad, onError) => {
+      if (!/^data:image\/(png|webp|jpeg);base64,/i.test(value || "")) {
+        onError?.();
+        return;
+      }
+      const img = new Image();
+      img.onload = () => onLoad(img);
+      img.onerror = () => onError?.();
+      img.src = value;
+    };
+    const refreshMask = () => {
+      const pixels = region.getImageData(0, 0, width, height).data;
+      for (let row = 0; row < rows; row++) for (let col = 0; col < columns; col++) {
+        const px = Math.min(width - 1, col * 4 + 2);
+        const py = Math.min(height - 1, row * 4 + 2);
+        const index = row * columns + col;
+        eligible[index] = pixels[(py * width + px) * 4 + 3] >= 48 ? 1 : 0;
+        area += eligible[index];
+      }
+      ready = true;
+    };
+    const fillRegion = () => {
+      const x = options.restricted ? width * limit(options.x, 15, 0, 95) / 100 : 0;
+      const y = options.restricted ? height * limit(options.y, 20, 0, 95) / 100 : 0;
+      const w = options.restricted ? width * limit(options.w, 70, 5, 100) / 100 : width;
+      const h = options.restricted ? height * limit(options.h, 60, 5, 100) / 100 : height;
+      region.fillRect(x, y, w, h);
+      refreshMask();
+    };
+    if (options.mask) loadImage(options.mask, (image) => { region.drawImage(image, 0, 0, width, height); refreshMask(); }, fillRegion);
+    else fillRegion();
+
+    let brushImage;
+    let brushPixels;
+    loadImage(options.texture, (image) => {
+      const sample = canvas.ownerDocument.createElement("canvas");
+      sample.width = sample.height = 32;
+      const brushContext = sample.getContext("2d", { willReadFrequently: true });
+      brushContext.drawImage(image, 0, 0, 32, 32);
+      brushPixels = brushContext.getImageData(0, 0, 32, 32).data;
+      brushImage = image;
+    });
+    function stamp(x, y, radius) {
+      if (brushImage) ctx.drawImage(brushImage, x - radius, y - radius, radius * 2, radius * 2);
+      else {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      for (let row = Math.max(0, Math.floor((y - radius) / 4)); row < rows && row * 4 < y + radius; row++) {
+        for (let col = Math.max(0, Math.floor((x - radius) / 4)); col < columns && col * 4 < x + radius; col++) {
+          const index = row * columns + col;
+          const dx = col * 4 + 2 - x;
+          const dy = row * 4 + 2 - y;
+          if (!eligible[index] || touched[index] || Math.abs(dx) >= radius || Math.abs(dy) >= radius) continue;
+          if (brushPixels) {
+            const u = Math.floor((dx / radius + 1) * 16);
+            const v = Math.floor((dy / radius + 1) * 16);
+            if (brushPixels[(v * 32 + u) * 4 + 3] < 48) continue;
+          } else if (dx * dx + dy * dy > radius * radius) continue;
+          touched[index] = 1;
+          covered++;
+        }
+      }
+    }
+    return {
+      point(event) {
+        const bounds = canvas.getBoundingClientRect();
+        return { x: (event.clientX - bounds.left) * width / bounds.width, y: (event.clientY - bounds.top) * height / bounds.height };
+      },
+      draw(from, to) {
+        if (!ready) return;
+        const count = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / Math.max(1, brush * 0.27)));
+        for (let i = 1; i <= count; i++) {
+          stamp(from.x + (to.x - from.x) * i / count, from.y + (to.y - from.y) * i / count,
+            brush * (1 + (Math.random() * 2 - 1) * variation));
+        }
+        ctx.save();
+        ctx.globalCompositeOperation = "destination-in";
+        ctx.drawImage(mask, 0, 0);
+        ctx.restore();
+      },
+      tick(dt) {
+        if (!fade) return;
+        ctx.save();
+        ctx.globalCompositeOperation = "destination-out";
+        ctx.globalAlpha = 1 - Math.exp(-4.6 * dt / fade);
+        ctx.fillRect(0, 0, width, height);
+        ctx.restore();
+      },
+      progress: () => area ? 100 * covered / area : 0,
+    };
+  }
+
   return {
+    paintSurface,
     buildStory,
     customizeHtml,
     storyScript,

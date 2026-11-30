@@ -94,6 +94,8 @@
 
     Object.values(storyData.nodes || {}).forEach((node) => {
       if (node.video && urls.has(node.video)) node.video = urls.get(node.video);
+      const paint = node.qte?.paint;
+      if (paint?.background && urls.has(paint.background)) paint.background = urls.get(paint.background);
     });
     if (storyData.menu && storyData.menu.video && urls.has(storyData.menu.video)) {
       storyData.menu.video = urls.get(storyData.menu.video);

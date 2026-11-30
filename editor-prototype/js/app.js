@@ -20,7 +20,7 @@
   const NODE_W = 236;
   const NODE_H = 108;
 
-  const QTE_GESTURES = { tap: "单击", repeat: "连点", hold: "长按", drag: "拖放" };
+  const QTE_GESTURES = { tap: "单击", repeat: "连点", hold: "长按", drag: "拖放", paint: "涂抹" };
   const TYPE_LABEL = { scene: "SCENE", choice: "CHOICE", qte: "QTE", ending: "ENDING", if: "IF", switch: "SWITCH", branch_end: "BRANCH END" };
   const PLAYTEST_VISITED_KEY = "fmv.visited.sceneIds.v2";
   let playtestVisited = new Set();
@@ -613,7 +613,7 @@
   function pointsToNode(node, targetId) {
     if (!node || !targetId) return false;
     return node.next === targetId ||
-      node.trueNext === targetId || node.qte?.sources?.some((source) => source.next === targetId) ||
+      node.trueNext === targetId || node.qte?.paint?.timeoutNext === targetId || node.qte?.paint?.idleNext === targetId || node.qte?.sources?.some((source) => source.next === targetId) ||
       node.falseNext === targetId ||
       node.defaultNext === targetId ||
       ((node.choice && node.choice.options) || []).some((option) => option.target === targetId) ||
@@ -1090,6 +1090,12 @@
     if (node.type === "qte" && node.qte?.gesture === "drag") return qteDragSources(node).map((source, index) => ({
       id: "source-" + index, label: source.label, short: source.label, next: source.next, conditional: true,
     })).concat([{ id: "false", label: "失败", short: "失败", next: node.falseNext, conditional: true }]);
+    if (node.type === "qte" && node.qte?.gesture === "paint") return [
+      { id: "true", label: "成功", short: "成功", next: node.trueNext, conditional: true },
+      { id: "false", label: "覆盖不足", short: "失败", next: node.falseNext, conditional: true },
+      { id: "timeoutNext", label: "操作到时", short: "到时", next: node.qte.paint?.timeoutNext, conditional: true },
+      { id: "idleNext", label: "无操作", short: "无操作", next: node.qte.paint?.idleNext, conditional: true },
+    ];
     if (node.type === "qte") return [
       { id: "true", label: "成功", short: "成功", next: node.trueNext, conditional: true },
       { id: "false", label: "失败", short: "失败", next: node.falseNext, conditional: true },
@@ -1572,7 +1578,8 @@
       (to.qte ||= {}).hostSceneId = fromId;
       to.qte.at = Math.min(durationOf(from), to.qte.at ?? durationOf(from));
     } else if (from.type === "qte") {
-      if (portId?.startsWith("source-")) {
+      if (portId === "timeoutNext" || portId === "idleNext") (from.qte.paint ||= {})[portId] = toId;
+      else if (portId?.startsWith("source-")) {
         const source = (from.qte.sources ||= qteDragSources(from))[Number(portId.slice(7))];
         if (source) source.next = toId;
       } else from[portId === "false" ? "falseNext" : "trueNext"] = toId;
@@ -1724,6 +1731,7 @@
     const scrollTop = sameNode && current ? current.scrollTop : 0;
     state.inspectorNodeId = node ? node.id : null;
     renderInspectorInner();
+    mountPaintPreview();
     $$("#inspector [data-affection-position], #inspector [data-qte-time], #inspector [data-journal-time]").forEach(updateAffectionFrame);
     requestAnimationFrame(() => {
       const next = $("#inspector .insp-scroll");
@@ -2154,6 +2162,86 @@
     ];
   }
 
+  function mountPaintPreview() {
+    const canvas = $("#inspector [data-paint-canvas]");
+    const node = selectedNode();
+    if (!canvas || !node?.qte) return;
+    const mode = state.paintPreviewMode || "trial";
+    const config = node.qte.paint ||= {};
+    const drawingMask = mode === "range";
+    const surface = window.FMVDemoBuild.paintSurface(canvas, drawingMask
+      ? { brush: config.rangeBrush ?? 14, variation: 0, opacity: 55, fade: 0, color: "#ff5284" } : config);
+    const ctx = canvas.getContext("2d");
+    if (drawingMask && config.mask) {
+      const image = new Image();
+      image.onload = () => ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      image.src = config.mask;
+    }
+    let pointer;
+    let previous;
+    canvas.onpointerdown = (event) => {
+      if (event.button !== 0 || pointer != null) return;
+      pointer = event.pointerId;
+      canvas.setPointerCapture(pointer);
+      previous = surface.point(event);
+      surface.draw(previous, previous);
+    };
+    canvas.onpointermove = (event) => {
+      if (pointer !== event.pointerId) return;
+      const next = surface.point(event);
+      surface.draw(previous, next);
+      previous = next;
+    };
+    canvas.onpointerup = canvas.onpointercancel = canvas.onlostpointercapture = (event) => {
+      if (event.pointerId !== pointer) return;
+      pointer = null;
+      if (drawingMask) {
+        config.mask = canvas.toDataURL("image/png");
+        markDirty();
+      }
+    };
+    if (!drawingMask) {
+      let last = performance.now();
+      const tick = (now) => {
+        if (!canvas.isConnected) return;
+        surface.tick(Math.min(0.25, Math.max(0, (now - last) / 1000)));
+        last = now;
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }
+  }
+
+  function paintQteSettings(qte, nodeOptions) {
+    const p = qte.paint || {};
+    const attrs = ' data-qte-paint="';
+    const number = (key, label, fallback, min, max, step = 1) => '<label>' + label +
+      '<input class="input" type="number" min="' + min + '" max="' + max + '" step="' + step + '" value="' + Number(p[key] ?? fallback) + '"' + attrs + key + '"></label>';
+    return '<fieldset><legend>涂抹</legend>' +
+      '<div class="qte-editor-coordinates">' + number("brush", "笔刷直径 %", 12, 2, 50) +
+      number("variation", "粗细浮动 %", 25, 0, 75) + number("opacity", "颜料不透明度 %", 85, 5, 100) + '</div>' +
+      '<label>颜色 <input type="color"' + attrs + 'color" value="' + esc(p.color || "#df446e") + '"></label>' +
+      '<div class="qte-editor-coordinates">' + number("fade", "淡出秒数（0 不淡出）", 2, 0, 30, 0.1) +
+      number("coverage", "成功覆盖率 %", 65, 1, 100) + number("failureCoverage", "失败覆盖率 %", 15, 0, 100) + number("resultTime", "结果动画秒数", 0.65, 0, 5, 0.05) + '</div>' +
+      '<label>颜料纹理<input type="file" accept="image/png,image/webp,image/jpeg"' + attrs + 'texture"></label>' +
+      (p.texture ? '<button type="button" class="mini-btn" data-act="clear-paint-image" data-key="texture">移除颜料纹理</button>' : '') +
+      '<label>提示标志文字<input class="input"' + attrs + 'markerText" value="' + esc(p.markerText ?? "") + '"></label>' +
+      '<label>提示标志图片<input type="file" accept="image/png,image/webp,image/jpeg"' + attrs + 'markerImage"></label>' +
+      (p.markerImage ? '<button type="button" class="mini-btn" data-act="clear-paint-image" data-key="markerImage">移除标志图片</button>' : '') +
+      '<div class="qte-editor-coordinates">' + number("markerSize", "标志宽度 %", 20, 5, 60) +
+      number("markerTime", "标志显示秒数", 2, 0, 60, 0.1) + number("idleTimeout", "无操作超时秒数", 0, 0, 60, 0.1) + '</div>' +
+      '<label>操作到时去向<select class="select"' + attrs + 'timeoutNext">' + nodeOptions(p.timeoutNext).replace("（未连接）", "保留片尾走向") + '</select></label>' +
+      '<label>无操作超时去向<select class="select"' + attrs + 'idleNext">' + nodeOptions(p.idleNext).replace("（未连接）", "保留片尾走向") + '</select></label>' +
+      '<label>背景视频<select class="select"' + attrs + 'backgroundId"><option value="">使用当前场景画面</option>' +
+      P.assets.filter((asset) => asset.type === "video").map((asset) => '<option value="' + esc(asset.id) + '"' +
+        (asset.id === p.backgroundId ? ' selected' : '') + '>' + esc(asset.name || asset.id) + '</option>').join("") + '</select></label>' +
+      '<label>结果动画<select class="select"' + attrs + 'animation">' + Object.entries({ pulse: "弹出", fade: "渐显", none: "无" })
+        .map(([value, label]) => '<option value="' + value + '"' + ((p.animation || "pulse") === value ? ' selected' : '') + '>' + label + '</option>').join("") +
+      '</select></label>' +
+      '<label>成功提示<input class="input"' + attrs + 'successText" value="' + esc(p.successText ?? "完成") + '"></label>' +
+      '<label>失败提示<input class="input"' + attrs + 'failureText" value="' + esc(p.failureText ?? "时间到") + '"></label></fieldset>';
+  }
+
   function qteSection(node, nodeOptions) {
     const qte = { gesture: "tap", x: 65, y: 68, size: 22, timeout: 0, holdSeconds: 1, tapCount: 3, dropX: 35, dropY: 45, ...node.qte };
     const number = (key, label, min, max) =>
@@ -2163,18 +2251,25 @@
     if (!Object.hasOwn(gestures, qte.gesture)) qte.gesture = "tap";
     const sources = qte.gesture === "drag" ? qteDragSources(node) : null;
     const host = qteHost(node);
-    const previewClip = interactionPreviewClip(node);
+    const painting = qte.gesture === "paint";
+    const paint = qte.paint || {};
+    const previewClip = painting && getAsset(paint.backgroundId) || interactionPreviewClip(node);
     const poster = previewClip?.poster;
     const max = host ? durationOf(host) : 0;
     return '<details class="insp-section qte-inspector" open><summary>互动配置</summary>' +
       '<div class="qte-editor-stage"><div class="qte-preview" data-qte-preview title="点击画面设置热区位置"' + interactionPreviewRatio(previewClip) + '>' +
-      (host && previewClip?.file ? '<video src="' + esc(previewClip.file) + '" data-scene-start="' + (Number(host.in) || 0) + '" preload="auto" muted playsinline' + (poster ? ' poster="' + esc(poster) + '"' : '') + '></video>' : poster ? '<img src="' + esc(poster) + '" alt="">' : '') +
-      (sources ? sources.map((source, index) => '<i class="qte-preview-source" data-qte-preview-handle="' + index + '" style="left:' + Number(source.x) + '%;top:' +
+      (host && previewClip?.file ? '<video src="' + esc(previewClip.file) + '" data-scene-start="' + (painting && paint.backgroundId ? 0 : Number(host.in) || 0) + '" preload="auto" muted playsinline' + (poster ? ' poster="' + esc(poster) + '"' : '') + '></video>' : poster ? '<img src="' + esc(poster) + '" alt="">' : '') +
+      (painting ? '<canvas data-paint-canvas aria-label="涂抹画布"></canvas>' +
+        '<span class="paint-preview-marker" data-paint-marker style="left:' + Number(paint.markerX ?? 50) + '%;top:' +
+        Number(paint.markerY ?? 42) + '%;width:' + Number(paint.markerSize ?? 20) + '%">' +
+        (paint.markerImage ? '<img src="' + esc(paint.markerImage) + '" alt="">' : '') + esc(paint.markerText || (paint.markerImage ? "" : "提示")) + '</span>' :
+      sources ? sources.map((source, index) => '<i class="qte-preview-source" data-qte-preview-handle="' + index + '" style="left:' + Number(source.x) + '%;top:' +
         Number(source.y) + '%;width:' + Number(qte.size) + '%">' + esc(source.label) + '</i>').join("") :
         '<i style="left:' + Number(qte.x) + '%;top:' + Number(qte.y) + '%;width:' + Number(qte.size) + '%">' + esc(qte.text || "") + '</i>') +
       (qte.gesture === "drag" ? '<i class="qte-preview-drop" data-qte-preview-handle="drop" style="left:' + Number(qte.dropX) + '%;top:' + Number(qte.dropY) + '%;width:' + Number(qte.size) + '%"></i>' : '') + '</div>' +
       (host ? '<label>触发时间 <output></output><input type="range" min="0" max="' + max + '" step="0.01" data-qte-time value="' + Math.min(max, qte.at ?? max) + '"></label>' : '') +
-      '<p class="qte-editor-hint">' + (sources ? '拖动虚线目标或实线落点' : '点击画面设置热区') + '</p></div>' +
+      (painting ? '<div class="field-row"><button type="button" class="mini-btn" data-act="paint-mode" data-mode="range" aria-pressed="' + (state.paintPreviewMode === "range") + '">绘制范围</button><button type="button" class="mini-btn" data-act="paint-mode" data-mode="trial" aria-pressed="' + (state.paintPreviewMode !== "range") + '">绘制试验</button>' + ((paint.mask || paint.restricted) ? '<button type="button" class="mini-btn" data-act="clear-paint-range">清除范围</button>' : '') + '</div><label>持续时间（秒）<input type="range" min="1" max="60" step="0.1" data-qte="timeout" value="' + (Number(qte.timeout) || 8) + '"> ' + fmt(qte.timeout || 8, 1) + ' 秒</label>' : '') +
+      '<p class="qte-editor-hint">' + (painting ? '可拖动提示标志' : sources ? '拖动虚线目标或实线落点' : '点击画面设置热区') + '</p></div>' +
       '<fieldset><legend>操作</legend><div class="field"><label>所属场景<select class="select" data-qte-host><option value="">未绑定</option>' +
       P.nodes.filter((item) => item.type === "scene").map((item) => '<option value="' + esc(item.id) + '"' +
         (host?.id === item.id ? ' selected' : '') + '>' + esc(item.title || item.code || item.id) + '</option>').join('') +
@@ -2184,8 +2279,8 @@
       (qte.gesture === "hold" ? number("holdSeconds", "按住秒数", 0.2, 30) : '') +
       (qte.gesture === "repeat" ? number("tapCount", "点击次数", 2, 30) : '') +
       (qte.gesture === "drag" ? '<div class="qte-editor-coordinates">' + number("dropX", "落点横向 %", 0, 100) + number("dropY", "落点纵向 %", 0, 100) + '</div>' : '') +
-      '<div class="field"><label for="qte-text">圆心文字</label><input id="qte-text" class="input" type="text" data-qte="text" placeholder="留空不显示" value="' + esc(qte.text || "") + '"></div></fieldset>' +
-      '<fieldset><legend>热区位置和大小</legend><div class="qte-editor-coordinates">' +
+      (painting ? '' : '<div class="field"><label for="qte-text">圆心文字</label><input id="qte-text" class="input" type="text" data-qte="text" placeholder="留空不显示" value="' + esc(qte.text || "") + '"></div>') + '</fieldset>' +
+      (painting ? paintQteSettings(qte, nodeOptions) : '<fieldset><legend>热区位置和大小</legend><div class="qte-editor-coordinates">' +
       (sources ? '' : number("x", "横向 %", 0, 100) + number("y", "纵向 %", 0, 100)) + number("size", "直径 %", 10, 60) + '</div>' +
       (sources ? sources.map((source, index) => {
         const input = (key, name) => '<label>' + name + '<input class="input" data-qte-source="' + index + '" data-source-field="' + key +
@@ -2195,9 +2290,9 @@
           '<button class="mini-btn" data-act="remove-qte-source" data-index="' + index + '"' + (sources.length <= 2 ? ' disabled' : '') + '>删除</button></div>' +
           '<div class="qte-editor-coordinates">' + input("x", "横向 %") + input("y", "纵向 %") + '</div>' +
           '<select class="select" aria-label="目标完成后跳转"' + attrs + 'next">' + nodeOptions(source.next) + '</select></div>';
-      }).join("") + '<button class="mini-btn" data-act="add-qte-source">＋ 添加目标</button>' : '') + '</fieldset>' +
-      '<fieldset><legend>触发结果</legend>' + number("timeout", "等待秒数（0 为不限时）", 0, 60) +
-      '<label class="qte-editor-checkbox"><input type="checkbox" data-qte="failOnMiss"' + (qte.failOnMiss ? ' checked' : '') + '> 操作错误时失败</label>' +
+      }).join("") + '<button class="mini-btn" data-act="add-qte-source">＋ 添加目标</button>' : '') + '</fieldset>') +
+      '<fieldset><legend>触发结果</legend>' + (painting ? "" : number("timeout", "等待秒数（0 为不限时）", 0, 60)) +
+      (painting ? '' : '<label class="qte-editor-checkbox"><input type="checkbox" data-qte="failOnMiss"' + (qte.failOnMiss ? ' checked' : '') + '> 操作错误时失败</label>') +
       interactionSound(qte) + (sources ? '' : '<div class="field"><label for="qte-success">成功后的片尾去向</label><select id="qte-success" class="select" data-field="trueNext">' + nodeOptions(node.trueNext).replace("（未连接）", "保留片尾走向") + '</select></div>') +
       '<div class="field"><label for="qte-failure">失败后的片尾去向</label><select id="qte-failure" class="select" data-field="falseNext">' + nodeOptions(node.falseNext).replace("（未连接）", "保留片尾走向") + '</select></div></fieldset></details>';
   }
@@ -2323,7 +2418,7 @@
   // ------------------------------------------------------------- inspector events
 
   function startInteractionPreviewDrag(event) {
-    const marker = event.target.closest("[data-qte-preview-handle], [data-choice-preview-handle], [data-journal-preview-handle]");
+    const marker = event.target.closest("[data-qte-preview-handle], [data-choice-preview-handle], [data-journal-preview-handle], [data-paint-marker]");
     const node = selectedNode();
     if (!marker || !node || event.button !== 0 || !event.isPrimary) return;
 
@@ -2333,13 +2428,14 @@
     const option = choice ? node.choice?.options?.[Number(marker.dataset.choicePreviewHandle)] : null;
     const journal = marker.closest("[data-journal-preview]");
     const box = (journal || marker.closest("[data-qte-preview]")).getBoundingClientRect();
-    const item = journal ? node.journalEvents?.[Number(journal.dataset.journalPreview)] :
+    const paintMarker = marker.hasAttribute("data-paint-marker");
+    const item = paintMarker ? (node.qte.paint ||= {}) : journal ? node.journalEvents?.[Number(journal.dataset.journalPreview)] :
       choice ? { ...option?.position } :
       isDrop ? node.qte : (node.qte.sources ||= qteDragSources(node))[Number(handle)];
     if (!item || (choice && !option) || !box.width || !box.height) return;
 
-    const xKey = isDrop ? "dropX" : "x";
-    const yKey = isDrop ? "dropY" : "y";
+    const xKey = paintMarker ? "markerX" : isDrop ? "dropX" : "x";
+    const yKey = paintMarker ? "markerY" : isDrop ? "dropY" : "y";
     const originalX = parseFloat(marker.style.left);
     const originalY = parseFloat(marker.style.top);
     const clamp = (value) => Math.round(Math.max(0, Math.min(100, value)) * 10) / 10;
@@ -2401,7 +2497,7 @@
     }
     const preview = e.target.closest("[data-qte-preview]");
     const qteNode = selectedNode();
-    if (preview && qteNode?.type === "qte") {
+    if (preview && qteNode?.type === "qte" && qteNode.qte?.gesture !== "paint") {
       const box = preview.getBoundingClientRect();
       qteNode.qte = {
         ...qteNode.qte,
@@ -2432,7 +2528,19 @@
     if (!act) return;
     const action = act.dataset.act;
     const node = selectedNode();
-    if (action === "close-journal-inspector") {
+    if (action === "paint-mode" && node?.qte) {
+      state.paintPreviewMode = act.dataset.mode;
+      renderInspector();
+    } else if (action === "clear-paint-range" && node?.qte?.paint) {
+      delete node.qte.paint.mask;
+      delete node.qte.paint.restricted;
+      markDirty();
+      renderInspector();
+    } else if (action === "clear-paint-image" && node?.qte?.paint) {
+      delete node.qte.paint[act.dataset.key];
+      markDirty();
+      renderInspector();
+    } else if (action === "close-journal-inspector") {
       state.journalSelection = null;
       renderInspector();
     } else if (action === "delete-journal" && node?.journalEvents) {
@@ -2808,6 +2916,21 @@
       reader.readAsDataURL(file);
       return;
     }
+    if (t.dataset.qtePaint && node.qte?.gesture === "paint") {
+      const key = t.dataset.qtePaint;
+      if (t.type === "file") {
+        const file = t.files[0];
+        if (!file || !/^image\/(png|webp|jpeg)$/.test(file.type)) return;
+        const image = await imageFileToDataUrl(file, 384, 384);
+        if (!image || getNode(node.id) !== node) return;
+        (node.qte.paint ||= {})[key] = image;
+      } else (node.qte.paint ||= {})[key] = t.type === "checkbox" ? t.checked : t.type === "number"
+        ? Math.max(Number(t.min), Math.min(Number(t.max), Number(t.value) || 0)) : t.value;
+      markDirty();
+      renderInspector();
+      renderCanvas();
+      return;
+    }
     if (t.dataset.qteSource != null && node.qte?.gesture === "drag") {
       const item = (node.qte.sources ||= qteDragSources(node))[Number(t.dataset.qteSource)];
       if (!item) return;
@@ -2850,6 +2973,7 @@
       node.qte ||= {};
       node.qte[key] = key === "text" ? t.value.trim() : t.type === "checkbox" ? t.checked : t.tagName === "SELECT" ? t.value :
         Math.min(Number(t.max), Math.max(Number(t.min), key === "tapCount" ? Math.round(Number(t.value)) || 0 : Number(t.value) || 0));
+      if (key === "gesture" && t.value === "paint" && !node.qte.timeout) node.qte.timeout = 8;
       if (key === "gesture" && t.value === "drag") node.qte.sources ||= qteDragSources(node);
       updateNodeDom(node);
       markDirty();
@@ -3774,6 +3898,7 @@
       P.nodes.forEach((n) => {
         if (n.next === node.id) n.next = null;
         if (n.trueNext === node.id) n.trueNext = null;
+        for (const key of ["timeoutNext", "idleNext"]) if (n.qte?.paint?.[key] === node.id) delete n.qte.paint[key];
         if (n.qte?.hostSceneId === node.id) delete n.qte.hostSceneId;
         for (const source of n.qte?.sources || []) if (source.next === node.id) source.next = null;
         if (n.falseNext === node.id) n.falseNext = null;
@@ -4064,7 +4189,7 @@
       let mediaCount = 0;
       let totalMediaBytes = 0;
       const missingVideos = [];
-      const usedClipIds = new Set((P.nodes || []).map((node) => node.clipId).filter(Boolean));
+      const usedClipIds = new Set((P.nodes || []).flatMap((node) => [node.clipId, node.qte?.paint?.backgroundId]).filter(Boolean));
       for (const asset of P.assets || []) {
         if (asset.type !== "video" || !usedClipIds.has(asset.id)) continue;
         let blob = null;
@@ -4319,7 +4444,7 @@
   }
 
   function videoReferences(id) {
-    return P.nodes.filter((node) => node.clipId === id);
+    return P.nodes.filter((node) => node.clipId === id || node.qte?.paint?.backgroundId === id);
   }
 
   function confirmDeleteVideo(asset) {
