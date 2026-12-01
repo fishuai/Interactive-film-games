@@ -285,6 +285,7 @@ export async function loadProject(projectId) {
         version: row.PROJECT_VERSION || "0.1.0",
         updatedAt: row.UPDATED_AT ? new Date(row.UPDATED_AT).toISOString() : new Date().toISOString(),
         schemaVersion: Number(row.SCHEMA_VERSION) || 1,
+        ...(chapterData.chapterOneRestored ? { chapterOneRestored: true } : {}),
         settings: {
           entry: settings.ENTRY_NODE_ID || "",
           resolution: settings.RESOLUTION || "1920 × 1080",

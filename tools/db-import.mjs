@@ -206,6 +206,7 @@ async function main() {
         wallet: project.meta?.settings?.wallet ? JSON.stringify(project.meta.settings.wallet) : null,
         chapters: { type: oracledb.CLOB, val: JSON.stringify({
           chapters: project.chapters || [],
+          chapterOneRestored: Boolean(project.meta?.chapterOneRestored),
           assignment: Object.fromEntries((project.nodes || []).map((node) => [node.id, node.chapter || "chapter_0"])),
         }) },
         journalStyle: { type: oracledb.CLOB, val: project.meta?.settings?.journalAppearance ? JSON.stringify(project.meta.settings.journalAppearance) : null },

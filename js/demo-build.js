@@ -77,6 +77,55 @@
     return condition.mode === "any" ? { any: parts } : { all: parts };
   }
 
+  function restoreChapterAssignments(project) {
+    const index = project.nodes?.findIndex((node) => [node.code, node.title, node.id].includes("1-N1"));
+    if (!(index >= 0) || project.meta?.chapterOneRestored) return;
+    project.chapters ||= [];
+    const chapter = project.chapters.find((item) => item.id === "chapter_1" || Number(item.order) === 1);
+    const id = chapter?.id || "chapter_1";
+    if (!chapter) project.chapters.push({ id, title: "章节 1", order: 1 });
+    const known = new Set(project.chapters.map((item) => item.id));
+    for (const node of project.nodes.slice(index)) {
+      if (!known.has(node.chapter) || node.chapter === "chapter_0") node.chapter = id;
+    }
+    (project.meta ||= {}).chapterOneRestored = true;
+  }
+
+  function releaseProject(project) {
+    const copy = JSON.parse(JSON.stringify(project));
+    restoreChapterAssignments(copy);
+    copy.chapters = (copy.chapters || []).filter((chapter) => chapter.id !== "chapter_0");
+    copy.chapters.sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
+    const chapters = new Set(copy.chapters.map((chapter) => chapter.id));
+    copy.nodes = (copy.nodes || []).filter((node) => chapters.has(node.chapter));
+    const ids = new Set(copy.nodes.map((node) => node.id));
+    const keep = (id) => ids.has(id) ? id : null;
+    for (const node of copy.nodes) {
+      for (const key of ["next", "trueNext", "falseNext", "defaultNext", "returnTo"]) node[key] = keep(node[key]);
+      if (node.choice?.timeoutNext) node.choice.timeoutNext = keep(node.choice.timeoutNext) || "";
+      for (const option of node.choice?.options || []) option.target = keep(option.target);
+      for (const item of node.cases || []) item.next = keep(item.next);
+      if (!node.qte) continue;
+      node.qte.timeoutNext = keep(node.qte.timeoutNext);
+      if (node.qte.charge) node.qte.charge.overNext = keep(node.qte.charge.overNext);
+      if (node.qte.paint) {
+        node.qte.paint.timeoutNext = keep(node.qte.paint.timeoutNext);
+        node.qte.paint.idleNext = keep(node.qte.paint.idleNext);
+      }
+      for (const source of node.qte.sources || []) source.next = keep(source.next);
+    }
+    const used = new Set(copy.nodes.flatMap((node) => [node.clipId, node.qte?.paint?.backgroundId]));
+    copy.assets = (copy.assets || []).filter((asset) => used.has(asset.id));
+    const endings = new Set(copy.nodes.map((node) => node.ending).filter(Boolean));
+    copy.endings = (copy.endings || []).filter((ending) => endings.has(ending.id));
+    const settings = (copy.meta ||= {}).settings ||= {};
+    const firstChapter = copy.chapters.find((chapter) => copy.nodes.some((node) => node.chapter === chapter.id && node.type === "scene"));
+    const scenes = copy.nodes.filter((node) => node.chapter === firstChapter?.id && node.type === "scene");
+    settings.entry = (scenes.find((node) => [node.code, node.title, node.id].includes("1-N1")) ||
+      copy.nodes.find((node) => node.id === settings.entry && node.chapter === firstChapter?.id) || scenes[0])?.id || "";
+    return copy;
+  }
+
   function buildStory(project) {
     const p = project || {};
     const meta = p.meta || {};
@@ -166,7 +215,7 @@
         nodes[node.id] = {
           type: "branch_end",
           chapter: chapterOf(node),
-          sceneTitle: node.code || node.title || "分支结局",
+          sceneTitle: node.title?.trim() || "分支结局",
           returnTo: node.returnTo || null,
         };
         return;
@@ -199,15 +248,13 @@
       if (duration <= startTime) duration = startTime + 8;
       if (!asset) duration = 2.5;
       const contentTitle =
-        node.code
-          ? node.code
-          : node.title && node.title !== "新场景" && node.title !== "新选择"
-          ? node.title
+        node.title?.trim()
+          ? node.title.trim()
           : asset
           ? String(asset.name || asset.id).slice(0, 28)
           : node.type === "choice" && node.choice && node.choice.prompt
           ? node.choice.prompt
-          : node.id;
+          : "剧情节点";
       const sceneQtes = qtesByScene.get(node.id) || [];
       const durationLocal = asset ? Math.max(0.4, duration - startTime) : 2.5;
       const interactions = sceneQtes.map((qte) => ({
@@ -492,6 +539,8 @@
     paintSurface,
     chargeMeter,
     buildStory,
+    releaseProject,
+    restoreChapterAssignments,
     customizeHtml,
     storyScript,
     mediaPath,

@@ -126,6 +126,7 @@
     }
     if (!loaded) loaded = local;
     P = loaded || createBlankProject();
+    const hadChapterRecovery = P.meta.chapterOneRestored;
     arrangeChapters();
     activity.record("info", "打开工程", fromDatabase ? "Oracle" : loaded ? "浏览器快照" : "空白工程");
     normalizeLegacySceneDurations();
@@ -146,6 +147,7 @@
       if (P.nodes.length) fitView();
       else applyTransform();
     });
+    if (!hadChapterRecovery && P.meta.chapterOneRestored) markDirty();
     if (state.pendingSave) scheduleDbSave(0);
     else syncLocalToDatabase();
   }
@@ -702,13 +704,8 @@
   }
 
   function normalizeLegacySceneDurations() {
-    P.chapters = [];
     P.nodes.forEach((node) => {
-      node.chapter = null;
-      if (!node.code) {
-        node.code = node.title || node.id;
-        node.title = "";
-      }
+      if (!node.code) node.code = node.id;
       delete node.owner;
       delete node.note;
       delete node.lines;
@@ -1047,7 +1044,7 @@
               '<button class="tree-node' + (node.id === state.selectedNode ? " is-active" : "") +
               '" data-node="' + esc(node.id) + '" data-type="' + esc(node.type) + '">' +
               '<span class="tree-icon">' + (node.type === "choice" ? "◇" : node.type === "ending" || node.type === "branch_end" ? "■" : "▤") + "</span>" +
-              '<span class="tree-body"><span class="tree-title">' + esc(node.code || node.id) + "</span>" +
+              '<span class="tree-body"><span class="tree-title">' + esc(node.title?.trim() || "未命名节点") + "</span>" +
               '<span class="tree-code">' + esc(node.id) + "</span></span>" +
               '<span class="status-dot ' + esc(node.status) + '" title="' + esc(statusLabel(node.status)) + '"></span>' +
               "</button>"
@@ -1152,6 +1149,7 @@
   }
 
   function arrangeChapters() {
+    window.FMVDemoBuild.restoreChapterAssignments(P);
     P.chapters ||= [];
     if (!P.chapters.some((chapter) => chapter.id === "chapter_0")) {
       P.chapters.unshift({ id: "chapter_0", title: "章节 0 · 测试", order: 0 });
@@ -1280,7 +1278,7 @@
           '<span class="node-logic-mark">' + (node.type === "if" ? "IF" : node.type === "switch" ? "⇄" : "") + "</span>" +
           "</div>" +
           '<div class="node-body">' +
-          '<div class="node-title-row"><span class="node-title">' + esc(node.code || node.id) + "</span>" +
+          '<div class="node-title-row"><span class="node-title">' + esc(node.title?.trim() || "未命名节点") + "</span>" +
           '<span class="node-indicators"><span class="status-dot ' + esc(node.status) + '"></span>' +
           (issueHint ? '<span class="node-warning" title="' + esc(issueHint) + '" aria-label="' + esc(issueHint) + '">!</span>' : "") +
           '</span></div>' +
@@ -1898,7 +1896,7 @@
       "<code>" + esc(node.id) + "</code></div>" +
       '<button class="mini-btn danger" data-act="delete-node">删除</button></div>' +
       '<div class="insp-scroll">' +
-      '<h2 class="insp-title">' + esc(node.code || node.id) + "</h2>" +
+      '<h2 class="insp-title">' + esc(node.title?.trim() || "未命名节点") + "</h2>" +
       '<p class="insp-sub">' +
       (isLogic ? "逻辑节点" : isChoice ? ((node.choice && node.choice.options) || []).length + " 个选项" : "场景节点") + "</p>" +
       '<details class="insp-section" open><summary>内容</summary>' + content + "</details>" +
@@ -3252,14 +3250,14 @@
     const card = document.querySelector('.node-card[data-node="' + node.id + '"]');
     if (card) {
       const title = card.querySelector(".node-title");
-      if (title) title.textContent = node.code || node.id;
+      if (title) title.textContent = node.title?.trim() || "未命名节点";
       const dot = card.querySelector(".status-dot");
       if (dot) dot.className = "status-dot " + node.status;
     }
     const row = document.querySelector('.tree-node[data-node="' + node.id + '"]');
     if (row) {
       const title = row.querySelector(".tree-title");
-      if (title) title.textContent = node.code || node.id;
+      if (title) title.textContent = node.title?.trim() || "未命名节点";
       const dot = row.querySelector(".status-dot");
       if (dot) dot.className = "status-dot " + node.status;
     }
@@ -4284,8 +4282,9 @@
       toast("Demo 构建组件没有加载");
       return;
     }
-    if (!P.nodes.length) {
-      toast("先添加剧情节点，再导出 Demo");
+    const release = window.FMVDemoBuild.releaseProject(P);
+    if (!release.meta.settings.entry) {
+      toast("先在正式章节添加至少一个场景，再导出 Demo");
       return;
     }
     clearTimeout(state.dirtyTimer);
@@ -4315,7 +4314,7 @@
         files.push({ name, data: new Uint8Array(await res.arrayBuffer()) });
       }
 
-      const story = window.FMVDemoBuild.buildStory(P);
+      const story = window.FMVDemoBuild.buildStory(release);
       const indexHtml = window.FMVDemoBuild.customizeHtml(
         new TextDecoder().decode(files.find((file) => file.name === "index.html").data),
         story
@@ -4326,9 +4325,8 @@
       let mediaCount = 0;
       let totalMediaBytes = 0;
       const missingVideos = [];
-      const usedClipIds = new Set((P.nodes || []).flatMap((node) => [node.clipId, node.qte?.paint?.backgroundId]).filter(Boolean));
-      for (const asset of P.assets || []) {
-        if (asset.type !== "video" || !usedClipIds.has(asset.id)) continue;
+      for (const asset of release.assets) {
+        if (asset.type !== "video") continue;
         let blob = null;
         if (asset.file && asset.file.indexOf("blob:") === 0) {
           try {
@@ -5231,14 +5229,14 @@
       const pos = positions.get(id);
       const current = id === currentNode;
       return '<button class="story-node' + (current ? " is-current" : "") + '" type="button" data-pt-tree-jump="' + esc(id) + '" style="left:' + pos.x + "px;top:" + pos.y + "px;width:" + cardW + "px;height:" + cardH + 'px">' +
-        '<span class="story-node-index">' + (current ? "CURRENT · SCENE" : "SCENE") + "</span><b>" + esc(item.code || item.id) + "</b><small>" + esc(id) + "</small></button>";
+        '<span class="story-node-index">' + (current ? "CURRENT · SCENE" : "SCENE") + "</span><b>" + esc(item.title?.trim() || "未命名节点") + "</b></button>";
     }).join("");
     const more = !expanded && all.length > 3
       ? '<button class="story-tree-more" type="button" data-pt-tree-expand>显示全部 ' + all.length + ' 个已抵达节点</button>'
       : "";
     panel.innerHTML =
       '<div class="pt-story-tree-card"><p class="deadend-kicker">' + (node.type === "ending" ? "ENDING" : "BRANCH END") + "</p>" +
-      '<h3>' + esc(node.type === "ending" ? "结局 · " + (node.code || node.id) : "已抵达的剧情树") + "</h3>" +
+      '<h3>' + esc(node.type === "ending" ? "结局 · " + (node.title?.trim() || "未命名节点") : "已抵达的剧情树") + "</h3>" +
       '<p class="pt-tree-hint">从左到右是时间轴；同一时间的不同分支自上而下排列。默认显示最近 3 个节点；点击节点回到那里。</p>' +
       '<div class="story-tree-canvas" style="width:' + width + "px;height:" + height + 'px">' +
       '<svg class="story-tree-edges" width="' + width + '" height="' + height + '">' + edgeHtml + "</svg>" +
@@ -5385,7 +5383,7 @@
               }).join("") + "</div>"
             : "")) +
       "</div></div>" +
-      '<aside class="pt-side"><h3>运行时状态</h3><div class="pt-node-info"><b>' + esc(node.code || node.id) + "</b><span>" + esc(node.id) + "</span></div>" +
+      '<aside class="pt-side"><h3>运行时状态</h3><div class="pt-node-info"><b>' + esc(node.title?.trim() || "未命名节点") + "</b><span>" + esc(node.id) + "</span></div>" +
       '<h3>变量 Flags</h3>' +
       Object.keys(flags).map((k) => '<div class="flag-row"><span>' + esc(k) + "</span><b>" + esc(flags[k]) + "</b></div>").join("") +
       '<div class="pt-actions">' +

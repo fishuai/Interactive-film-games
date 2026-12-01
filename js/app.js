@@ -243,7 +243,7 @@
     currentScreen = name;
     el.app.dataset.screen = name;
     $("[data-game-pause]").hidden = name !== "game";
-    $('[data-action="journal"]').hidden = name !== "game" || !journalItems.size;
+    $('[data-action="journal"]').hidden = true;
     updateJournalCount();
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     const menuOn = name === "menu";
@@ -385,7 +385,7 @@
         showStoryTreeAfterPause(sceneBeforeLastChoice() || fallbackCutoffScene(), data.ending, () => onEnding(data));
         break;
       case "journal":
-        showJournalUnlock(journalItems.get(data.id));
+        if (previewPage === "journal") showJournalUnlock(journalItems.get(data.id));
         updateJournalCount();
         scheduleAutosave();
         break;
@@ -2624,7 +2624,7 @@
         skipCurrentNode();
         break;
       case "journal":
-        openJournal();
+        if (previewPage === "journal") openJournal();
         break;
       case "backlog":
         openBacklog();

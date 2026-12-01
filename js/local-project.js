@@ -43,6 +43,10 @@
 
     let story;
     try {
+      const params = new URLSearchParams(location.search);
+      const testing = params.get("snapshot") === "1" && params.has("playtestNode");
+      window.FMVDemoBuild.restoreChapterAssignments(project);
+      if (!testing && !params.has("layoutPreview")) project = window.FMVDemoBuild.releaseProject(project);
       story = window.FMVDemoBuild.buildStory(project);
     } catch (_) {
       return null;

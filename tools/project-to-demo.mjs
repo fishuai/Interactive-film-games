@@ -86,14 +86,16 @@ for (const item of ["index.html", "css", "js"]) {
 mkdirSync(join(outDir, "data"), { recursive: true });
 mkdirSync(join(outDir, "assets", "videos"), { recursive: true });
 
-const story = DemoBuild.buildStory(project);
+const release = DemoBuild.releaseProject(project);
+if (!release.meta.settings.entry) throw new Error("工程没有可打包的正式章节场景");
+const story = DemoBuild.buildStory(release);
 writeFileSync(join(outDir, "data", "story.js"), DemoBuild.storyScript(story), "utf8");
 const demoIndex = DemoBuild.customizeHtml(readFileSync(join(ROOT, "index.html"), "utf8"), story);
 writeFileSync(join(outDir, "index.html"), demoIndex, "utf8");
 
 // 工程媒体
 let copied = 0;
-for (const asset of project.assets || []) {
+for (const asset of release.assets) {
   if (asset.type !== "video") continue;
   const prefix = "media/" + asset.id + ".";
   const key = Object.keys(files).find((name) => name.indexOf(prefix) === 0);
