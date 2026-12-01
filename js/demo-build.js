@@ -347,6 +347,29 @@
     return "window.FMV_STORY = " + JSON.stringify(story, null, 2).replace(/<\//g, "<\\/") + ";\n";
   }
 
+  function chargeMeter(config = {}) {
+    const number = (key, fallback, min, max) => {
+      const value = Number(config[key] ?? fallback);
+      return Math.min(max, Math.max(min, Number.isFinite(value) ? value : fallback));
+    };
+    const scale = number("scale", 2, 0.4, 15);
+    const yellow = number("yellow", 0.65, 0.1, scale - 0.2);
+    const red = number("red", 1.25, yellow + 0.1, scale - 0.1);
+    const color = (key, fallback) => /^#[a-f0-9]{6}$/i.test(config[key] || "") ? config[key] : fallback;
+    const style = [
+      "left:" + number("x", 50, 0, 100) + "%",
+      "top:" + number("y", 52, 0, 100) + "%",
+      "--charge-width:" + number("width", 64, 20, 96) + "%",
+      "--charge-height:" + number("height", 14, 6, 36) + "px",
+      "--charge-yellow:" + yellow / scale * 100 + "%",
+      "--charge-red:" + red / scale * 100 + "%",
+      "--charge-low:" + color("yellowColor", "#f4cb58"),
+      "--charge-good:" + color("yellowColor", "#f4cb58"),
+      "--charge-high:" + color("redColor", "#f36b73"),
+    ].join(";");
+    return { scale, yellow, red, style, variant: config.variant === "flat" ? "flat" : "rounded" };
+  }
+
   function paintSurface(canvas, options = {}) {
     const limit = (value, fallback, min, max) => Math.max(min, Math.min(max, Number.isFinite(Number(value)) && value != null ? Number(value) : fallback));
     const rect = canvas.getBoundingClientRect();
@@ -467,6 +490,7 @@
 
   return {
     paintSurface,
+    chargeMeter,
     buildStory,
     customizeHtml,
     storyScript,

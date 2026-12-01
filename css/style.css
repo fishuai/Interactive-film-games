@@ -754,6 +754,9 @@ button:focus-visible,
 .qte-paint-result[data-result="failure"] { color: #ffb3b6; }
 .qte-paint-marker { position: absolute; transform: translate(-50%, -50%); text-align: center; color: white; font-weight: 700; text-shadow: 0 1px 5px #111; pointer-events: none; }
 .qte-paint-marker img { display: block; width: 100%; height: auto; }
+.qte-charge-meter { position: absolute; transform: translate(-50%, -50%); width: var(--charge-width, 64%); height: var(--charge-height, 14px); border-radius: 999px; background: linear-gradient(to right, var(--charge-low) 0 var(--charge-yellow), var(--charge-good) var(--charge-yellow) var(--charge-red), var(--charge-high) var(--charge-red) 100%); box-shadow: 0 2px 6px #000a; pointer-events: none; }
+.qte-charge-meter.flat { border-radius: 2px; box-shadow: none; }
+.qte-charge-meter > i { position: absolute; inset: -3px auto -3px 0; width: 3px; transform: translateX(-50%); border-radius: 2px; background: #fff; box-shadow: 0 0 3px #000; }
 .qte-layer.is-strict { touch-action: none; }
 .qte-target { position: absolute; transform: translate(-50%, -50%); aspect-ratio: 1; border: 2px solid white; border-radius: 50%; background: #15222bd9; color: white; font-weight: 700; font-size: clamp(14px, 4vw, 22px); touch-action: none; user-select: none; }
 .qte-drop { position: absolute; transform: translate(-50%, -50%); aspect-ratio: 1; border: 2px solid #7af2d2; border-radius: 50%; background: #7af2d222; pointer-events: none; }

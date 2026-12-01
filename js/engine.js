@@ -606,7 +606,7 @@
       const qte = event ? this.story.nodes[event.id] : this.node;
       if (!this.choiceOpen || qte?.type !== "qte" || this.paused) return;
       const source = qte.qte?.sources?.[sourceIndex];
-      const next = outcome === "timeout" ? qte.qte?.paint?.timeoutNext :
+      const next = outcome === "overcharge" ? qte.qte?.charge?.overNext : outcome === "timeout" ? qte.qte?.paint?.timeoutNext :
         outcome === "idle" ? qte.qte?.paint?.idleNext :
         success ? (source ? source.next : qte.successNext) : qte.failureNext;
       if (event) {
@@ -684,6 +684,7 @@
           if (node.qte?.failOnMiss || Number(node.qte?.timeout) > 0) {
             remaining = Math.max(remaining, visit(node.failureNext, currentFlags));
           }
+          if (node.qte?.gesture === "charge") remaining = Math.max(remaining, visit(node.failureNext, currentFlags), visit(node.qte.charge?.overNext, currentFlags));
           if (node.qte?.gesture === "paint") {
             remaining = Math.max(remaining, visit(node.qte.paint?.timeoutNext, currentFlags));
             if (Number(node.qte.paint?.idleTimeout) > 0) remaining = Math.max(remaining, visit(node.qte.paint?.idleNext, currentFlags));
@@ -706,6 +707,7 @@
             const sources = qte.qte?.gesture === "drag" ? qte.qte.sources : null;
             const outcomes = sources?.length ? sources.map((source) => source.next) : [qte.successNext];
             if (qte.qte?.failOnMiss || Number(qte.qte?.timeout) > 0) outcomes.push(qte.failureNext);
+            if (qte.qte?.gesture === "charge") outcomes.push(qte.failureNext, qte.qte.charge?.overNext);
             if (qte.qte?.gesture === "paint") {
               outcomes.push(qte.qte.paint?.timeoutNext);
               if (Number(qte.qte.paint?.idleTimeout) > 0) outcomes.push(qte.qte.paint?.idleNext);

@@ -1693,3 +1693,24 @@ button:focus:not(:focus-visible), video:focus, .pt-transport button:focus { outl
 .journal-panel-frame img, .journal-panel-frame figcaption { grid-area: 1 / 1; }
 .journal-panel-frame img { justify-self: center; width: var(--journal-image-width, 100%); height: clamp(150px, 32vh, 330px); object-fit: var(--journal-image-fit, contain); opacity: var(--journal-image-opacity, 1); }
 .journal-panel-frame figcaption { z-index: 1; padding: 7px; background: #111b; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.charge-preview-meter { position: absolute; transform: translate(-50%, -50%); width: var(--charge-width); height: max(4px, calc(var(--charge-height) * .48)); border-radius: 999px; background: linear-gradient(to right, var(--charge-low) 0 var(--charge-yellow), var(--charge-good) var(--charge-yellow) var(--charge-red), var(--charge-high) var(--charge-red) 100%); box-shadow: 0 2px 6px #000a; cursor: grab; touch-action: none; }
+.charge-preview-meter.flat { border-radius: 2px; box-shadow: none; }
+.charge-result-row { display: grid; grid-template-columns: minmax(75px, 1fr) minmax(0, 1.15fr); align-items: end; gap: 6px; margin: 5px 0; }
+.charge-result-row select, .charge-result-row input { width: 100%; min-width: 0; }
+
+.qte-context-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.qte-context-fields .select { min-width: 0; width: 100%; }
+.qte-inspector [data-qte-advanced] > summary { cursor: pointer; font-weight: 600; }
+
+.charge-rule { display: grid; grid-template-columns: minmax(0, 1fr) 70px; gap: 10px; align-items: start; }
+.charge-rule input[type="number"] { width: 100%; }
+.charge-rule output { font-size: 11px; color: var(--text-2); }
+.charge-threshold-track { position: relative; display: flex; height: 28px; margin: 4px 0; }
+.charge-threshold-track button { flex: 0 0 auto; min-width: 0; margin-block: 6px; }
+.charge-threshold-track button:nth-child(1) { width: var(--charge-yellow); background: var(--charge-low); }
+.charge-threshold-track button:nth-child(2) { width: calc(var(--charge-red) - var(--charge-yellow)); background: var(--charge-good); }
+.charge-threshold-track button:nth-child(3) { width: calc(100% - var(--charge-red)); background: var(--charge-high); }
+.charge-threshold-track input { position: absolute; inset: 0; width: 100%; margin: 0; appearance: none; background: transparent; pointer-events: none; }
+.charge-threshold-track input::-webkit-slider-thumb { appearance: none; width: 12px; height: 25px; border-radius: 3px; border: 1px solid #505866; background: #f0f2f5; cursor: ew-resize; pointer-events: auto; }
+.charge-threshold-track input::-moz-range-thumb { width: 12px; height: 25px; border-radius: 3px; border: 1px solid #505866; background: #f0f2f5; cursor: ew-resize; pointer-events: auto; }

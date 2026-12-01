@@ -20,7 +20,7 @@
   const NODE_W = 236;
   const NODE_H = 108;
 
-  const QTE_GESTURES = { tap: "单击", repeat: "连点", hold: "长按", drag: "拖放", paint: "涂抹" };
+  const QTE_GESTURES = { tap: "单击", repeat: "连点", hold: "长按", charge: "长按蓄力", drag: "拖放", paint: "涂抹" };
   const TYPE_LABEL = { scene: "SCENE", choice: "CHOICE", qte: "QTE", ending: "ENDING", if: "IF", switch: "SWITCH", branch_end: "BRANCH END" };
   const PLAYTEST_VISITED_KEY = "fmv.visited.sceneIds.v2";
   let playtestVisited = new Set();
@@ -625,7 +625,7 @@
   function pointsToNode(node, targetId) {
     if (!node || !targetId) return false;
     return node.next === targetId ||
-      node.trueNext === targetId || node.qte?.paint?.timeoutNext === targetId || node.qte?.paint?.idleNext === targetId || node.qte?.sources?.some((source) => source.next === targetId) ||
+      node.trueNext === targetId || node.qte?.charge?.overNext === targetId || node.qte?.paint?.timeoutNext === targetId || node.qte?.paint?.idleNext === targetId || node.qte?.sources?.some((source) => source.next === targetId) ||
       node.falseNext === targetId ||
       node.defaultNext === targetId ||
       ((node.choice && node.choice.options) || []).some((option) => option.target === targetId) ||
@@ -657,6 +657,7 @@
       const targets = [];
       if (node.next) targets.push(node.next);
       if (node.trueNext) targets.push(node.trueNext);
+      if (node.qte?.charge?.overNext) targets.push(node.qte.charge.overNext);
       for (const source of node.qte?.sources || []) if (source.next) targets.push(source.next);
       if (node.falseNext) targets.push(node.falseNext);
       if (node.defaultNext) targets.push(node.defaultNext);
@@ -918,6 +919,7 @@
       seen.add(id);
       if (node.next) queue.push(node.next);
       if (node.trueNext) queue.push(node.trueNext);
+      if (node.qte?.charge?.overNext) queue.push(node.qte.charge.overNext);
       for (const source of node.qte?.sources || []) if (source.next) queue.push(source.next);
       if (node.falseNext) queue.push(node.falseNext);
       if (node.defaultNext) queue.push(node.defaultNext);
@@ -1103,6 +1105,11 @@
     if (node.type === "qte" && node.qte?.gesture === "drag") return qteDragSources(node).map((source, index) => ({
       id: "source-" + index, label: source.label, short: source.label, next: source.next, conditional: true,
     })).concat([{ id: "false", label: "失败", short: "失败", next: node.falseNext, conditional: true }]);
+    if (node.type === "qte" && node.qte?.gesture === "charge") return [
+      { id: "false", label: "蓄力不足", short: "不足", next: node.falseNext, conditional: true },
+      { id: "true", label: "蓄力通过", short: "通过", next: node.trueNext, conditional: true },
+      { id: "overNext", label: "蓄力过度", short: "过度", next: node.qte.charge?.overNext, conditional: true },
+    ];
     if (node.type === "qte" && node.qte?.gesture === "paint") return [
       { id: "true", label: "成功", short: "成功", next: node.trueNext, conditional: true },
       { id: "false", label: "覆盖不足", short: "失败", next: node.falseNext, conditional: true },
@@ -1608,7 +1615,8 @@
       (to.qte ||= {}).hostSceneId = fromId;
       to.qte.at = Math.min(durationOf(from), to.qte.at ?? durationOf(from));
     } else if (from.type === "qte") {
-      if (portId === "timeoutNext" || portId === "idleNext") (from.qte.paint ||= {})[portId] = toId;
+      if (portId === "overNext") (from.qte.charge ||= {}).overNext = toId;
+      else if (portId === "timeoutNext" || portId === "idleNext") (from.qte.paint ||= {})[portId] = toId;
       else if (portId?.startsWith("source-")) {
         const source = (from.qte.sources ||= qteDragSources(from))[Number(portId.slice(7))];
         if (source) source.next = toId;
@@ -1765,6 +1773,7 @@
     const sameNode = node && state.inspectorNodeId === node.id;
     const scrollTop = sameNode && current ? current.scrollTop : 0;
     state.inspectorNodeId = node ? node.id : null;
+    state.qteAdvanced = new Set(sameNode ? $$("#inspector [data-qte-advanced][open]").map((section) => section.dataset.qteAdvanced) : []);
     renderInspectorInner();
     mountPaintPreview();
     $$("#inspector [data-affection-position], #inspector [data-qte-time], #inspector [data-journal-time]").forEach(updateAffectionFrame);
@@ -2250,33 +2259,78 @@
   }
 
   function paintQteSettings(qte, nodeOptions) {
-    const p = qte.paint || {};
+    const paint = qte.paint || {};
     const attrs = ' data-qte-paint="';
     const number = (key, label, fallback, min, max, step = 1) => '<label>' + label +
-      '<input class="input" type="number" min="' + min + '" max="' + max + '" step="' + step + '" value="' + Number(p[key] ?? fallback) + '"' + attrs + key + '"></label>';
-    return '<fieldset><legend>涂抹</legend>' +
-      '<div class="qte-editor-coordinates">' + number("brush", "笔刷直径 %", 12, 2, 50) +
-      number("variation", "粗细浮动 %", 25, 0, 75) + number("opacity", "颜料不透明度 %", 85, 5, 100) + '</div>' +
-      '<label>颜色 <input type="color"' + attrs + 'color" value="' + esc(p.color || "#df446e") + '"></label>' +
-      '<div class="qte-editor-coordinates">' + number("fade", "淡出秒数（0 不淡出）", 2, 0, 30, 0.1) +
-      number("coverage", "成功覆盖率 %", 65, 1, 100) + number("failureCoverage", "失败覆盖率 %", 15, 0, 100) + number("resultTime", "结果动画秒数", 0.65, 0, 5, 0.05) + '</div>' +
-      '<label>颜料纹理<input type="file" accept="image/png,image/webp,image/jpeg"' + attrs + 'texture"></label>' +
-      (p.texture ? '<button type="button" class="mini-btn" data-act="clear-paint-image" data-key="texture">移除颜料纹理</button>' : '') +
-      '<label>提示标志文字<input class="input"' + attrs + 'markerText" value="' + esc(p.markerText ?? "") + '"></label>' +
-      '<label>提示标志图片<input type="file" accept="image/png,image/webp,image/jpeg"' + attrs + 'markerImage"></label>' +
-      (p.markerImage ? '<button type="button" class="mini-btn" data-act="clear-paint-image" data-key="markerImage">移除标志图片</button>' : '') +
-      '<div class="qte-editor-coordinates">' + number("markerSize", "标志宽度 %", 20, 5, 60) +
-      number("markerTime", "标志显示秒数", 2, 0, 60, 0.1) + number("idleTimeout", "无操作超时秒数", 0, 0, 60, 0.1) + '</div>' +
-      '<label>操作到时去向<select class="select"' + attrs + 'timeoutNext">' + nodeOptions(p.timeoutNext).replace("（未连接）", "保留片尾走向") + '</select></label>' +
-      '<label>无操作超时去向<select class="select"' + attrs + 'idleNext">' + nodeOptions(p.idleNext).replace("（未连接）", "保留片尾走向") + '</select></label>' +
-      '<label>背景视频<select class="select"' + attrs + 'backgroundId"><option value="">使用当前场景画面</option>' +
-      P.assets.filter((asset) => asset.type === "video").map((asset) => '<option value="' + esc(asset.id) + '"' +
-        (asset.id === p.backgroundId ? ' selected' : '') + '>' + esc(asset.name || asset.id) + '</option>').join("") + '</select></label>' +
-      '<label>结果动画<select class="select"' + attrs + 'animation">' + Object.entries({ pulse: "弹出", fade: "渐显", none: "无" })
-        .map(([value, label]) => '<option value="' + value + '"' + ((p.animation || "pulse") === value ? ' selected' : '') + '>' + label + '</option>').join("") +
-      '</select></label>' +
-      '<label>成功提示<input class="input"' + attrs + 'successText" value="' + esc(p.successText ?? "完成") + '"></label>' +
-      '<label>失败提示<input class="input"' + attrs + 'failureText" value="' + esc(p.failureText ?? "时间到") + '"></label></fieldset>';
+      '<input class="input" type="number" min="' + min + '" max="' + max + '" step="' + step + '" value="' + Number(paint[key] ?? fallback) + '"' + attrs + key + '"></label>';
+    const text = (key, label, fallback = "") => '<label>' + label + '<input class="input"' + attrs + key + '" value="' +
+      esc(paint[key] ?? fallback) + '"></label>';
+    const image = (key, label) => '<div class="field"><label>' + label +
+      '<input type="file" accept="image/png,image/webp,image/jpeg"' + attrs + key + '"></label>' +
+      (paint[key] ? '<button type="button" class="mini-btn" data-act="clear-paint-image" data-key="' + key + '">移除' + label + '</button>' : '') + '</div>';
+    const exit = (key, label) => '<label>' + label + '<select class="select"' + attrs + key + '">' +
+      nodeOptions(paint[key]).replace("（未连接）", "保留片尾走向") + '</select></label>';
+    return {
+      results: '<div class="qte-editor-coordinates">' + number("coverage", "成功覆盖率 %", 65, 1, 100) +
+        number("failureCoverage", "失败覆盖率 %", 15, 0, 100) +
+        number("idleTimeout", "无操作秒数（0 关闭）", 0, 0, 60, 0.1) + '</div>' +
+        exit("timeoutNext", "操作到时去向") + exit("idleNext", "无操作超时去向"),
+      appearance: '<details class="choice-style-box" data-qte-advanced="paint"' + qteAdvancedOpen("paint") +
+        '><summary>笔刷与演出</summary><div class="qte-editor-coordinates">' +
+        number("brush", "笔刷直径 %", 12, 2, 50) + number("variation", "粗细浮动 %", 25, 0, 75) +
+        number("opacity", "颜料不透明度 %", 85, 5, 100) +
+        number("fade", "淡出秒数（0 不淡出）", 2, 0, 30, 0.1) + '</div>' +
+        '<label>颜色 <input type="color"' + attrs + 'color" value="' + esc(paint.color || "#df446e") + '"></label>' +
+        image("texture", "颜料纹理") + text("markerText", "提示标志文字") + image("markerImage", "标志图片") +
+        '<div class="qte-editor-coordinates">' + number("markerSize", "标志宽度 %", 20, 5, 60) +
+        number("markerTime", "标志显示秒数", 2, 0, 60, 0.1) + number("resultTime", "结果动画秒数", 0.65, 0, 5, 0.05) + '</div>' +
+        '<label>背景视频<select class="select"' + attrs + 'backgroundId"><option value="">使用当前场景画面</option>' +
+        P.assets.filter((asset) => asset.type === "video").map((asset) => '<option value="' + esc(asset.id) + '"' +
+          (asset.id === paint.backgroundId ? ' selected' : '') + '>' + esc(asset.name || asset.id) + '</option>').join("") + '</select></label>' +
+        '<label>结果动画<select class="select"' + attrs + 'animation">' + Object.entries({ pulse: "弹出", fade: "渐显", none: "无" })
+          .map(([value, label]) => '<option value="' + value + '"' + ((paint.animation || "pulse") === value ? ' selected' : '') + '>' + label + '</option>').join("") +
+        '</select></label>' + text("successText", "成功提示", "完成") + text("failureText", "失败提示", "时间到") + '</details>',
+    };
+  }
+
+  function qteAdvancedOpen(key) {
+    return state.qteAdvanced?.has(key) ? " open" : "";
+  }
+
+  function chargeSettingsSection(node, nodeOptions) {
+    const config = node.qte?.charge || {};
+    const meter = window.FMVDemoBuild.chargeMeter(config);
+    const number = (field, name, value, min, max, step = 1) =>
+      '<label>' + name + '<input class="input" type="number" data-qte-charge="' + field + '" value="' + Number(value) +
+      '" min="' + min + '" max="' + max + '" step="' + step + '"></label>';
+    const options = (target) => nodeOptions(target).replace("（未连接）", "保留片尾走向");
+    const phases = [
+      { id: "low", label: "蓄力不足", color: "yellowColor", fallback: "#f4cb58", field: "falseNext", next: node.falseNext },
+      { id: "pass", label: "蓄力通过", color: "green", fallback: "#61d990", field: "trueNext", next: node.trueNext },
+      { id: "high", label: "蓄力过度", color: "redColor", fallback: "#f36b73", field: "overNext", next: config.overNext },
+    ];
+    const selected = state.chargePhase?.nodeId === node.id
+      ? phases.find((phase) => phase.id === state.chargePhase.phase) : null;
+    const slider = (key, value, min, max, label) => '<input type="range" data-qte-charge="' + key + '" min="' +
+      min + '" max="' + max + '" step="any" value="' + value + '" aria-label="' + label + '">';
+    return '<fieldset><legend>松手判定</legend><div class="charge-rule">' +
+      '<div><div class="charge-threshold-track" data-charge-track style="' + meter.style + '">' +
+      phases.map((phase) => '<button type="button" data-act="charge-phase" data-phase="' + phase.id +
+        '" aria-label="配置' + phase.label + '" title="' + phase.label + '"></button>').join("") +
+      slider("yellow", meter.yellow, 0, meter.scale, "蓄力通过起点") +
+      slider("red", meter.red, 0, meter.scale, "蓄力过度起点") + '</div>' +
+      '<output data-charge-summary>' + fmt(meter.yellow, 2) + ' 秒通过 · ' + fmt(meter.red, 2) + ' 秒过度</output></div>' +
+      number("scale", "满条秒数", meter.scale, 0.4, 15, 0.05) + '</div>' +
+      (selected ? '<div class="charge-result-row"><label>' + selected.label + '颜色<input type="color" data-qte-charge="' +
+        selected.color + '" value="' + esc(config[selected.color] || selected.fallback) + '"></label><label>片尾去向<select class="select"' +
+        (selected.field === "overNext" ? ' data-qte-charge="overNext"' : ' data-field="' + selected.field + '"') +
+        '>' + options(selected.next) + '</select></label></div>' : '<p class="qte-editor-hint">点击色段配置颜色和片尾去向</p>') +
+      '</fieldset>' +
+      '<details class="choice-style-box" data-charge-appearance data-qte-advanced="charge"' + qteAdvancedOpen("charge") + '><summary>指示条样式</summary>' +
+      '<label>外观<select class="select" data-qte-charge="variant"><option value="rounded">圆角</option><option value="flat"' +
+      (meter.variant === "flat" ? ' selected' : '') + '>平直</option></select></label>' +
+      '<div class="qte-editor-coordinates">' + number("width", "宽度 %", config.width ?? 64, 20, 96) +
+      number("height", "高度 px", config.height ?? 14, 6, 36) + '</div></details>';
   }
 
   function qteSection(node, nodeOptions) {
@@ -2289,11 +2343,19 @@
     const sources = qte.gesture === "drag" ? qteDragSources(node) : null;
     const host = qteHost(node);
     const painting = qte.gesture === "paint";
+    const charge = qte.gesture === "charge" ? window.FMVDemoBuild.chargeMeter(qte.charge) : null;
     const paint = qte.paint || {};
+    const paintFields = painting ? paintQteSettings(qte, nodeOptions) : null;
     const previewClip = painting && getAsset(paint.backgroundId) || interactionPreviewClip(node);
     const poster = previewClip?.poster;
     const max = host ? durationOf(host) : 0;
     return '<details class="insp-section qte-inspector" open><summary>互动配置</summary>' +
+      '<div class="qte-context-fields"><div class="field"><label>所属场景<select class="select" data-qte-host><option value="">未绑定</option>' +
+      P.nodes.filter((item) => item.type === "scene").map((item) => '<option value="' + esc(item.id) + '"' +
+        (host?.id === item.id ? ' selected' : '') + '>' + esc(item.title || item.code || item.id) + '</option>').join('') +
+      '</select></label></div><div class="field"><label for="qte-gesture">手势</label><select id="qte-gesture" class="select" data-qte="gesture">' +
+      Object.entries(gestures).map(([key, label]) =>
+        '<option value="' + key + '"' + (qte.gesture === key ? ' selected' : '') + '>' + label + '</option>').join("") + '</select></div></div>' +
       '<div class="qte-editor-stage"><div class="qte-preview" data-qte-preview title="点击画面设置热区位置"' + interactionPreviewRatio(previewClip) + '>' +
       (host && previewClip?.file ? '<video src="' + esc(previewClip.file) + '" data-scene-start="' + (painting && paint.backgroundId ? 0 : Number(host.in) || 0) + '" preload="auto" muted playsinline' + (poster ? ' poster="' + esc(poster) + '"' : '') + '></video>' : poster ? '<img src="' + esc(poster) + '" alt="">' : '') +
       (painting ? '<canvas data-paint-canvas aria-label="涂抹画布"></canvas>' +
@@ -2303,23 +2365,19 @@
       sources ? sources.map((source, index) => '<i class="qte-preview-source" data-qte-preview-handle="' + index + '" style="left:' + Number(source.x) + '%;top:' +
         Number(source.y) + '%;width:' + Number(qte.size) + '%">' + esc(source.label) + '</i>').join("") :
         '<i style="left:' + Number(qte.x) + '%;top:' + Number(qte.y) + '%;width:' + Number(qte.size) + '%">' + esc(qte.text || "") + '</i>') +
+      (charge ? '<div class="charge-preview-meter ' + charge.variant + '" data-charge-meter style="' + charge.style + '" title="拖动指示条调整位置"></div>' : '') +
       (qte.gesture === "drag" ? '<i class="qte-preview-drop" data-qte-preview-handle="drop" style="left:' + Number(qte.dropX) + '%;top:' + Number(qte.dropY) + '%;width:' + Number(qte.size) + '%"></i>' : '') + '</div>' +
       (host ? '<label>触发时间 <output></output><input type="range" min="0" max="' + max + '" step="0.01" data-qte-time value="' + Math.min(max, qte.at ?? max) + '"></label>' : '') +
       (painting ? '<div class="field-row"><button type="button" class="mini-btn" data-act="paint-mode" data-mode="range" aria-pressed="' + (state.paintPreviewMode === "range") + '">绘制范围</button><button type="button" class="mini-btn" data-act="paint-mode" data-mode="trial" aria-pressed="' + (state.paintPreviewMode !== "range") + '">绘制试验</button>' + ((paint.mask || paint.restricted) ? '<button type="button" class="mini-btn" data-act="clear-paint-range">清除范围</button>' : '') + '</div><label>持续时间（秒）<input type="range" min="1" max="60" step="0.1" data-qte="timeout" value="' + (Number(qte.timeout) || 8) + '"> ' + fmt(qte.timeout || 8, 1) + ' 秒</label>' : '') +
-      '<p class="qte-editor-hint">' + (painting ? '可拖动提示标志' : sources ? '拖动虚线目标或实线落点' : '点击画面设置热区') + '</p></div>' +
-      '<fieldset><legend>操作</legend><div class="field"><label>所属场景<select class="select" data-qte-host><option value="">未绑定</option>' +
-      P.nodes.filter((item) => item.type === "scene").map((item) => '<option value="' + esc(item.id) + '"' +
-        (host?.id === item.id ? ' selected' : '') + '>' + esc(item.title || item.code || item.id) + '</option>').join('') +
-      '</select></label></div><div class="field"><label for="qte-gesture">手势</label><select id="qte-gesture" class="select" data-qte="gesture">' +
-      Object.entries(gestures).map(([key, label]) =>
-        '<option value="' + key + '"' + (qte.gesture === key ? ' selected' : '') + '>' + label + '</option>').join("") + '</select></div>' +
+      '<p class="qte-editor-hint">' + (painting ? '可拖动提示标志' : charge ? '拖动指示条 · 点击空白处移动按键' : sources ? '拖动虚线目标或实线落点' : '点击画面设置热区') + '</p></div>' +
       (qte.gesture === "hold" ? number("holdSeconds", "按住秒数", 0.2, 30) : '') +
       (qte.gesture === "repeat" ? number("tapCount", "点击次数", 2, 30) : '') +
+      (!painting ? '<details class="choice-style-box" data-qte-advanced="target"' + qteAdvancedOpen("target") + '><summary>按键与热区</summary>' : '') +
       (qte.gesture === "drag" ? '<div class="qte-editor-coordinates">' + number("dropX", "落点横向 %", 0, 100) + number("dropY", "落点纵向 %", 0, 100) + '</div>' : '') +
-      (painting ? '' : '<div class="field"><label for="qte-text">圆心文字</label><input id="qte-text" class="input" type="text" data-qte="text" placeholder="留空不显示" value="' + esc(qte.text || "") + '"></div>') + '</fieldset>' +
-      (painting ? paintQteSettings(qte, nodeOptions) : '<fieldset><legend>热区位置和大小</legend><div class="qte-editor-coordinates">' +
-      (sources ? '' : number("x", "横向 %", 0, 100) + number("y", "纵向 %", 0, 100)) + number("size", "直径 %", 10, 60) + '</div>' +
-      (sources ? sources.map((source, index) => {
+      (painting ? '' : '<div class="field"><label for="qte-text">圆心文字</label><input id="qte-text" class="input" type="text" data-qte="text" placeholder="留空不显示" value="' + esc(qte.text || "") + '"></div>') +
+      (painting ? '' : '<div class="qte-editor-coordinates">' +
+      (sources ? '' : number("x", "横向 %", 0, 100) + number("y", "纵向 %", 0, 100)) + number("size", "直径 %", 10, 60) + '</div></details>') +
+      (sources ? '<fieldset><legend>拖放目标</legend>' + sources.map((source, index) => {
         const input = (key, name) => '<label>' + name + '<input class="input" data-qte-source="' + index + '" data-source-field="' + key +
           '" type="number" min="0" max="100" value="' + Number(source[key]) + '"></label>';
         const attrs = ' data-qte-source="' + index + '" data-source-field="';
@@ -2327,11 +2385,11 @@
           '<button class="mini-btn" data-act="remove-qte-source" data-index="' + index + '"' + (sources.length <= 2 ? ' disabled' : '') + '>删除</button></div>' +
           '<div class="qte-editor-coordinates">' + input("x", "横向 %") + input("y", "纵向 %") + '</div>' +
           '<select class="select" aria-label="目标完成后跳转"' + attrs + 'next">' + nodeOptions(source.next) + '</select></div>';
-      }).join("") + '<button class="mini-btn" data-act="add-qte-source">＋ 添加目标</button>' : '') + '</fieldset>') +
-      '<fieldset><legend>触发结果</legend>' + (painting ? "" : number("timeout", "等待秒数（0 为不限时）", 0, 60)) +
+      }).join("") + '<button class="mini-btn" data-act="add-qte-source">＋ 添加目标</button></fieldset>' : '') +
+      (charge ? chargeSettingsSection(node, nodeOptions) : "") + '<fieldset><legend>' + (charge ? "计时与音效" : "触发结果") + '</legend>' + (paintFields?.results || "") + (painting ? "" : number("timeout", "等待秒数（0 为不限时）", 0, 60)) +
       (painting ? '' : '<label class="qte-editor-checkbox"><input type="checkbox" data-qte="failOnMiss"' + (qte.failOnMiss ? ' checked' : '') + '> 操作错误时失败</label>') +
-      interactionSound(qte) + (sources ? '' : '<div class="field"><label for="qte-success">成功后的片尾去向</label><select id="qte-success" class="select" data-field="trueNext">' + nodeOptions(node.trueNext).replace("（未连接）", "保留片尾走向") + '</select></div>') +
-      '<div class="field"><label for="qte-failure">失败后的片尾去向</label><select id="qte-failure" class="select" data-field="falseNext">' + nodeOptions(node.falseNext).replace("（未连接）", "保留片尾走向") + '</select></div></fieldset></details>';
+      interactionSound(qte) + (sources || charge ? '' : '<div class="field"><label for="qte-success">成功后的片尾去向</label><select id="qte-success" class="select" data-field="trueNext">' + nodeOptions(node.trueNext).replace("（未连接）", "保留片尾走向") + '</select></div>') +
+      (charge ? '' : '<div class="field"><label for="qte-failure">失败后的片尾去向</label><select id="qte-failure" class="select" data-field="falseNext">' + nodeOptions(node.falseNext).replace("（未连接）", "保留片尾走向") + '</select></div>') + '</fieldset>' + (paintFields?.appearance || "") + '</details>';
   }
 
   function choiceTimerSection(node, options) {
@@ -2375,8 +2433,7 @@
       '<button class="mini-btn" data-act="add-option">＋ 添加</button></summary>' +
       '<div class="field"><label>提示语</label><input class="input" data-field="choice-prompt" value="' + esc(node.choice ? node.choice.prompt : "") + '"></div>' +
       choicePositionPreview(node, options) + interactionSound(node.choice || {}) + choiceTimerSection(node, options) +
-      '<div class="choice-style-box">' +
-      '<div class="sub-label">按钮位置 / 样式</div>' +
+      '<details class="choice-style-box" data-qte-advanced="choiceStyle"' + qteAdvancedOpen("choiceStyle") + '><summary>按钮布局与样式</summary>' +
       '<div class="field-row"><div class="field"><label>位置</label><select class="select" data-choice-style="layout">' +
       ["bottom", "center", "top", "custom"].map((value) => '<option value="' + value + '"' + (style.layout === value ? " selected" : "") + ">" + ({ bottom: "底部（默认）", center: "居中", top: "顶部", custom: "自定义" }[value]) + "</option>").join("") +
       "</select></div>" +
@@ -2389,7 +2446,7 @@
       '<div class="choice-skin-actions"><button class="mini-btn" data-act="upload-choice-skin">上传透明 PNG</button>' +
       '<button class="mini-btn" data-act="clear-choice-skin">恢复默认</button></div></div>' +
       '<p class="setting-hint">不设置时保持原有底部按钮；上传的透明图片会作为每个选项按钮的底图。</p>' +
-      "</div>" +
+      "</details>" +
       options.map((opt, index) =>
         '<div class="option-card"><div class="option-top"><input class="input" data-option="' + index + '" data-option-field="text" value="' + esc(opt.text) + '">' +
         '<button class="line-remove" data-act="del-option" data-option="' + index + '">×</button></div>' +
@@ -2455,7 +2512,7 @@
   // ------------------------------------------------------------- inspector events
 
   function startInteractionPreviewDrag(event) {
-    const marker = event.target.closest("[data-qte-preview-handle], [data-choice-preview-handle], [data-journal-preview-handle], [data-paint-marker]");
+    const marker = event.target.closest("[data-qte-preview-handle], [data-choice-preview-handle], [data-journal-preview-handle], [data-paint-marker], [data-charge-meter]");
     const node = selectedNode();
     if (!marker || !node || event.button !== 0 || !event.isPrimary) return;
 
@@ -2466,7 +2523,7 @@
     const journal = marker.closest("[data-journal-preview]");
     const box = (journal || marker.closest("[data-qte-preview]")).getBoundingClientRect();
     const paintMarker = marker.hasAttribute("data-paint-marker");
-    const item = paintMarker ? (node.qte.paint ||= {}) : journal ? node.journalEvents?.[Number(journal.dataset.journalPreview)] :
+    const item = marker.hasAttribute("data-charge-meter") ? (node.qte.charge ||= {}) : paintMarker ? (node.qte.paint ||= {}) : journal ? node.journalEvents?.[Number(journal.dataset.journalPreview)] :
       choice ? { ...option?.position } :
       isDrop ? node.qte : (node.qte.sources ||= qteDragSources(node))[Number(handle)];
     if (!item || (choice && !option) || !box.width || !box.height) return;
@@ -2507,7 +2564,7 @@
   }
 
   function onInspectorClick(e) {
-    if (e.target.closest("[data-qte-preview-handle], [data-choice-preview-handle], [data-journal-preview-handle]")) return;
+    if (e.target.closest("[data-qte-preview-handle], [data-choice-preview-handle], [data-journal-preview-handle], [data-charge-meter]")) return;
     const journalPreview = e.target.closest("[data-journal-preview]");
     if (journalPreview) {
       const item = selectedNode()?.journalEvents?.[Number(journalPreview.dataset.journalPreview)];
@@ -2565,7 +2622,11 @@
     if (!act) return;
     const action = act.dataset.act;
     const node = selectedNode();
-    if (action === "paint-mode" && node?.qte) {
+    if (action === "charge-phase" && node?.qte?.gesture === "charge") {
+      state.chargePhase = { nodeId: node.id, phase: act.dataset.phase };
+      renderInspector();
+      $('[data-charge-track] [data-phase="' + act.dataset.phase + '"]')?.focus();
+    } else if (action === "paint-mode" && node?.qte) {
       state.paintPreviewMode = act.dataset.mode;
       renderInspector();
     } else if (action === "clear-paint-range" && node?.qte?.paint) {
@@ -2724,6 +2785,22 @@
   function onInspectorInput(e) {
     const t = e.target;
     const node = selectedNode();
+    if (t.type === "range" && t.dataset.qteCharge && node?.qte?.gesture === "charge") {
+      const config = node.qte.charge ||= {};
+      const previous = window.FMVDemoBuild.chargeMeter(config);
+      const key = t.dataset.qteCharge;
+      const value = Math.round(Number(t.value) * 100) / 100;
+      config[key] = key === "yellow" ? Math.min(value, previous.red - 0.1) : Math.max(value, previous.yellow + 0.1);
+      const meter = window.FMVDemoBuild.chargeMeter(config);
+      Object.assign(config, { yellow: meter.yellow, red: meter.red });
+      t.value = meter[key];
+      $("[data-charge-track]").style.cssText = meter.style;
+      $("[data-charge-meter]").style.cssText = meter.style;
+      $("[data-charge-summary]").textContent = fmt(meter.yellow, 2) + " 秒通过 · " + fmt(meter.red, 2) + " 秒过度";
+      markDirty();
+      return;
+    }
+
 
     if (t.dataset.journalTime != null && node?.journalEvents) {
       const item = node.journalEvents[Number(t.dataset.journalTime)];
@@ -2962,6 +3039,17 @@
       };
       reader.onerror = () => toast("音效读取失败");
       reader.readAsDataURL(file);
+      return;
+    }
+    if (t.dataset.qteCharge && node.qte?.gesture === "charge") {
+      const key = t.dataset.qteCharge;
+      const config = node.qte.charge ||= {};
+      config[key] = t.type === "number" || t.type === "range" ? Number(t.value) : t.value;
+      const meter = window.FMVDemoBuild.chargeMeter(config);
+      Object.assign(config, { yellow: meter.yellow, red: meter.red, scale: meter.scale });
+      markDirty();
+      if (key === "overNext") renderCanvas();
+      renderInspector();
       return;
     }
     if (t.dataset.qtePaint && node.qte?.gesture === "paint") {
@@ -3946,6 +4034,7 @@
       P.nodes.forEach((n) => {
         if (n.next === node.id) n.next = null;
         if (n.trueNext === node.id) n.trueNext = null;
+        if (n.qte?.charge?.overNext === node.id) delete n.qte.charge.overNext;
         for (const key of ["timeoutNext", "idleNext"]) if (n.qte?.paint?.[key] === node.id) delete n.qte.paint[key];
         if (n.qte?.hostSceneId === node.id) delete n.qte.hostSceneId;
         for (const source of n.qte?.sources || []) if (source.next === node.id) source.next = null;

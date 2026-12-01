@@ -656,7 +656,7 @@
   }
 
   function storyNodeTargets(node) {
-    if (node.type === "qte") return [node.successNext, node.failureNext, node.qte?.paint?.timeoutNext, node.qte?.paint?.idleNext, ...(node.qte?.sources || []).map((source) => source.next)].filter(Boolean);
+    if (node.type === "qte") return [node.successNext, node.failureNext, node.qte?.paint?.timeoutNext, node.qte?.paint?.idleNext, node.qte?.charge?.overNext, ...(node.qte?.sources || []).map((source) => source.next)].filter(Boolean);
     const targets = (node.interactions || []).map((item) => item.id);
     if (typeof node.next === "string") targets.push(node.next);
     else if (node.next?.to) targets.push(node.next.to);
@@ -835,7 +835,7 @@
   function storyPointsTo(node, targetId) {
     if (!node || !targetId) return false;
     return node.next === targetId ||
-      node.interactions?.some((item) => item.id === targetId) || node.successNext === targetId || node.failureNext === targetId || node.qte?.paint?.timeoutNext === targetId || node.qte?.paint?.idleNext === targetId || node.qte?.sources?.some((source) => source.next === targetId) ||
+      node.interactions?.some((item) => item.id === targetId) || node.successNext === targetId || node.failureNext === targetId || node.qte?.charge?.overNext === targetId || node.qte?.paint?.timeoutNext === targetId || node.qte?.paint?.idleNext === targetId || node.qte?.sources?.some((source) => source.next === targetId) ||
       node.trueNext === targetId ||
       node.falseNext === targetId ||
       node.defaultNext === targetId ||
@@ -1275,7 +1275,7 @@
     }
     const layer = el.qteLayer;
     const button = el.qteTarget;
-    const gestureLabels = { tap: "单击", repeat: "连点", hold: "长按", drag: "拖到目标" };
+    const gestureLabels = { tap: "单击", repeat: "连点", hold: "长按", charge: "按住蓄力，松手结算", drag: "拖到目标" };
     const gesture = Object.hasOwn(gestureLabels, config.gesture) ? config.gesture : "tap";
     const size = Number(config.size) || 22;
     const clamp = (value, edge) => Math.max(edge, Math.min(100 - edge, value));
@@ -1288,6 +1288,23 @@
     button.setAttribute("aria-label", label ? label + "，" + gestureLabel : gestureLabel);
     layer.classList.toggle("is-strict", Boolean(config.failOnMiss));
     layer.hidden = false;
+    const charge = gesture === "charge" ? window.FMVDemoBuild.chargeMeter(config.charge) : null;
+    let meter;
+    let needle;
+    if (charge) {
+      meter = document.createElement("div");
+      meter.className = "qte-charge-meter " + charge.variant;
+      meter.dataset.qteGenerated = "";
+      meter.style.cssText = charge.style;
+      meter.setAttribute("role", "progressbar");
+      meter.setAttribute("aria-label", "蓄力进度");
+      meter.setAttribute("aria-valuemin", "0");
+      meter.setAttribute("aria-valuemax", "100");
+      meter.setAttribute("aria-valuenow", "0");
+      needle = document.createElement("i");
+      meter.appendChild(needle);
+      layer.appendChild(meter);
+    }
     const dragging = gesture === "drag";
     const targets = dragging ? config.sources || [{ label: "目标 A", x: config.x ?? 65, y: config.y ?? 68 }] : [];
     button.classList.toggle("qte-source", dragging);
@@ -1346,7 +1363,12 @@
       const dx = event.clientX - start.x;
       const dy = event.clientY - start.y;
       const pressed = start.element;
+      const held = start.held / 1000;
       start = null;
+      if (charge) {
+        engine.resolveQte(held >= charge.yellow && held < charge.red, undefined, held >= charge.red ? "overcharge" : undefined);
+        return;
+      }
       const distance = Math.hypot(dx, dy);
       pressed.style.translate = "";
       if (gesture === "repeat" && distance < 18) {
@@ -1378,12 +1400,13 @@
     let left = Math.max(0, Math.min(60, Number(config.timeout) || 0)) * 1000;
     if (!left) {
       for (const ring of rings) ring.animate([{ transform: "scale(1.5)" }, { transform: "scale(1)" }], { duration: 450 });
-      if (gesture !== "hold") return;
+      if (gesture !== "hold" && !charge) return;
     }
     const total = left;
     let last = performance.now();
     const frame = (now) => {
       if (active()) {
+        if (charge && start) start.held += now - last;
         if (!countdownStopped) left = Math.max(0, left - (now - last));
         if (gesture === "hold" && start) {
           start.held += now - last;
@@ -1392,6 +1415,11 @@
             return;
           }
         }
+      }
+      if (charge) {
+        const percent = Math.min(100, (start?.held || 0) / (charge.scale * 1000) * 100);
+        needle.style.left = percent + "%";
+        meter.setAttribute("aria-valuenow", String(Math.round(percent)));
       }
       if (gesture === "hold") button.style.setProperty("--qte-progress", (100 * (start?.held || 0) / holdTime) + "%");
       last = now;

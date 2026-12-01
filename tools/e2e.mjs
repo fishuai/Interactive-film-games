@@ -379,7 +379,21 @@ try {
     return qte?.sources?.[1]?.x > 30 && qte.dropX > 35;
   }, {}, qteId);
 
+  await page.select('[data-qte="gesture"]', "charge");
+  assert.equal(await page.$$eval('[data-charge-track] input[type="range"]', items => items.length), 2);
+  await page.click('[data-charge-track] [data-phase="pass"]');
+  assert.equal(await page.$eval('[data-qte-charge="green"]', input => input.value), "#61d990");
+  await page.click('[data-charge-track] [data-phase="high"]');
+  await page.select('[data-qte-charge="overNext"]', "left");
+  await page.$eval('[data-qte-charge="yellow"]', slider => {
+    slider.value = "0.8";
+    slider.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  assert.match(await page.$eval("[data-charge-summary]", output => output.textContent), /0.80/);
+
   await page.select('[data-qte="gesture"]', "paint");
+  assert.equal(await page.$eval('[data-qte-advanced="paint"]', details => details.open), false);
+  assert.equal(await page.$eval('[data-qte-paint="timeoutNext"]', field => field.closest("fieldset").querySelector("legend").textContent), "触发结果");
   await page.click('[data-act="paint-mode"][data-mode="range"]');
   const maskCanvas = await page.waitForSelector("[data-paint-canvas]", { visible: true });
   await maskCanvas.scrollIntoView();
@@ -807,6 +821,20 @@ try {
   await page.click('button[data-chapter="' + secondChapter + '"]');
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
   assert.equal(await page.evaluate(() => window.__FMV__.story.nodes.select.options[1].next), "right");
+
+  interactionProject.meta.settings.entry = "qte";
+  qte.qte = { gesture: "charge", charge: { yellow: 0.35, red: 0.75, scale: 1.2, x: 42, y: 45, variant: "flat", overNext: "left" } };
+  for (const [percent, destination] of [[0, "failed"], [42, "right"], [75, "left"]]) {
+    await startInteraction(interactionProject);
+    const chargeButton = await page.waitForSelector("#qte-target", { visible: true });
+    const box = await chargeButton.boundingBox();
+    await page.touchscreen.touchStart(box.x + box.width / 2, box.y + box.height / 2);
+    await page.waitForFunction(value => Number(document.querySelector(".qte-charge-meter")?.getAttribute("aria-valuenow")) >= value, {}, percent);
+    assert.equal(await page.evaluate(() => window.__FMV__.engine().state.nodeId), "qte");
+    assert.equal(await page.$eval(".qte-charge-meter", element => element.style.left), "42%");
+    await page.touchscreen.touchEnd();
+    await page.waitForFunction(id => window.__FMV__.engine()?.state.nodeId === id, {}, destination);
+  }
 
   assert.deepEqual(errors, []);
   console.log("✓ 限时选项优先选择较早收束的分支或指定选项，手机手势与 QTE 超时分别触发成功与失败分支");
