@@ -14,8 +14,13 @@
        ["height", "高度（px）", 24, 693], ["opacity", "不透明度（%）", 10, 100]].map(([name, label, min, max]) =>
         '<label>' + label + '<input class="input" type="number" name="' + name + '" min="' + min +
         '" max="' + max + '" step="1"></label>').join("") +
-      '</div><label>按钮背景图<input type="file" data-border accept="image/png,image/jpeg,image/webp"></label>' +
-      '<div class="layout-thumb-controls"><label><input type="checkbox" data-thumb-map> 显示拇指分区</label>' +
+      '</div><details><summary>按钮外观与音效</summary>' +
+      '<label>按钮背景图<input type="file" data-border accept="image/png,image/jpeg,image/webp"></label>' +
+      [["frame","外边框颜色"],["plate","背板颜色"],["shadow","阴影颜色"]].map(([key,label]) =>
+        '<label>' + label + '<input class="input" data-layer-color="' + key + '" type="text" placeholder="#rrggbb，空为默认"></label>').join("") +
+      [["enterSound","移入音效"],["leaveSound","移出音效"],["pressSound","按下音效"]].map(([key,label]) =>
+        '<label>' + label + '<input type="file" data-button-sound="' + key + '" accept="audio/mpeg,audio/wav,audio/ogg,audio/mp4,audio/webm"></label><button type="button" data-clear-button-sound="' + key + '">移除' + label + '</button>').join("") +
+      '</details><div class="layout-thumb-controls"><label><input type="checkbox" data-thumb-map> 显示拇指分区</label>' +
       '<div class="layout-editor-fields"><label>持机手<select class="select" data-thumb-hand><option value="right">右手</option><option value="left">左手</option></select></label>' +
       '<label>年龄档<select class="select" data-thumb-age><option value="adult">30–49 岁</option><option value="conservative" selected>50–60 岁</option></select></label></div>' +
       '<p class="setting-hint" data-thumb-legend hidden><i class="thumb-good"></i> 高频舒适 <i class="thumb-effort"></i> 可操作 <i class="thumb-avoid"></i> 避免高频</p></div>' +
@@ -83,6 +88,10 @@
           Math.round(layout[selected.key]?.[field.name] ?? current[field.name])));
       }
       $("[data-reset]").disabled = $("[data-border]").disabled = !selected;
+      dialog.querySelectorAll("[data-layer-color], [data-button-sound], [data-clear-button-sound]").forEach((field) => {
+        field.disabled = !selected;
+        if (field.dataset.layerColor) field.value = layout[selected?.key]?.[field.dataset.layerColor] || "";
+      });
     }
 
     function choose(item) {
@@ -197,6 +206,33 @@
         if (!field.validity.valid || field.value === "") displayValues();
       });
     }
+    function setButtonLayer(item, key, value) {
+      if (!dialog.open || !item) return;
+      remember(item.key);
+      layout[item.key] = { ...layout[item.key], [key]: value };
+      preview?.set(layout);
+    }
+
+    dialog.querySelectorAll("[data-layer-color]").forEach((field) => field.addEventListener("change", () => {
+      const value = field.value.trim();
+      if (value && !/^#[a-f0-9]{6}$/i.test(value)) {
+        status.textContent = "请输入六位十六进制颜色，例如 #334466。";
+        return;
+      }
+      setButtonLayer(selected, field.dataset.layerColor, value);
+    }));
+    dialog.querySelectorAll("[data-button-sound]").forEach((field) => field.addEventListener("change", () => {
+      const file = field.files[0];
+      const item = selected;
+      field.value = "";
+      if (!file || !item || !/^audio\/(mpeg|wav|ogg|mp4|webm)$/.test(file.type)) return;
+      const reader = new FileReader();
+      reader.addEventListener("load", () => setButtonLayer(item, field.dataset.buttonSound, reader.result));
+      reader.readAsDataURL(file);
+    }));
+    dialog.querySelectorAll("[data-clear-button-sound]").forEach((button) => button.addEventListener("click", () => {
+      setButtonLayer(selected, button.dataset.clearButtonSound, "");
+    }));
     $("[data-border]").addEventListener("change", async (event) => {
       const file = event.target.files[0];
       const item = selected;

@@ -1714,3 +1714,6 @@ button:focus:not(:focus-visible), video:focus, .pt-transport button:focus { outl
 .charge-threshold-track input { position: absolute; inset: 0; width: 100%; margin: 0; appearance: none; background: transparent; pointer-events: none; }
 .charge-threshold-track input::-webkit-slider-thumb { appearance: none; width: 12px; height: 25px; border-radius: 3px; border: 1px solid #505866; background: #f0f2f5; cursor: ew-resize; pointer-events: auto; }
 .charge-threshold-track input::-moz-range-thumb { width: 12px; height: 25px; border-radius: 3px; border: 1px solid #505866; background: #f0f2f5; cursor: ew-resize; pointer-events: auto; }
+.node-card.type-choice { background: #3d2c4c; }
+.node-card.type-choice .node-thumb.no-thumb { background: #4c365e; }
+.choice-position-preview .choice-preview-option { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }

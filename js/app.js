@@ -117,6 +117,7 @@
     document.title = story.title + " · 影游";
     if (debugMode) el.debugBadge.hidden = false;
     refreshMenu();
+    el.app.classList.toggle("is-layout-preview", Boolean(previewPage));
     const layout = window.FMVButtonLayout.mount(el.app, story.buttonLayout);
     if (previewPage) {
       window.FMVLayoutPreview = layout;
@@ -428,6 +429,7 @@
         syncPlayerControls();
         break;
       case "pause":
+        syncChoiceBackdrop();
         syncPlayerControls();
         break;
       case "auto":
@@ -662,6 +664,7 @@
     else if (node.next?.to) targets.push(node.next.to);
     if (Array.isArray(node.next)) node.next.forEach((route) => route.to && targets.push(route.to));
     ((node.choice && node.choice.options) || node.options || []).forEach((option) => option.next && targets.push(option.next));
+    if (node.timerEnabled && node.timeoutNext) targets.push(node.timeoutNext);
     if (node.returnTo) targets.push(node.returnTo);
     return targets;
   }
@@ -1007,8 +1010,8 @@
     const width = Math.max(240, Math.min(1200, Number(s.width) || 780));
     layer.style.setProperty("--choice-width", width + "px");
     if (layout === "custom") {
-      const x = Math.max(0, Math.min(100, Number(s.x) || 50));
-      const y = Math.max(0, Math.min(100, Number(s.y) || 82));
+      const x = Math.max(0, Math.min(100, Number(s.x ?? 50)));
+      const y = Math.max(0, Math.min(100, Number(s.y ?? 82)));
       layer.style.setProperty("--choice-x", x + "%");
       layer.style.setProperty("--choice-y", y + "%");
     }
@@ -1027,6 +1030,65 @@
     }
   }
 
+  let choiceBackdrop = null;
+
+  function syncChoiceBackdrop() {
+    const clip = choiceBackdrop;
+    if (!clip) return;
+    const { video, end } = clip;
+    if (engine.paused || modalStack.length || document.hidden || clip.finished || clip.scrub || video.currentTime >= end) {
+      video.pause();
+    } else if (clip.ready && video.paused) {
+      video.play().catch(() => {});
+    }
+  }
+
+  document.addEventListener("visibilitychange", syncChoiceBackdrop);
+
+  function showChoiceBackdrop(seconds) {
+    const trail = engine.state.trail || [];
+    const previous = [...trail].reverse().map((id) => story.nodes[id])
+      .find((node) => node?.video && (node.video === el.video.getAttribute("src") || node.video === el.video.currentSrc)) ||
+      Object.values(story.nodes).find((node) => node.video && storyNodeTargets(node).includes(engine.state.nodeId));
+    if (!previous) return;
+
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.poster = previous.poster || "";
+    video.className = "choice-backdrop" + (previous.portrait ? " is-portrait" : "");
+    video.setAttribute("aria-hidden", "true");
+    const clip = { video, end: Infinity, ready: false };
+    choiceBackdrop = clip;
+    video.addEventListener("loadedmetadata", () => {
+      if (choiceBackdrop !== clip) return;
+      const end = Math.min(video.duration, Number(previous.duration) || video.duration);
+      if (!Number.isFinite(end) || end <= 0) return;
+      const start = Math.min(end, Math.max(Number(previous.start) || 0, end - 3));
+      clip.end = end;
+      const speed = seconds > 0 ? Math.min(1, (end - start) / seconds) : 1;
+      clip.start = start;
+      try {
+        video.playbackRate = speed || 1;
+      } catch (_) {
+        clip.scrub = true;
+      }
+      video.currentTime = start;
+      clip.ready = true;
+      syncChoiceBackdrop();
+    }, { once: true });
+    video.addEventListener("timeupdate", () => {
+      if (video.currentTime >= clip.end && !clip.finished) {
+        clip.finished = true;
+        video.pause();
+        video.currentTime = Math.max(0, clip.end - 0.01);
+      }
+    });
+    video.src = previous.video;
+    el.stage.appendChild(video);
+  }
+
   function onChoice(data) {
     hideSubtitle();
     hidePlayerControls();
@@ -1034,11 +1096,14 @@
     ui.choiceRaf = 0;
     el.choiceLayer.hidden = false;
     applyChoiceStyle(data.choiceStyle);
-    el.choicePrompt.textContent = data.prompt || "";
+    el.choicePrompt.textContent = (data.prompt || "").trim();
+    el.choicePrompt.hidden = !el.choicePrompt.textContent;
     el.choiceList.innerHTML = "";
     const options = data.options || [];
     const positioned = options.some((option) => option.position);
+    el.choiceLayer.classList.toggle("has-positioned-options", positioned);
     el.choiceList.classList.toggle("is-positioned", positioned);
+    if (!previewPage && engine?.node?.type === "choice") showChoiceBackdrop(data.timerEnabled ? data.timeout : 0);
     if (positioned) el.choiceLayer.appendChild(el.choiceList);
     else el.choiceTimer.parentElement.insertBefore(el.choiceList, el.choiceTimer);
     options.forEach((option, index) => {
@@ -1066,9 +1131,6 @@
         }
         engine.choose(option.index);
       });
-      btn.addEventListener("mouseenter", () => {
-        if (!option.locked) sfx.hover();
-      });
       el.choiceList.appendChild(btn);
     });
 
@@ -1085,10 +1147,7 @@
     }
 
     scheduleAutosave();
-    setTimeout(() => {
-      const first = el.choiceList.querySelector(".choice-card:not(.is-locked)");
-      if (first) first.focus({ preventScroll: true });
-    }, 80);
+    // Keep focus on the current control until the player navigates by keyboard.
   }
 
   function startChoiceTimer(seconds) {
@@ -1101,6 +1160,11 @@
     const step = (now) => {
       if (!engine.paused && !modalStack.length && !document.hidden) left = Math.max(0, left - (now - last));
       last = now;
+      const clip = choiceBackdrop;
+      if (clip?.ready && clip.scrub && total && !clip.video.seeking && !engine.paused && !modalStack.length && !document.hidden) {
+        const target = clip.start + (clip.end - clip.start) * (1 - left / total);
+        if (target - clip.video.currentTime >= 0.04) clip.video.currentTime = target;
+      }
       el.timerNum.textContent = String(Math.ceil(left / 1000));
       el.timerFill.style.clipPath = "inset(0 " + (total ? 100 * (1 - left / total) : 100) + "% 0 0)";
       if (left <= 0 && !engine.paused && !modalStack.length && !document.hidden) {
@@ -1440,6 +1504,14 @@
     el.qteTarget.style.removeProperty("--qte-progress");
     cancelAnimationFrame(ui.choiceRaf);
     ui.choiceRaf = 0;
+    if (choiceBackdrop) {
+      const { video } = choiceBackdrop;
+      choiceBackdrop = null;
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+      video.remove();
+    }
     el.choiceLayer.hidden = true;
     el.choiceList.innerHTML = "";
     el.choiceTimer.hidden = true;
@@ -1812,7 +1884,6 @@
         currentScreen === "game" &&
         !endingOpen &&
         engine &&
-        !engine.choiceOpen &&
         !engine.finishedNode
       ) {
         engine.resume();

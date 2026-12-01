@@ -204,6 +204,7 @@ export async function loadProject(projectId) {
         current.choice = {
           prompt: node.PROMPT_TEXT || "",
           timeout: Number(node.TIMEOUT_SECONDS) || 0,
+          ...(typeof interaction.timeoutNext === "string" ? { timeoutNext: interaction.timeoutNext } : {}),
           ...(typeof interaction.timerEnabled === "boolean" ? { timerEnabled: interaction.timerEnabled } : {}),
           ...(interaction.timerTrack ? { timerTrack: interaction.timerTrack } : {}),
           ...(interaction.timerFill ? { timerFill: interaction.timerFill } : {}),

@@ -1133,7 +1133,19 @@
       }));
       return cases.concat([{ id: "default", label: "默认 / DEFAULT", short: "默认", next: node.defaultNext, conditional: true }]);
     }
-    return [{ id: "out", label: node.type === "choice" ? "新增选项" : "下一节点", short: "", next: node.next, conditional: false }];
+    if (node.type === "choice") {
+      const choice = node.choice || {};
+      return [
+        ...(choice.options || []).map((option, index) => ({
+          id: "option-" + index, label: option.text || "选项 " + (index + 1),
+          short: option.text?.slice(0, 8) || "选项 " + (index + 1), next: option.target, conditional: true,
+        })),
+        ...((choice.timerEnabled ?? Number(choice.timeout) > 0)
+          ? [{ id: "choice-timeout", label: "超时", next: choice.timeoutNext, conditional: true }] : []),
+        { id: "out", label: "新增选项", short: "＋" },
+      ];
+    }
+    return [{ id: "out", label: "下一节点", short: "", next: node.next, conditional: false }];
   }
 
   function conditionRuleCount(condition) {
@@ -1365,6 +1377,9 @@
         }
         return;
       }
+      if (node.choice?.timeoutNext && (node.choice.timerEnabled ?? Number(node.choice.timeout) > 0)) {
+        edges.push({ from: node.id, port: "choice-timeout", to: node.choice.timeoutNext, label: "超时", conditional: true, dashed: true });
+      }
       if (node.type === "branch_end" && node.returnTo) {
         edges.push({ from: node.id, port: "return", to: node.returnTo, label: "分支回连", dashed: true });
       }
@@ -1378,11 +1393,11 @@
           status: node.nextCondition ? node.nextCondition.status : null,
         });
       }
-      ((node.choice && node.choice.options) || []).forEach((opt) => {
+      ((node.choice && node.choice.options) || []).forEach((opt, index) => {
         if (opt.target) {
           edges.push({
             from: node.id,
-            port: "out",
+            port: "option-" + index,
             to: opt.target,
             label: opt.text,
             conditional: Boolean(opt.require || opt.condition),
@@ -1630,6 +1645,16 @@
         if (item) item.next = toId;
       }
       toast("Switch 输出 → " + to.title);
+    } else if (from.type === "choice" && portId === "choice-timeout") {
+      if (to.type !== "scene") {
+        toast("超时去向请选择场景节点");
+        return;
+      }
+      from.choice.timeoutNext = toId;
+      delete from.choice.defaultOptionId;
+    } else if (from.type === "choice" && portId?.startsWith("option-")) {
+      const option = from.choice?.options?.[Number(portId.slice(7))];
+      if (option) option.target = toId;
     } else if (from.type === "choice") {
       if (!from.choice) from.choice = { prompt: "选择……", timeout: 0, options: [] };
       const empty = from.choice.options.find((opt) => !opt.target);
@@ -2396,10 +2421,11 @@
     return '<div class="choice-style-box"><label><input type="checkbox" data-choice-timer="timerEnabled"' +
       (enabled ? ' checked' : '') + '> 限时选择</label>' + (enabled ?
       '<div class="field"><label>等待秒数（0–60）</label><input class="input" type="number" min="0" max="60" step="0.1" data-choice-timer="timeout" value="' +
-      (Number(choice.timeout) || 0) + '"></div><div class="field"><label>超时选项</label><select class="select" data-choice-timer="defaultOptionId">' +
-      '<option value="">自动 · 优先选择较早收束的分支</option>' + options.map((option) =>
-        '<option value="' + esc(option.id) + '"' + (choice.defaultOptionId === option.id ? ' selected' : '') + '>' + esc(option.text || "选项") + '</option>').join("") +
-      '</select></div>' + [["timerTrack", "进度条底图"], ["timerFill", "进度填充图"]].map(([key, label]) =>
+      (Number(choice.timeout) || 0) + '"></div><div class="field"><label>超时去向</label><select class="select" data-choice-timer="timeoutNext">' +
+      '<option value="">请选择场景</option>' + P.nodes.filter((target) => target.type === "scene").map((target) =>
+        '<option value="' + esc(target.id) + '"' + ((choice.timeoutNext ?? choice.options?.find((option) => option.id === choice.defaultOptionId)?.target) === target.id ? ' selected' : '') +
+        '>' + esc(target.title?.trim() || "未命名场景") + '</option>').join("") +
+      '</select><small>选择场景后启用倒计时</small></div>' + [["timerTrack", "进度条底图"], ["timerFill", "进度填充图"]].map(([key, label]) =>
         '<div class="field"><label>' + label + '</label><input type="file" accept="image/png,image/webp,image/jpeg" data-choice-timer="' + key + '">' +
         (choice[key] ? '<label><input type="checkbox" data-choice-timer="clear-' + key + '"> 移除图片</label>' : '') + '</div>').join("") : '') + '</div>';
   }
@@ -2408,7 +2434,7 @@
     if (!options.length) return "";
     const previewClip = interactionPreviewClip(node);
     const poster = previewClip?.poster;
-    return '<div class="qte-editor-stage"><div class="qte-preview choice-position-preview" data-qte-preview' + interactionPreviewRatio(previewClip) + '>' +
+    return '<div class="qte-editor-stage"><div class="qte-preview choice-position-preview" data-qte-preview>' +
       (poster ? '<img src="' + esc(poster) + '" alt="">' : '') + options.map((option, index) => {
         const x = option.position?.x ?? 50;
         const y = option.position?.y ?? (92 - (options.length - index) * Math.min(8, 65 / options.length));
@@ -2430,7 +2456,7 @@
       '<details class="insp-section" open><summary>选项 <span>' + options.length + "</span>" +
       '<button class="mini-btn" data-act="add-option">＋ 添加</button></summary>' +
       '<div class="field"><label>提示语</label><input class="input" data-field="choice-prompt" value="' + esc(node.choice ? node.choice.prompt : "") + '"></div>' +
-      choicePositionPreview(node, options) + interactionSound(node.choice || {}) + choiceTimerSection(node, options) +
+      choicePositionPreview(node, options) + interactionSound(node.choice || {}) + choiceTimerSection(node) +
       '<details class="choice-style-box" data-qte-advanced="choiceStyle"' + qteAdvancedOpen("choiceStyle") + '><summary>按钮布局与样式</summary>' +
       '<div class="field-row"><div class="field"><label>位置</label><select class="select" data-choice-style="layout">' +
       ["bottom", "center", "top", "custom"].map((value) => '<option value="' + value + '"' + (style.layout === value ? " selected" : "") + ">" + ({ bottom: "底部（默认）", center: "居中", top: "顶部", custom: "自定义" }[value]) + "</option>").join("") +
@@ -3120,10 +3146,12 @@
       if (key === "timerEnabled") {
         if (t.checked && node.choice.timerEnabled == null && !node.choice.timeout) node.choice.timeout = 5;
         node.choice.timerEnabled = t.checked;
+        if (t.checked && node.choice.timeoutNext == null && !node.choice.defaultOptionId) node.choice.timeoutNext = "";
       } else if (key === "timeout") {
         node.choice.timeout = Math.min(60, Math.max(0, Number(t.value) || 0));
-      } else if (key === "defaultOptionId") {
-        node.choice.defaultOptionId = t.value || null;
+      } else if (key === "timeoutNext") {
+        node.choice.timeoutNext = t.value || "";
+        delete node.choice.defaultOptionId;
       } else if (key.startsWith("clear-")) {
         delete node.choice[key.slice(6)];
       } else {
@@ -3134,6 +3162,7 @@
         node.choice[key] = image;
       }
       markDirty();
+      renderCanvas();
       renderInspector();
       return;
     }
@@ -4041,6 +4070,7 @@
         (n.cases || []).forEach((item) => {
           if (item.next === node.id) item.next = null;
         });
+        if (n.choice?.timeoutNext === node.id) n.choice.timeoutNext = "";
         ((n.choice && n.choice.options) || []).forEach((opt) => {
           if (opt.target === node.id) opt.target = null;
         });

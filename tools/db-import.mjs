@@ -349,6 +349,7 @@ async function main() {
 
       const interaction = node.type === "qte" ? { qte: node.qte || {} } : node.choice ? {
         timerEnabled: node.choice.timerEnabled,
+        timeoutNext: node.choice.timeoutNext,
         timerTrack: node.choice.timerTrack,
         timerFill: node.choice.timerFill,
         sound: node.choice.sound,

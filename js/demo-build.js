@@ -291,7 +291,7 @@
       if (out.type === "choice") {
         const choice = node.choice || {};
         out.choiceAt = Math.min(2.2, Math.max(0.8, out.duration * 0.18));
-        out.prompt = choice.prompt && choice.prompt !== "选择……" ? choice.prompt : "选择";
+        out.prompt = choice.prompt !== "选择……" ? (choice.prompt || "").trim() : "";
         out.options = (choice.options || []).map((option) => {
           const item = { id: option.id, text: option.text || "选项", next: option.target || null, hint: option.hint || "" };
           if (option.position) item.position = option.position;
@@ -303,7 +303,10 @@
         });
         out.timeout = Math.max(0, Math.min(60, Number(choice.timeout) || 0));
         out.timerEnabled = choice.timerEnabled ?? out.timeout > 0;
-        out.defaultOptionId = choice.defaultOptionId || null;
+        const timeoutNext = choice.timeoutNext ?? choice.options?.find((option) => option.id === choice.defaultOptionId)?.target;
+        out.timeoutNext = sourceNodes.some((target) => target.id === timeoutNext && target.type === "scene") ? timeoutNext : "";
+        if (choice.timeoutNext == null && !out.timeoutNext) out.defaultOptionId = choice.defaultOptionId || null;
+        if (choice.timeoutNext != null && !out.timeoutNext) out.timerEnabled = false;
         out.timerTrack = choice.timerTrack || "";
         out.timerFill = choice.timerFill || "";
         out.sound = choice.sound || "";

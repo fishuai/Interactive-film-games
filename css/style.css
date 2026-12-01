@@ -2079,3 +2079,32 @@ input[type="range"]::-moz-range-thumb {
 .journal-unlock { position: absolute; z-index: 65; display: inline-flex; align-items: center; gap: 7px; max-width: 76cqw; padding: 7px 10px; border: 1px solid #ad9160; border-radius: 6px; color: #fff1c7; background: #292318eb; font-size: 15px; pointer-events: none; }
 .journal-unlock img { width: 30px; height: 30px; object-fit: cover; border-radius: 3px; }
 .journal-unlock b { min-width: 0; overflow-wrap: anywhere; }
+.choice-layer .choice-list { gap: 8px; }
+.choice-layer .choice-text { line-height: 1.35; }
+.screen-menu .nav-item:focus-visible, .choice-card:focus-visible, .interaction-track:focus-visible { outline: 2px solid #a4ddff; outline-offset: 3px; }
+
+.choice-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 2; pointer-events: none; background: #101923; }
+.choice-layer.has-positioned-options .choice-panel { background: transparent; border-color: transparent; box-shadow: none; backdrop-filter: none; animation: none; pointer-events: none; }
+.choice-layer.has-positioned-options .choice-panel:has(.choice-timer[hidden]) { visibility: hidden; }
+.choice-layer .choice-list, .choice-layer.is-layout-bottom .choice-list { max-height: none; overflow: visible; }
+.choice-layer.is-layout-bottom .choice-panel { max-height: none; overflow: visible; }
+.choice-layer .choice-card { min-width: 0; overflow: visible; grid-template-columns: auto minmax(0, 1fr) auto; }
+.choice-layer .choice-card:hover:not(.is-locked) { transform: none; }
+.choice-layer :is(.choice-text, .choice-hint, .choice-lock) { white-space: normal; overflow-wrap: anywhere; }
+.choice-card:focus-visible { outline: 2px solid #edf5ff; outline-offset: 2px; }
+
+.choice-backdrop.is-portrait { object-fit: contain; }
+
+.screen-game .chapter-chip { display: none; }
+#app:not(.is-layout-preview) .game-pause:not(:hover):not(:focus-visible):not(:active) { opacity: 0 !important; }
+@media (hover: hover) {
+  #app button:not(.interaction-track):not(:disabled):not([aria-disabled="true"]):hover {
+    border-color: color-mix(in srgb, currentColor 28%, #101827) !important;
+    color: color-mix(in srgb, currentColor 65%, #fff) !important;
+  }
+}
+#app button:not(.interaction-track):not(:disabled):not([aria-disabled="true"]):active {
+  margin-block-start: 2px;
+  margin-block-end: -2px;
+  box-shadow: inset 0 2px 3px #0005 !important;
+}

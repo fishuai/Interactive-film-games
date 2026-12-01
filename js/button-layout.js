@@ -55,7 +55,7 @@
         const style = Object.hasOwn(layout, key) ? layout[key] : null;
         if (!style || !button.getClientRects().length) continue;
         const properties = ["width", "height", "maxWidth", "minWidth", "maxHeight", "minHeight", "opacity", "translate",
-          "backgroundImage", "backgroundSize", "backgroundPosition", "backgroundRepeat", "backgroundColor", "borderColor", "clipPath"];
+          "boxShadow", "backgroundImage", "backgroundSize", "backgroundPosition", "backgroundRepeat", "backgroundColor", "borderColor", "clipPath"];
         modified.set(button, Object.fromEntries(properties.map((name) => [name, button.style[name]])));
         const scale = frame.width / 390;
         if (Number.isFinite(style.width)) {
@@ -78,6 +78,9 @@
           button.style.borderColor = "transparent";
           button.style.clipPath = "none";
         }
+        if (/^#[a-f0-9]{6}$/i.test(style.frame || "")) button.style.borderColor = style.frame;
+        if (/^#[a-f0-9]{6}$/i.test(style.plate || "")) button.style.backgroundColor = style.plate;
+        if (/^#[a-f0-9]{6}$/i.test(style.shadow || "")) button.style.boxShadow = "0 4px 7px " + style.shadow;
         const rect = button.getBoundingClientRect();
         if (Number.isFinite(style.x) && Number.isFinite(style.y)) {
           const x = frame.left + Math.max(0, frame.width - rect.width) * bounded(style.x, 0, 0, 100) / 100;
@@ -91,6 +94,19 @@
       cancelAnimationFrame(pending);
       pending = requestAnimationFrame(update);
     }
+
+    function buttonSound(event, effect) {
+      const button = event.target.closest("button");
+      if (!button || button.matches(".interaction-track") || button.disabled || button.getAttribute("aria-disabled") === "true" ||
+          (effect !== "pressSound" && button.contains(event.relatedTarget))) return;
+      if (effect === "pressSound" && (!event.isPrimary || event.button !== 0)) return;
+      const entry = buttons().find((item) => item.button === button);
+      const sound = layout[entry?.key]?.[effect];
+      if (/^data:audio\/(mpeg|wav|ogg|mp4|webm);base64,/i.test(sound || "")) new Audio(sound).play().catch(() => {});
+    }
+    app.addEventListener("pointerover", (event) => buttonSound(event, "enterSound"));
+    app.addEventListener("pointerout", (event) => buttonSound(event, "leaveSound"));
+    app.addEventListener("pointerdown", (event) => buttonSound(event, "pressSound"));
 
     new MutationObserver(schedule).observe(app, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "class"] });
     new ResizeObserver(schedule).observe(app);
