@@ -2437,50 +2437,17 @@
 
   function openChapters() {
     if (pauseGameForModal()) ui.resumeAfterModal = true;
-    const localDemo = new URLSearchParams(window.location.search).get("local") === "1";
-    const rows = story.chapters
-      .map((chapter, i) => {
-        const snapshot = storage.getChapter(chapter.id);
-        const unlocked = localDemo || Boolean(snapshot) || chapter.id === "ch1";
-        return (
-          '<button class="chapter-row" type="button" data-chapter="' + esc(chapter.id) + '"' +
-          (unlocked ? "" : " disabled") + ">" +
-          '<span class="chapter-no">' + String(i + 1).padStart(2, "0") + "</span>" +
-          '<span class="chapter-body">' +
-          '<span class="chapter-title">' + esc(chapter.title) + "</span>" +
-          '<span class="chapter-desc">' + esc(chapter.desc || "") + "</span>" +
-          "</span>" +
-          '<span class="chapter-action">' +
-          (snapshot ? "读取章首 →" : unlocked ? "从此开始 →" : "尚未抵达") +
-          "</span></button>"
-        );
-      })
-      .join("");
+    const playable = story.chapters.filter((chapter) => Object.hasOwn(story.nodes, chapter.node));
     openModal({
-      kicker: "CHAPTERS",
       title: "章节选择",
-      sub: localDemo
-        ? "本地 Demo：全部章节可直接进入。"
-        : "每个章节保留第一次抵达时的状态；从章首开始会载入该状态。",
-      body: '<div class="chapter-list">' + rows + "</div>",
+      body: playable.length ? '<div class="chapter-list">' + playable.map((chapter) =>
+        '<button class="chapter-row" type="button" data-chapter="' + esc(chapter.id) + '">' +
+        '<span class="chapter-body"><span class="chapter-title">' + esc(chapter.title) + '</span></span>' +
+        '<span class="chapter-action">进入 →</span></button>').join("") + '</div>' : '<p>还没有可进入的章节</p>',
       onMount(body) {
-        $$("[data-chapter]", body).forEach((btn) => {
-          btn.addEventListener("click", () => {
-            const chapter = story.chapters.find((c) => c.id === btn.dataset.chapter);
-            if (!chapter) return;
-            const snapshot = storage.getChapter(chapter.id);
-            closeAllModals();
-            if (snapshot) {
-              loadSnapshot(snapshot);
-              return;
-            }
-            if (localDemo) {
-              const first = Object.values(story.nodes).find((node) => node.chapter === chapter.id);
-              startNew(first ? first.id : undefined);
-            } else {
-              startNew();
-            }
-          });
+        $$("[data-chapter]", body).forEach((button) => button.onclick = () => {
+          const chapter = playable.find((item) => item.id === button.dataset.chapter);
+          if (chapter) startNew(chapter.node);
         });
       },
     });

@@ -2022,9 +2022,11 @@ input[type="range"]::-moz-range-thumb {
 .screen-menu .title-block { padding: 4px 0; }
 .screen-menu .title-cn { font-size: clamp(32px, 10cqw, 56px); letter-spacing: 0; line-height: 1.12; }
 .screen-menu .title-sub { font-size: 15px; margin-top: 8px; }
-.screen-menu .menu-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.screen-menu .menu-nav { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
 .screen-menu .nav-item { display: grid; place-items: center; min-width: 0; min-height: 48px; padding: 8px 5px; border: 1px solid var(--line); border-radius: 10px; background: #101a1e; }
 .screen-menu .nav-item:is([data-action="continue"], [data-action="new"]) { grid-column: 1 / -1; min-height: 54px; }
+.screen-menu .nav-item { grid-column: span 2; }
+.screen-menu .nav-item:is([data-action="new"], [data-action="chapters"]) { grid-column: span 3; min-height: 54px; }
 .screen-menu .nav-item[data-action="new"] { background: #2d3d42; }
 .screen-menu .nav-label { font-size: 17px; letter-spacing: 0; }
 .screen-menu .nav-item::before { display: none; }

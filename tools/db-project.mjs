@@ -46,6 +46,9 @@ export async function loadProject(projectId) {
     );
     const runtimeField = (id) => /^money_[a-f0-9]{29}$/.test(id) ? "money" :
       /^affp_[a-f0-9]{29}$/.test(id) ? "affection" : id;
+    const chapterData = settings.CHAPTERS_JSON ? JSON.parse(settings.CHAPTERS_JSON) : {};
+    const chapters = chapterData.chapters || [];
+    if (!chapters.some((chapter) => chapter.id === "chapter_0")) chapters.unshift({ id: "chapter_0", title: "章节 0 · 测试", order: 0 });
     const optionRows = await query(
       connection,
       `SELECT O.* FROM FMV_FIELD_OPTIONS O
@@ -173,7 +176,7 @@ export async function loadProject(projectId) {
         ...(node.MONEY_DELTA ? { moneyDelta: Number(node.MONEY_DELTA) } : {}),
         code: node.NODE_CODE || node.TITLE || node.NODE_ID,
         title: node.TITLE || "",
-        chapter: null,
+        chapter: chapterData.assignment?.[node.NODE_ID] || "chapter_0",
         x: Number(node.POS_X) || 0,
         y: Number(node.POS_Y) || 0,
         w: node.WIDTH == null ? undefined : Number(node.WIDTH),
@@ -293,7 +296,7 @@ export async function loadProject(projectId) {
           ...(settings.BUTTON_LAYOUT_JSON ? { buttonLayout: JSON.parse(settings.BUTTON_LAYOUT_JSON) } : {}),
         },
       },
-      chapters: [],
+      chapters,
       fields: fieldRows.filter((field) => runtimeField(field.FIELD_ID) === field.FIELD_ID).map((field) => ({
         id: field.FIELD_ID,
         label: field.LABEL,

@@ -775,6 +775,39 @@ try {
   await startInteraction(interactionProject);
   await page.waitForSelector('.qte-paint-result[data-result="idle"]', { visible: true });
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
+  await page.setViewport({ width: 1440, height: 900 });
+  await openFreshEditor();
+  await page.waitForSelector('[data-chapter-frame="chapter_0"]');
+  await page.click('.canvas-toolbar [data-action="add-chapter"]');
+  await page.$eval("#chapter-name", input => { input.value = "第二章"; });
+  await page.click("#create-chapter");
+  await page.$eval(".tree-node[data-node=right]", button => button.click());
+  const secondChapter = await page.$eval('[data-node-chapter]', select =>
+    [...select.options].find(option => option.textContent === "第二章").value);
+  await page.select("[data-node-chapter]", secondChapter);
+  await page.$eval('[data-chapter-name="' + secondChapter + '"]', input => {
+    input.value = "第二章改名";
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await page.waitForFunction((id) => {
+    const project = JSON.parse(localStorage.getItem("fmv.editor.project.v1"));
+    return project.chapters.some(chapter => chapter.id === id && chapter.title === "第二章改名") &&
+      project.nodes.find(node => node.id === "right").chapter === id;
+  }, {}, secondChapter);
+  const overlap = await page.evaluate((id) => {
+    const first = document.querySelector('[data-chapter-frame="chapter"]');
+    const second = document.querySelector('[data-chapter-frame="' + id + '"]');
+    const previous = second.previousElementSibling;
+    return [second.style.top, previous.style.top, previous.style.height, second.offsetTop, previous.offsetTop, previous.offsetHeight];
+  }, secondChapter);
+  assert.ok(parseFloat(overlap[0]) >= parseFloat(overlap[1]) + parseFloat(overlap[2]), JSON.stringify(overlap));
+  await page.goto(new URL("?local=1&snapshot=1", base).href);
+  await page.waitForSelector("#screen-menu.is-active");
+  await page.click('#menu-nav [data-action="chapters"]');
+  await page.click('button[data-chapter="' + secondChapter + '"]');
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
+  assert.equal(await page.evaluate(() => window.__FMV__.story.nodes.select.options[1].next), "right");
+
   assert.deepEqual(errors, []);
   console.log("✓ 限时选项优先选择较早收束的分支或指定选项，手机手势与 QTE 超时分别触发成功与失败分支");
 } finally {

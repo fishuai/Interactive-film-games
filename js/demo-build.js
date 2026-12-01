@@ -81,7 +81,8 @@
     const p = project || {};
     const meta = p.meta || {};
     const settings = meta.settings || {};
-    const chapters = Array.isArray(p.chapters) ? p.chapters : [];
+    const chapters = Array.isArray(p.chapters) ? [...p.chapters] : [];
+    if (!chapters.some((chapter) => chapter.id === "chapter_0")) chapters.unshift({ id: "chapter_0", title: "章节 0 · 测试" });
     const sourceNodes = Array.isArray(p.nodes) ? p.nodes : [];
     const assets = Object.create(null);
     (p.assets || []).forEach((asset) => {
@@ -124,18 +125,16 @@
       qtesByScene.get(scene.id).push(qte);
     }
 
-    const firstNodeByChapter = Object.create(null);
-    sourceNodes.forEach((node) => {
-      const id = node.chapter || (chapters[0] && chapters[0].id) || "ch1";
-      if (!firstNodeByChapter[id]) firstNodeByChapter[id] = node.id;
-    });
-
+    const chapterOf = (node) => chapterMap[node.chapter] ? node.chapter : "chapter_0";
     const start =
       (settings.entry && sourceNodes.some((node) => node.id === settings.entry) && settings.entry) ||
       (sourceNodes[0] && sourceNodes[0].id) ||
       "";
-
-    const storyChapters = [];
+    const storyChapters = chapters.map((chapter) => {
+      const scenes = sourceNodes.filter((node) => node.type === "scene" && chapterOf(node) === chapter.id);
+      const entry = scenes.find((node) => node.id === start) || scenes[0];
+      return { id: chapter.id, title: chapter.title, desc: chapter.desc || "", node: entry?.id || null };
+    }).filter((chapter) => chapter.node);
 
     const nodes = Object.create(null);
     sourceNodes.forEach((node) => {
@@ -145,7 +144,7 @@
         if (node.falseNext) routes.push({ to: node.falseNext });
         nodes[node.id] = {
           type: "branch",
-          chapter: "",
+          chapter: chapterOf(node),
           next: routes,
         };
         return;
@@ -157,7 +156,7 @@
         if (node.defaultNext) routes.push({ to: node.defaultNext });
         nodes[node.id] = {
           type: "branch",
-          chapter: "",
+          chapter: chapterOf(node),
           next: routes,
         };
         return;
@@ -166,7 +165,7 @@
       if (node.type === "branch_end") {
         nodes[node.id] = {
           type: "branch_end",
-          chapter: "",
+          chapter: chapterOf(node),
           sceneTitle: node.code || node.title || "分支结局",
           returnTo: node.returnTo || null,
         };
@@ -182,7 +181,7 @@
         }
         nodes[node.id] = {
           type: "qte",
-          chapter: "",
+          chapter: chapterOf(node),
           sceneTitle: node.code || node.title || "QTE",
           qte,
           successNext: node.trueNext || null,
@@ -223,7 +222,7 @@
 
       const out = {
         type: node.type === "ending" ? "ending" : node.type === "choice" ? "choice" : "scene",
-        chapter: "",
+        chapter: chapterOf(node),
         sceneTitle: contentTitle,
         video: asset ? mediaPath(asset) : "",
         poster: asset && asset.poster && String(asset.poster).indexOf("data:") === 0 ? asset.poster : "",

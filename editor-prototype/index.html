@@ -66,6 +66,7 @@
         <div class="canvas-viewport" id="canvas-viewport">
           <div class="canvas-toolbar">
             <button class="canvas-btn wide primary" data-action="add-node">＋ 节点</button>
+            <button class="canvas-btn wide" data-action="add-chapter" type="button">＋ 章节</button>
             <button class="canvas-btn wide" data-action="quick-build" type="button">快速编排</button>
             <span class="toolbar-divider"></span>
             <button class="canvas-btn" data-action="zoom-out" title="缩小">−</button>
@@ -78,6 +79,7 @@
           </div>
 
           <div class="canvas-world" id="canvas-world">
+            <div class="chapter-layer" id="chapter-layer"></div>
             <svg class="edge-layer" id="edge-layer" width="2600" height="1600" aria-hidden="true"></svg>
             <div class="node-layer" id="node-layer"></div>
           </div>

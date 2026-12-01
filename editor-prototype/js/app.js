@@ -126,6 +126,7 @@
     }
     if (!loaded) loaded = local;
     P = loaded || createBlankProject();
+    arrangeChapters();
     activity.record("info", "打开工程", fromDatabase ? "Oracle" : loaded ? "浏览器快照" : "空白工程");
     normalizeLegacySceneDurations();
     await hydrateLocalAssets();
@@ -412,13 +413,24 @@
 
     const chapterLayer = $("#chapter-layer");
     if (chapterLayer) {
+      chapterLayer.addEventListener("change", (event) => {
+        const input = event.target;
+        const chapter = P.chapters.find((item) => item.id === input.dataset.chapterName);
+        if (!chapter) return;
+        chapter.title = input.value.trim() || chapter.title;
+        input.value = chapter.title;
+        markDirty();
+        renderTop();
+        renderInspector();
+      });
       chapterLayer.addEventListener("click", (e) => {
         const head = e.target.closest(".chapter-frame-head");
         const frame = head ? head.closest("[data-chapter-frame]") : null;
         if (!frame) return;
         e.stopPropagation();
         closeNodeMenu();
-        centerChapter(frame.dataset.chapterFrame);
+        state.activeChapter = frame.dataset.chapterFrame;
+        renderTop();
       });
     }
 
@@ -984,6 +996,7 @@
   }
 
   function renderAll() {
+    arrangeChapters();
     renderTop();
     renderSidebar();
     renderJournalPanel();
@@ -1131,32 +1144,49 @@
     return "未配置条件";
   }
 
+  function arrangeChapters() {
+    P.chapters ||= [];
+    if (!P.chapters.some((chapter) => chapter.id === "chapter_0")) {
+      P.chapters.unshift({ id: "chapter_0", title: "章节 0 · 测试", order: 0 });
+    }
+    const ids = new Set(P.chapters.map((chapter) => chapter.id));
+    P.nodes.forEach((node, index) => {
+      if (!ids.has(node.chapter)) node.chapter = "chapter_0";
+      if (!Number.isFinite(node.x)) node.x = 60 + (index % 4) * 280;
+      if (!Number.isFinite(node.y)) node.y = 80 + Math.floor(index / 4) * 230;
+    });
+    let bottom = null;
+    for (const chapter of P.chapters) {
+      const nodes = P.nodes.filter((node) => node.chapter === chapter.id);
+      if (!nodes.length) {
+        bottom = (bottom ?? -70) + 222;
+        continue;
+      }
+      const top = Math.min(...nodes.map((node) => node.y));
+      const shift = bottom == null ? 0 : Math.max(0, bottom + 100 - top);
+      if (shift) for (const node of nodes) node.y += shift;
+      bottom = Math.max(...nodes.map((node) => node.y)) + 220;
+    }
+  }
+
   function renderChapterFrames() {
     const layer = $("#chapter-layer");
     if (!layer) return;
-    layer.innerHTML = P.chapters
-      .map((chapter) => {
-        const nodes = P.nodes.filter((node) => node.chapter === chapter.id);
-        if (!nodes.length) {
-          if (chapter.id !== state.activeChapter) return "";
-          return (
-            '<div class="chapter-frame is-empty' + (chapter.id === state.activeChapter ? " is-active" : "") +
-            '" data-chapter-frame="' + esc(chapter.id) + '" style="left:40px;top:40px;width:340px;height:190px">' +
-            '<div class="chapter-frame-head"><span>CHAPTER</span><b>' + esc(chapter.title) + '</b><small>空章节</small></div></div>'
-          );
-        }
-        const minX = Math.min(...nodes.map((n) => n.x)) - 42;
-        const minY = Math.min(...nodes.map((n) => n.y)) - 70;
-        const maxX = Math.max(...nodes.map((n) => n.x + NODE_W)) + 42;
-        const maxY = Math.max(...nodes.map((n) => n.y + NODE_H)) + 42;
-        return (
-          '<div class="chapter-frame' + (chapter.id === state.activeChapter ? " is-active" : "") +
-          '" data-chapter-frame="' + esc(chapter.id) + '" style="left:' + minX + "px;top:" + minY + "px;width:" +
-          (maxX - minX) + "px;height:" + (maxY - minY) + 'px">' +
-          '<div class="chapter-frame-head"><span>CHAPTER</span><b>' + esc(chapter.title) + '</b><small>' + nodes.length + ' 节点</small></div></div>'
-        );
-      })
-      .join("");
+    const minX = Math.min(0, ...P.nodes.map((node) => node.x)) - 42;
+    const width = Math.max(480, ...P.nodes.map((node) => node.x + NODE_W + 42)) - minX;
+    let bottom = null;
+    layer.innerHTML = P.chapters.map((chapter, index) => {
+      const nodes = P.nodes.filter((node) => node.chapter === chapter.id);
+      const top = nodes.length ? Math.min(...nodes.map((node) => node.y)) - 72 : (bottom ?? -70) + 32;
+      const end = nodes.length ? Math.max(...nodes.map((node) => node.y)) + 220 : top + 190;
+      bottom = end;
+      return '<div class="chapter-frame' + (chapter.id === state.activeChapter ? " is-active" : "") +
+        '" data-chapter-frame="' + esc(chapter.id) + '" style="left:' + minX + 'px;top:' + top +
+        'px;width:' + width + 'px;height:' + (end - top) + 'px;--chapter-color:' +
+        ["#387cbb", "#9765ba", "#438f71", "#b78c43"][index % 4] + '">' +
+        '<label class="chapter-frame-head"><input class="input" aria-label="章节名称" data-chapter-name="' + esc(chapter.id) +
+        '" value="' + esc(chapter.title) + '"><small>' + nodes.length + ' 节点</small></label></div>';
+    }).join("");
   }
 
   function centerChapter(chapterId) {
@@ -1626,7 +1656,7 @@
 
   function createNodeAt(type, x, y) {
     const id = nextNodeId();
-    const chapter = null;
+    const chapter = state.activeChapter || "chapter_0";
     const node = {
       id,
       type,
@@ -1698,8 +1728,13 @@
     }
     if (drag.node) {
       drag.node.card.classList.remove("is-dragging");
-      if (drag.node.moved) markDirty();
+      const moved = drag.node.moved;
       drag.node = null;
+      if (moved) {
+        arrangeChapters();
+        markDirty();
+        renderCanvas();
+      }
     }
     if (drag.pan) {
       drag.pan = null;
@@ -1858,7 +1893,9 @@
       '<p class="insp-sub">' +
       (isLogic ? "逻辑节点" : isChoice ? ((node.choice && node.choice.options) || []).length + " 个选项" : "场景节点") + "</p>" +
       '<details class="insp-section" open><summary>内容</summary>' + content + "</details>" +
-      (isChoice ? choiceSection(node) : "") + (node.type === "qte" ? qteSection(node, allNodeOptions) : "") + logic + money + (node.type === "scene" ? affectionSection(node) : "") + outputs + branchEnd + ending +
+      '<div class="field"><label>所属章节<select class="select" data-node-chapter>' + P.chapters.map((chapter) =>
+        '<option value="' + esc(chapter.id) + '"' + (node.chapter === chapter.id ? " selected" : "") + '>' + esc(chapter.title) + '</option>').join("") +
+        '</select></label></div>' + (isChoice ? choiceSection(node) : "") + (node.type === "qte" ? qteSection(node, allNodeOptions) : "") + logic + money + (node.type === "scene" ? affectionSection(node) : "") + outputs + branchEnd + ending +
       "</div>";
   }
 
@@ -2856,6 +2893,17 @@
     const t = e.target;
     const node = selectedNode();
     if (!node) return;
+    if (t.hasAttribute("data-node-chapter") && P.chapters.some((chapter) => chapter.id === t.value)) {
+      node.chapter = t.value;
+      const peers = P.nodes.filter((item) => item !== node && item.chapter === node.chapter);
+      if (peers.length) node.y = Math.max(...peers.map((item) => item.y)) + 185;
+      state.activeChapter = node.chapter;
+      arrangeChapters();
+      markDirty();
+      renderAll();
+      centerNode(node.id, true);
+      return;
+    }
     if (t.dataset.journalTime != null || t.dataset.journalField === "title") {
       renderCanvas();
       renderJournalPanel();
@@ -3651,7 +3699,7 @@
       narrow: true,
       body:
         '<div class="field"><label>章节标题</label><input class="input" id="chapter-name" value="新章节"></div>' +
-        '<p class="save-hint" style="font-size:9px;color:var(--faint);line-height:1.7">创建后可以在左侧章节右侧的＋添加节点；节点的所属章节也可以随时修改。</p>',
+        '<p class="save-hint">在节点右侧配置栏可更改所属章节。</p>',
       footer:
         '<div class="modal-actions"><button class="ghost-btn" data-modal-close>取消</button>' +
         '<button class="build-btn" id="create-chapter" style="flex:0 0 auto">创建章节</button></div>',
@@ -3840,7 +3888,7 @@
     }
     const id = nextNodeId();
     const chapterId = null;
-    const finalChapter = null;
+    const finalChapter = state.newNodeChapter || state.activeChapter || "chapter_0";
     const base = {
       id,
       type,

@@ -144,12 +144,14 @@ body { overflow: hidden; }
   background: linear-gradient(180deg, rgba(55, 148, 255, 0.045), rgba(55, 148, 255, 0.008));
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.012);
 }
-.chapter-frame.is-active { border-color: rgba(55, 148, 255, 0.5); background: linear-gradient(180deg, rgba(55, 148, 255, 0.075), rgba(55, 148, 255, 0.012)); }
+.chapter-frame { background: color-mix(in srgb, var(--chapter-color, #387cbb) 14%, transparent); border-color: color-mix(in srgb, var(--chapter-color, #387cbb) 45%, transparent); }
+.chapter-frame.is-active { border-color: var(--chapter-color, #387cbb); }
+.chapter-frame-head .input { width: 180px; }
 .chapter-frame.is-empty { border-style: dashed; opacity: 0.65; }
 .chapter-frame-head {
   position: absolute;
   left: 10px;
-  top: -25px;
+  top: 8px;
   display: flex;
   align-items: baseline;
   gap: 8px;
