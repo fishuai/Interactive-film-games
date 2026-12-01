@@ -606,7 +606,7 @@
       const qte = event ? this.story.nodes[event.id] : this.node;
       if (!this.choiceOpen || qte?.type !== "qte" || this.paused) return;
       const source = qte.qte?.sources?.[sourceIndex];
-      const next = outcome === "overcharge" ? qte.qte?.charge?.overNext : outcome === "timeout" ? qte.qte?.paint?.timeoutNext :
+      const next = outcome === "overcharge" ? qte.qte?.charge?.overNext : outcome === "timeout" ? (qte.qte?.gesture === "paint" ? qte.qte.paint?.timeoutNext : qte.qte?.timeoutNext || qte.failureNext) :
         outcome === "idle" ? qte.qte?.paint?.idleNext :
         success ? (source ? source.next : qte.successNext) : qte.failureNext;
       if (event) {
@@ -624,7 +624,7 @@
         this.playNode(next);
       } else {
         this.finishedNode = true;
-        this.emit("error", { message: "请将 QTE 绑定到场景或连接后续场景" });
+        this.emit("error", { message: "请将互动节点绑定到场景或连接后续场景" });
       }
     }
 
@@ -684,6 +684,7 @@
           if (node.qte?.failOnMiss || Number(node.qte?.timeout) > 0) {
             remaining = Math.max(remaining, visit(node.failureNext, currentFlags));
           }
+          if (Number(node.qte?.timeout) > 0) remaining = Math.max(remaining, visit(node.qte?.timeoutNext, currentFlags));
           if (node.qte?.gesture === "charge") remaining = Math.max(remaining, visit(node.failureNext, currentFlags), visit(node.qte.charge?.overNext, currentFlags));
           if (node.qte?.gesture === "paint") {
             remaining = Math.max(remaining, visit(node.qte.paint?.timeoutNext, currentFlags));
@@ -707,6 +708,7 @@
             const sources = qte.qte?.gesture === "drag" ? qte.qte.sources : null;
             const outcomes = sources?.length ? sources.map((source) => source.next) : [qte.successNext];
             if (qte.qte?.failOnMiss || Number(qte.qte?.timeout) > 0) outcomes.push(qte.failureNext);
+            if (Number(qte.qte?.timeout) > 0) outcomes.push(qte.qte?.timeoutNext);
             if (qte.qte?.gesture === "charge") outcomes.push(qte.failureNext, qte.qte.charge?.overNext);
             if (qte.qte?.gesture === "paint") {
               outcomes.push(qte.qte.paint?.timeoutNext);

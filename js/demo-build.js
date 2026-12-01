@@ -231,7 +231,7 @@
         nodes[node.id] = {
           type: "qte",
           chapter: chapterOf(node),
-          sceneTitle: node.code || node.title || "QTE",
+          sceneTitle: node.title?.trim() || "互动节点",
           qte,
           successNext: node.trueNext || null,
           failureNext: node.falseNext || null,
@@ -397,27 +397,55 @@
     return "window.FMV_STORY = " + JSON.stringify(story, null, 2).replace(/<\//g, "<\\/") + ";\n";
   }
 
+  function interactionLayout(config = {}) {
+    const track = (config.gesture === "rail" ? config.rail : config.track) || {};
+    const length = Number(track.length ?? 62);
+    const angle = Number(track.angle ?? (config.gesture === "rail" ? -90 : 0));
+    const range = Number(track.range ?? 24);
+    const start = Math.max(0, Math.min(100 - range, Number(track.center ?? 55) - range / 2));
+    const x = Number(config.x ?? 65);
+    const y = Number(config.y ?? 68);
+    const size = Number(config.size ?? 22);
+    const targets = config.targets?.length ? config.targets : [{ x, y, delay: 0 }];
+    return {
+      targets, start, range,
+      timingButtonStyle: "left:" + Number(track.tapX ?? 73) + "%;top:" + Number(track.tapY ?? 80) +
+        "%;width:" + Number(track.tapSize ?? 16) + "%",
+      speed: Number(track.speed ?? 65),
+      trackStyle: "left:" + x + "%;top:" + y + "%;width:" + length + "%;--track-angle:" + angle +
+        "deg;--track-thickness:" + Number(track.thickness ?? (config.gesture === "rail" ? 32 : 24)) +
+        "px;--range-left:" + start + "%;--range-width:" + range + "%",
+      circleStyle: (target) => "left:" + Number(target.x) + "%;top:" + Number(target.y) + "%;width:" + size + "%",
+      trackContent: config.gesture === "rail"
+        ? '<span class="interaction-remaining"></span><span class="interaction-knob"></span>'
+        : '<span class="interaction-window"></span><span class="interaction-needle"></span>',
+    };
+  }
+
   function chargeMeter(config = {}) {
     const number = (key, fallback, min, max) => {
       const value = Number(config[key] ?? fallback);
       return Math.min(max, Math.max(min, Number.isFinite(value) ? value : fallback));
     };
     const scale = number("scale", 2, 0.4, 15);
-    const yellow = number("yellow", 0.65, 0.1, scale - 0.2);
-    const red = number("red", 1.25, yellow + 0.1, scale - 0.1);
+    const legacyYellow = number("yellow", 0.65, 0.1, scale - 0.2);
+    const legacyRed = number("red", 1.25, legacyYellow + 0.1, scale - 0.1);
+    const yellowPercent = number("yellowPercent", legacyYellow / scale * 100, 1, 98);
+    const redPercent = number("redPercent", legacyRed / scale * 100, yellowPercent + 1, 99);
+    const yellow = scale * (yellowPercent / 100);
+    const red = scale * (redPercent / 100);
     const color = (key, fallback) => /^#[a-f0-9]{6}$/i.test(config[key] || "") ? config[key] : fallback;
-    const style = [
-      "left:" + number("x", 50, 0, 100) + "%",
-      "top:" + number("y", 52, 0, 100) + "%",
+    const trackStyle = [
       "--charge-width:" + number("width", 64, 20, 96) + "%",
       "--charge-height:" + number("height", 14, 6, 36) + "px",
-      "--charge-yellow:" + yellow / scale * 100 + "%",
-      "--charge-red:" + red / scale * 100 + "%",
+      "--charge-yellow:" + yellowPercent + "%",
+      "--charge-red:" + redPercent + "%",
       "--charge-low:" + color("yellowColor", "#f4cb58"),
-      "--charge-good:" + color("yellowColor", "#f4cb58"),
+      "--charge-good:" + color("green", "#61d990"),
       "--charge-high:" + color("redColor", "#f36b73"),
     ].join(";");
-    return { scale, yellow, red, style, variant: config.variant === "flat" ? "flat" : "rounded" };
+    const style = "left:" + number("x", 50, 0, 100) + "%;top:" + number("y", 52, 0, 100) + "%;--charge-angle:" + number("angle", 0, 0, 360) + "deg;" + trackStyle;
+    return { scale, yellow, red, yellowPercent, redPercent, style, trackStyle, variant: config.variant === "flat" ? "flat" : "rounded" };
   }
 
   function paintSurface(canvas, options = {}) {
@@ -437,6 +465,7 @@
     let covered = 0;
     let area = 0;
     let ready = !options.mask;
+    const pending = [];
     const brush = width * limit(options.brush, 12, 2, 50) / 200;
     const variation = limit(options.variation, 25, 0, 75) / 100;
     const color = /^#[a-f0-9]{6}$/i.test(options.color || "") ? options.color : "#df446e";
@@ -453,6 +482,7 @@
       img.src = value;
     };
     const refreshMask = () => {
+      area = 0;
       const pixels = region.getImageData(0, 0, width, height).data;
       for (let row = 0; row < rows; row++) for (let col = 0; col < columns; col++) {
         const px = Math.min(width - 1, col * 4 + 2);
@@ -461,18 +491,16 @@
         eligible[index] = pixels[(py * width + px) * 4 + 3] >= 48 ? 1 : 0;
         area += eligible[index];
       }
-      ready = true;
     };
     const fillRegion = () => {
       const x = options.restricted ? width * limit(options.x, 15, 0, 95) / 100 : 0;
       const y = options.restricted ? height * limit(options.y, 20, 0, 95) / 100 : 0;
       const w = options.restricted ? width * limit(options.w, 70, 5, 100) / 100 : width;
       const h = options.restricted ? height * limit(options.h, 60, 5, 100) / 100 : height;
+      region.clearRect(0, 0, width, height);
       region.fillRect(x, y, w, h);
       refreshMask();
     };
-    if (options.mask) loadImage(options.mask, (image) => { region.drawImage(image, 0, 0, width, height); refreshMask(); }, fillRegion);
-    else fillRegion();
 
     let brushImage;
     let brushPixels;
@@ -509,13 +537,11 @@
         }
       }
     }
-    return {
-      point(event) {
-        const bounds = canvas.getBoundingClientRect();
-        return { x: (event.clientX - bounds.left) * width / bounds.width, y: (event.clientY - bounds.top) * height / bounds.height };
-      },
-      draw(from, to) {
-        if (!ready) return;
+    function draw(from, to) {
+        if (!ready) {
+          if (pending.length < 256) pending.push([from, to]);
+          return;
+        }
         const count = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / Math.max(1, brush * 0.27)));
         for (let i = 1; i <= count; i++) {
           stamp(from.x + (to.x - from.x) * i / count, from.y + (to.y - from.y) * i / count,
@@ -525,7 +551,31 @@
         ctx.globalCompositeOperation = "destination-in";
         ctx.drawImage(mask, 0, 0);
         ctx.restore();
+    }
+
+    function prepare(image) {
+      if (image) {
+        region.drawImage(image, 0, 0, width, height);
+        refreshMask();
+      }
+      if (!area) {
+        if (options.mask) options.onMaskFallback?.(image ? "empty" : "unreadable");
+        fillRegion();
+      }
+      ready = true;
+      for (const [from, to] of pending) draw(from, to);
+      pending.length = 0;
+    }
+    if (options.mask) loadImage(options.mask, prepare, () => prepare());
+    else prepare();
+
+    return {
+      isReady: () => ready,
+      point(event) {
+        const bounds = canvas.getBoundingClientRect();
+        return { x: (event.clientX - bounds.left) * width / bounds.width, y: (event.clientY - bounds.top) * height / bounds.height };
       },
+      draw,
       tick(dt) {
         if (!fade) return;
         ctx.save();
@@ -541,6 +591,7 @@
   return {
     paintSurface,
     chargeMeter,
+    interactionLayout,
     buildStory,
     releaseProject,
     restoreChapterAssignments,

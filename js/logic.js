@@ -151,7 +151,7 @@
 
   function allNextTargets(node) {
 
-    if (node.type === "qte") return [node.successNext, node.failureNext, node.qte?.paint?.timeoutNext, node.qte?.paint?.idleNext, node.qte?.charge?.overNext, ...(node.qte?.sources || []).map((source) => source.next)].filter(Boolean);
+    if (node.type === "qte") return [node.successNext, node.failureNext, node.qte?.timeoutNext, node.qte?.paint?.timeoutNext, node.qte?.paint?.idleNext, node.qte?.charge?.overNext, ...(node.qte?.sources || []).map((source) => source.next)].filter(Boolean);
     const out = (node.interactions || []).map((item) => item.id);
     if (!node) return out;
     if (typeof node.next === "string") out.push(node.next);

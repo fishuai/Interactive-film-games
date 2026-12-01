@@ -658,7 +658,7 @@
   }
 
   function storyNodeTargets(node) {
-    if (node.type === "qte") return [node.successNext, node.failureNext, node.qte?.paint?.timeoutNext, node.qte?.paint?.idleNext, node.qte?.charge?.overNext, ...(node.qte?.sources || []).map((source) => source.next)].filter(Boolean);
+    if (node.type === "qte") return [node.successNext, node.failureNext, node.qte?.timeoutNext, node.qte?.paint?.timeoutNext, node.qte?.paint?.idleNext, node.qte?.charge?.overNext, ...(node.qte?.sources || []).map((source) => source.next)].filter(Boolean);
     const targets = (node.interactions || []).map((item) => item.id);
     if (typeof node.next === "string") targets.push(node.next);
     else if (node.next?.to) targets.push(node.next.to);
@@ -838,7 +838,7 @@
   function storyPointsTo(node, targetId) {
     if (!node || !targetId) return false;
     return node.next === targetId ||
-      node.interactions?.some((item) => item.id === targetId) || node.successNext === targetId || node.failureNext === targetId || node.qte?.charge?.overNext === targetId || node.qte?.paint?.timeoutNext === targetId || node.qte?.paint?.idleNext === targetId || node.qte?.sources?.some((source) => source.next === targetId) ||
+      node.interactions?.some((item) => item.id === targetId) || node.successNext === targetId || node.failureNext === targetId || node.qte?.charge?.overNext === targetId || node.qte?.timeoutNext === targetId || node.qte?.paint?.timeoutNext === targetId || node.qte?.paint?.idleNext === targetId || node.qte?.sources?.some((source) => source.next === targetId) ||
       node.trueNext === targetId ||
       node.falseNext === targetId ||
       node.defaultNext === targetId ||
@@ -1218,7 +1218,13 @@
     el.qteDrop.hidden = true;
     layer.hidden = false;
 
-    const surface = window.FMVDemoBuild.paintSurface(canvas, settings);
+    const nodeId = engine.activeSceneQte?.id || engine.state.nodeId;
+    const surface = window.FMVDemoBuild.paintSurface(canvas, {
+      ...settings,
+      onMaskFallback(reason) {
+        if (overlay.isConnected) activity.record("warn", "涂抹区域图无效，采用默认区域", nodeId + " · " + reason);
+      },
+    });
     const goal = bounded(settings.coverage, 65, 1, 100);
     const failure = bounded(settings.failureCoverage, 15, 0, goal);
     const idleLimit = bounded(settings.idleTimeout, 0, 0, 60);
@@ -1226,7 +1232,7 @@
     let attempted = false;
     let marker = null;
     let markerTime = bounded(settings.markerTime, 2, 0, 60);
-    if (markerTime && (settings.markerImage || settings.markerText)) {
+    if (markerTime && (settings.markerImage || settings.markerText?.trim())) {
       marker = document.createElement("div");
       marker.className = "qte-paint-marker";
       marker.style.left = bounded(settings.markerX, 50, 0, 100) + "%";
@@ -1238,7 +1244,7 @@
         image.alt = "";
         marker.appendChild(image);
       }
-      marker.append(document.createTextNode(settings.markerText || ""));
+      marker.append(document.createTextNode(settings.markerText?.trim() || ""));
       overlay.appendChild(marker);
     }
     let remaining = bounded(config.timeout, 8, 1, 60);
@@ -1255,14 +1261,11 @@
       if (complete !== null) return;
       complete = outcome;
       pointer = null;
+      activity.record("info", "涂抹结束", nodeId + " · " + outcome + " · " + Math.floor(progress()) + "%");
       const animation = settings.animation || "pulse";
       resultLeft = animation === "none" ? 0 : bounded(settings.resultTime, 0.65, 0, 5);
       if (!resultLeft) return;
       result.hidden = false;
-      result.textContent = {
-        success: settings.successText ?? "完成", failure: settings.failureText ?? "覆盖不足",
-        timeout: settings.timeoutText ?? "时间到", idle: settings.idleText ?? "无操作",
-      }[outcome];
       result.dataset.result = outcome;
       result.animate([{ opacity: 0, scale: animation === "pulse" ? 0.75 : 1 },
         { opacity: 1, scale: 1, offset: 0.3 }, { opacity: 1, scale: 1 }], { duration: resultLeft * 1000, fill: "forwards" });
@@ -1295,7 +1298,7 @@
       last = now;
       if (active()) {
         if (background?.paused && !background.error) background.play().catch(() => {});
-        if (complete === null) {
+        if (complete === null && surface.isReady()) {
           remaining = Math.max(0, remaining - dt);
           surface.tick(dt);
           inactivity += dt;
@@ -1307,7 +1310,7 @@
             const coverage = progress();
             settle(coverage >= goal ? "success" : attempted && coverage < failure ? "failure" : "timeout");
           } else if (idleLimit && inactivity >= idleLimit) settle("idle");
-        } else {
+        } else if (complete !== null) {
           resultLeft -= dt;
           if (resultLeft <= 0) {
             engine.resolveQte(complete === "success", undefined, complete);
@@ -1331,6 +1334,149 @@
     raf = requestAnimationFrame(tick);
   }
 
+  function onModernInteraction(config) {
+    const layer = el.qteLayer;
+    const layout = window.FMVDemoBuild.interactionLayout(config);
+    const tap = config.gesture === "tap";
+    const rail = config.gesture === "rail";
+    const timeout = (Number(config.timeout) || 0) * 1000;
+    let elapsed = 0;
+    let last = performance.now();
+    let outcome;
+    let feedbackEnd;
+    let progress = 0;
+    let pointer;
+    let hitCount = 0;
+    const active = () => !engine.paused && !modalStack.length && !document.hidden;
+    el.qteTarget.hidden = true;
+    el.qteDrop.hidden = true;
+    layer.classList.add("is-strict");
+    layer.hidden = false;
+    const insert = (className, style, label, content) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = className;
+      button.dataset.qteGenerated = "";
+      button.style.cssText = style;
+      button.setAttribute("aria-label", label);
+      button.innerHTML = content;
+      layer.append(button);
+      return button;
+    };
+    const finish = (result, element) => {
+      if (outcome) return;
+      outcome = result;
+      const hold = rail && result === "success" ? Number(config.rail?.successHold ?? 0.22) : 0.22;
+      feedbackEnd = elapsed + Math.max(0, Math.min(60, Number.isFinite(hold) ? hold : 0.22)) * 1000;
+      layer.dataset.interactionOutcome = result;
+      if (element) element.dataset.result = result;
+      if (result === "timeout") {
+        layer.querySelectorAll(".interaction-circle:not([data-result]):not([hidden]), .interaction-track")
+          .forEach((target) => { target.dataset.result = result; });
+      }
+    };
+    const circles = tap ? layout.targets.map((target, index) => {
+      const button = insert("qte-target interaction-circle", layout.circleStyle(target),
+        "点击目标 " + (index + 1), "<i hidden></i><span></span>");
+      button.hidden = target.delay > 0;
+      button.onpointerdown = () => {
+        if (active() && !outcome) button.dataset.pressed = "";
+      };
+      button.onpointerleave = button.onpointercancel = button.onpointerup = () => { delete button.dataset.pressed; };
+      button.onclick = () => {
+        if (!active() || outcome || button.dataset.result) return;
+        playInteractionSound(config.sound);
+        button.dataset.result = "success";
+        if (++hitCount === layout.targets.length) finish("success", button);
+      };
+      return button;
+    }) : [];
+    let track;
+    if (tap) {
+      layer.onpointerdown = (event) => {
+        const pending = circles.filter((button) => !button.hidden && !button.dataset.result);
+        if (active() && event.isPrimary && event.button === 0 && config.failOnMiss !== false &&
+            pending.length && !circles.some((button) => button.contains(event.target))) finish("failure", pending[0]);
+      };
+    } else {
+      track = insert("interaction-track " + (rail ? "interaction-rail" : "interaction-timing"),
+        layout.trackStyle, rail ? "沿轨道拖动" : "停止游标", layout.trackContent);
+      if (!rail) {
+        track.tabIndex = -1;
+        track.setAttribute("aria-hidden", "true");
+        const target = insert("qte-target interaction-circle timing-target", layout.timingButtonStyle,
+          "在游标抵达得分区时点击", "");
+        target.onclick = () => {
+          if (!active() || outcome) return;
+          playInteractionSound(config.sound);
+          const result = progress >= layout.start && progress <= layout.start + layout.range ? "success" : "failure";
+          target.dataset.result = result;
+          finish(result, track);
+        };
+      } else {
+        track.onclick = (event) => {
+          if (!active() || outcome || event.detail !== 0) return;
+          playInteractionSound(config.sound);
+          finish("success", track);
+        };
+      }
+      if (rail) {
+        const knob = track.querySelector(".interaction-knob");
+        layer.onpointerdown = (event) => {
+          if (!active() || outcome || !event.isPrimary || event.button !== 0 || pointer) return;
+          const bounds = knob.getBoundingClientRect();
+          const hitRadius = Math.max(22, knob.offsetWidth / 2);
+          if (Math.hypot(event.clientX - bounds.left - bounds.width / 2, event.clientY - bounds.top - bounds.height / 2) > hitRadius) return;
+          const angle = parseFloat(track.style.getPropertyValue("--track-angle")) * Math.PI / 180;
+          pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: Math.cos(angle), dy: Math.sin(angle) };
+          layer.setPointerCapture(event.pointerId);
+          playInteractionSound(config.sound);
+        };
+        layer.onpointermove = (event) => {
+          if (!active() || outcome || pointer?.id !== event.pointerId) return;
+          const distance = (event.clientX - pointer.x) * pointer.dx + (event.clientY - pointer.y) * pointer.dy;
+          progress = Math.max(0, Math.min(100, 100 * distance / track.offsetWidth));
+          track.style.setProperty("--interaction-progress", progress + "%");
+          if (progress >= 97) finish("success", track);
+        };
+        layer.onpointerup = layer.onpointercancel = (event) => {
+          if (pointer?.id !== event.pointerId) return;
+          pointer = null;
+          if (outcome) return;
+          progress = 0;
+          track.style.setProperty("--interaction-progress", "0%");
+        };
+      }
+    }
+    const frame = (now) => {
+      if (active()) elapsed += now - last;
+      last = now;
+      if (outcome && elapsed >= feedbackEnd && active()) {
+        engine.resolveQte(outcome === "success", undefined, outcome);
+        return;
+      }
+      if (!outcome) {
+        if (timeout && elapsed >= timeout) finish("timeout");
+        if (tap) circles.forEach((button, index) => {
+          const delay = Number(layout.targets[index].delay || 0) * 1000;
+          button.hidden = elapsed < delay;
+          const ring = button.querySelector("i");
+          const age = elapsed - delay - 110;
+          ring.hidden = age < 0 || !!button.dataset.result;
+          const duration = timeout ? Math.max(1, timeout - delay - 110) : 650;
+          ring.style.transform = "scale(" + (1 + 0.55 * Math.max(0, 1 - age / duration)) + ")";
+        });
+        if (track && !rail) {
+          const travel = (elapsed * layout.speed / 1000) % 200;
+          progress = travel <= 100 ? travel : 200 - travel;
+          track.style.setProperty("--interaction-progress", progress + "%");
+        }
+      }
+      ui.choiceRaf = requestAnimationFrame(frame);
+    };
+    ui.choiceRaf = requestAnimationFrame(frame);
+  }
+
   function onQte(config) {
     hideChoice();
     if (config.gesture === "paint") {
@@ -1338,6 +1484,10 @@
       return;
     }
     const layer = el.qteLayer;
+    if (["tap", "timing", "rail"].includes(config.gesture || "tap")) {
+      onModernInteraction({ gesture: "tap", ...config });
+      return;
+    }
     const button = el.qteTarget;
     const gestureLabels = { tap: "单击", repeat: "连点", hold: "长按", charge: "按住蓄力，松手结算", drag: "拖到目标" };
     const gesture = Object.hasOwn(gestureLabels, config.gesture) ? config.gesture : "tap";
@@ -1348,11 +1498,15 @@
     button.style.top = clamp(config.y ?? 68, size * layer.parentElement.clientWidth / layer.parentElement.clientHeight / 2) + "%";
     const gestureLabel = gestureLabels[gesture];
     const label = typeof config.text === "string" ? config.text.trim() : "";
-    button.querySelector("span").textContent = label;
+    button.querySelector("span").textContent = "";
     button.setAttribute("aria-label", label ? label + "，" + gestureLabel : gestureLabel);
     layer.classList.toggle("is-strict", Boolean(config.failOnMiss));
     layer.hidden = false;
     const charge = gesture === "charge" ? window.FMVDemoBuild.chargeMeter(config.charge) : null;
+    button.classList.toggle("interaction-circle", Boolean(charge));
+    button.classList.toggle("charge-target", Boolean(charge));
+    const shake = charge && !matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? Math.min(14, Math.max(0, Number(config.charge?.shake) || 0)) : 0;
     let meter;
     let needle;
     if (charge) {
@@ -1382,7 +1536,7 @@
       element.dataset.qteIndex = index;
       element.style.left = target.x + "%";
       element.style.top = target.y + "%";
-      element.querySelector("span").textContent = target.label;
+      element.querySelector("span").textContent = "";
       element.setAttribute("aria-label", target.label);
       return element;
     });
@@ -1411,6 +1565,7 @@
         for (const ring of rings) for (const animation of ring.getAnimations()) animation.pause();
       }
       playInteractionSound(config.sound);
+      if (charge) button.dataset.result = "success";
       start = { x: event.clientX, y: event.clientY, id: event.pointerId, held: 0, element: pressed };
       pressed.setPointerCapture(event.pointerId);
     };
@@ -1446,7 +1601,7 @@
         : gesture === "tap" && distance < 18;
       if (correct || config.failOnMiss) engine.resolveQte(correct, Number(pressed.dataset.qteIndex));
     };
-    layer.onpointercancel = () => { if (start) start.element.style.translate = ""; start = null; };
+    layer.onpointercancel = () => { if (start) start.element.style.translate = ""; delete button.dataset.result; start = null; };
     button.onclick = (event) => {
       if (event.detail === 0 && gesture === "tap" && active()) {
         playInteractionSound(config.sound);
@@ -1463,7 +1618,7 @@
     }
     let left = Math.max(0, Math.min(60, Number(config.timeout) || 0)) * 1000;
     if (!left) {
-      for (const ring of rings) ring.animate([{ transform: "scale(1.5)" }, { transform: "scale(1)" }], { duration: 450 });
+      if (!charge) for (const ring of rings) ring.animate([{ transform: "scale(1.5)" }, { transform: "scale(1)" }], { duration: 450 });
       if (gesture !== "hold" && !charge) return;
     }
     const total = left;
@@ -1483,11 +1638,15 @@
       if (charge) {
         const percent = Math.min(100, (start?.held || 0) / (charge.scale * 1000) * 100);
         needle.style.left = percent + "%";
+        if (shake) {
+          const amplitude = shake * percent / 100;
+          meter.style.translate = (Math.sin(now / 13) * amplitude) + "px " + (Math.cos(now / 17) * amplitude * 0.4) + "px";
+        }
         meter.setAttribute("aria-valuenow", String(Math.round(percent)));
       }
       if (gesture === "hold") button.style.setProperty("--qte-progress", (100 * (start?.held || 0) / holdTime) + "%");
       last = now;
-      if (total) for (const ring of rings) ring.style.transform = "scale(" + (1 + 0.5 * left / total) + ")";
+      if (total && !charge) for (const ring of rings) ring.style.transform = "scale(" + (1 + 0.5 * left / total) + ")";
       if (total && !countdownStopped && left === 0 && active()) engine.resolveQte(false);
       else ui.choiceRaf = requestAnimationFrame(frame);
     };
@@ -1500,6 +1659,9 @@
     el.qteLayer.hidden = true;
     el.qteLayer.onpointerdown = el.qteLayer.onpointermove = el.qteLayer.onpointerup = el.qteLayer.onpointercancel = null;
     el.qteLayer.querySelectorAll("[data-qte-generated]").forEach((element) => element.remove());
+    el.qteTarget.hidden = false;
+    delete el.qteTarget.dataset.result;
+    delete el.qteLayer.dataset.interactionOutcome;
     el.qteTarget.style.translate = "";
     el.qteTarget.style.removeProperty("--qte-progress");
     cancelAnimationFrame(ui.choiceRaf);

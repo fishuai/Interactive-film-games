@@ -329,7 +329,20 @@ try {
   await page.$eval('[data-side-action="add-node"]', button => button.click());
   await page.$eval('[data-add-type="qte"]', button => button.click());
   await page.waitForSelector("[data-qte-preview]", { visible: true });
-  await page.select('[data-qte="gesture"]', "repeat");
+  assert.deepEqual(await page.$$eval('[data-qte="gesture"] option', items => items.map(item => item.value)),
+    ["tap", "charge", "timing", "paint", "rail"]);
+  await page.click('[data-act="add-interaction-target"]');
+  assert.equal(await page.$$eval('[data-interaction-coordinate="delay"]', items => items.length), 2);
+  await page.click('[data-act="reset-interaction-targets"]');
+  await page.select('[data-qte="gesture"]', "timing");
+  assert.ok(await page.$('[data-interaction-track="range"]'));
+  await page.select('[data-qte="gesture"]', "rail");
+  assert.ok(await page.$(".qte-preview .interaction-knob"));
+  const selectLegacyGesture = async (mode) => {
+    await page.$eval('[data-qte="gesture"]', (select, value) => select.add(new Option(value, value)), mode);
+    await page.select('[data-qte="gesture"]', mode);
+  };
+  await selectLegacyGesture("repeat");
   await page.select('[data-field="trueNext"]', "right");
   await page.select('[data-field="falseNext"]', "left");
   await page.waitForFunction(() =>
@@ -360,7 +373,7 @@ try {
   assert.equal(await page.$eval('[data-field="trueNext"]', input => input.value), "right");
   assert.equal(await page.$eval('[data-field="falseNext"]', input => input.value), "left");
 
-  await page.select('[data-qte="gesture"]', "drag");
+  await selectLegacyGesture("drag");
   for (const [handle, coordinate] of [["1", '[data-qte-source="1"][data-source-field="x"]'], ["drop", '[data-qte="dropX"]']]) {
     const marker = await page.$('[data-qte-preview-handle="' + handle + '"]');
     await marker.scrollIntoView();
@@ -383,13 +396,37 @@ try {
   assert.equal(await page.$$eval('[data-charge-track] input[type="range"]', items => items.length), 2);
   await page.click('[data-charge-track] [data-phase="pass"]');
   assert.equal(await page.$eval('[data-qte-charge="green"]', input => input.value), "#61d990");
+  await page.$eval('[data-qte-charge="green"]', input => {
+    input.value = "#227744";
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const track = await page.$eval("[data-charge-track]", element => {
+    const rect = element.getBoundingClientRect();
+    const parent = element.parentElement.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    return {
+      aligned: Math.abs(rect.left - parent.left) < 1 && Math.abs(rect.right - parent.right) < 1,
+      pass: style.getPropertyValue("--charge-good").trim(),
+      low: style.getPropertyValue("--charge-low").trim(),
+    };
+  });
+  assert.deepEqual(track, { aligned: true, pass: "#227744", low: "#f4cb58" });
   await page.click('[data-charge-track] [data-phase="high"]');
   await page.select('[data-qte-charge="overNext"]', "left");
-  await page.$eval('[data-qte-charge="yellow"]', slider => {
-    slider.value = "0.8";
+  await page.$eval('[data-qte-charge="yellowPercent"]', slider => {
+    slider.value = "40";
     slider.dispatchEvent(new Event("input", { bubbles: true }));
+    slider.dispatchEvent(new Event("change", { bubbles: true }));
   });
   assert.match(await page.$eval("[data-charge-summary]", output => output.textContent), /0.80/);
+  const redPercent = await page.$eval('[data-qte-charge="redPercent"]', slider => slider.value);
+  await page.$eval('[data-qte-charge="scale"]', input => {
+    input.value = "4";
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  assert.equal(await page.$eval('[data-qte-charge="yellowPercent"]', slider => slider.value), "40");
+  assert.equal(await page.$eval('[data-qte-charge="redPercent"]', slider => slider.value), redPercent);
+  assert.match(await page.$eval("[data-charge-summary]", output => output.textContent), /1.60/);
 
   await page.select('[data-qte="gesture"]', "paint");
   assert.equal(await page.$eval('[data-qte-advanced="paint"]', details => details.open), false);
@@ -428,6 +465,10 @@ try {
   await page.waitForSelector('[data-act="clear-interaction-sound"]');
   await page.waitForFunction(() => JSON.parse(localStorage.getItem("fmv.editor.project.v1")).nodes
     .find(node => node.id === "select")?.choice.sound?.startsWith("data:audio/wav;base64,"));
+  assert.equal(await page.$$eval('.node-card[data-node="select"] [data-port^="option-"]', ports => ports.length), 2);
+  assert.ok(await page.$('.node-card[data-node="select"] [data-port="choice-timeout"]'));
+  await page.select('[data-choice-timer="timeoutNext"]', "right");
+  assert.ok(await page.$$eval("#edge-layer .edge-label text", items => items.some(item => item.textContent === "超时")));
   const playtestUrl = await page.evaluate(() => {
     const originalOpen = window.open;
     let target;
@@ -465,6 +506,8 @@ try {
 
   await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
   async function startInteraction(snapshot) {
+    snapshot = structuredClone(snapshot);
+    for (const node of snapshot.nodes) node.chapter ||= snapshot.chapters[0].id;
     const preload = await page.evaluateOnNewDocument(project => {
       localStorage.clear();
       localStorage.setItem("fmv.editor.project.v1", JSON.stringify(project));
@@ -503,20 +546,38 @@ try {
   await startInteraction(earlyEnding);
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
   await page.evaluate(() => window.__FMV__.engine().finishNode());
-  await page.waitForSelector("#qte-target", { visible: true });
+  await page.waitForSelector(".interaction-circle[data-qte-generated]", { visible: true });
   await page.evaluate(() => window.__FMV__.engine().resolveQte(true));
   await page.waitForSelector("#deadend-root", { visible: true });
+
+  const manualTimeout = structuredClone(interactionProject);
+  const manualChoice = manualTimeout.nodes.find(node => node.id === "select").choice;
+  manualChoice.timeoutNext = "failed";
+  manualChoice.timeout = 1.2;
+  manualChoice.options[0].position = { x: 35, y: 65 };
+  await startInteraction(manualTimeout);
+  const positionedButton = await page.waitForSelector(".choice-list.is-positioned .choice-card", { visible: true });
+  assert.deepEqual(await positionedButton.evaluate(button => [button.style.left, button.style.top]), ["35%", "65%"]);
+  assert.equal(await positionedButton.evaluate(button => button === document.activeElement), false);
+  assert.equal(await page.$(".choice-eyebrow"), null);
+  await page.tap("[data-game-pause]");
+  await page.waitForSelector('[data-pause="resume"]', { visible: true });
+  const pausedTimer = await page.$eval("#timer-fill", fill => fill.style.clipPath);
+  await new Promise(resolve => setTimeout(resolve, 1350));
+  assert.equal(await page.$eval("#timer-fill", fill => fill.style.clipPath), pausedTimer);
+  await page.tap('[data-pause="resume"]');
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "failed");
 
   choice.defaultOptionId = "long";
   choice.timeout = 0;
   await startInteraction(interactionProject);
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "left");
   await page.evaluate(() => window.__FMV__.engine().finishNode());
-  await page.waitForSelector("#qte-target", { visible: true });
-  assert.equal(await page.$eval("#qte-target span", label => label.textContent), "");
-  const target = await page.$("#qte-target");
+  await page.waitForSelector(".interaction-circle[data-qte-generated]", { visible: true });
+  assert.equal(await page.$eval(".interaction-circle[data-qte-generated] span", label => label.textContent), "");
+  const target = await page.$(".interaction-circle[data-qte-generated]");
   const box = await target.boundingBox();
-  assert.equal(await page.$eval("#qte-target i", ring => ring.hidden), false);
+  await page.waitForSelector(".interaction-circle[data-qte-generated] i:not([hidden])");
   await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
 
@@ -623,8 +684,8 @@ try {
   await startInteraction(embeddedQte);
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "start");
   await page.evaluate(() => window.__FMV__.engine().finishNode());
-  await page.waitForSelector("#qte-target", { visible: true });
-  assert.equal(await page.$eval("#qte-target span", item => item.textContent), "第一段互动");
+  await page.waitForSelector(".interaction-circle[data-qte-generated]", { visible: true });
+  assert.equal(await page.$eval(".interaction-circle[data-qte-generated] span", item => item.textContent), "");
   const firstQte = await page.evaluate(() => {
     const engine = window.__FMV__.engine();
     return { id: engine.state.nodeId, time: engine.localTime(), active: engine.activeSceneQte?.id };
@@ -634,9 +695,10 @@ try {
     const engine = window.__FMV__.engine();
     return engine.state.nodeId === "start" && engine.sceneQteNext === "left";
   });
-  await page.waitForFunction(() => document.querySelector("#qte-target span").textContent === "第二段互动");
+  await page.waitForFunction(() => window.__FMV__.engine().activeSceneQte?.id === "second-in-scene");
   assert.equal(await page.evaluate(() => window.__FMV__.engine().localTime()), 0.38);
-  await page.tap("#qte-target");
+  await page.tap(".interaction-circle[data-qte-generated]");
+  await page.waitForFunction(() => !window.__FMV__.engine().activeSceneQte);
   const savedScene = await page.evaluate(() => window.__FMV__.engine().snapshot());
   assert.equal(savedScene.nodeId, "start");
   assert.equal(Object.hasOwn(savedScene, "sceneQteNext"), false);
@@ -669,21 +731,9 @@ try {
   await page.waitForSelector(".affection-heart", { visible: true });
   assert.equal(await page.$eval(".affection-heart", heart => heart.textContent), "♥测试角色");
   assert.equal(await page.$eval(".affection-heart", heart => heart.getAnimations()[0].effect.getTiming().duration), 1800);
-  await page.waitForFunction(() => document.querySelector("[data-journal-count]").textContent === "1");
-  assert.deepEqual(await page.$eval(".journal-unlock", notice => [notice.style.left, notice.style.top]), ["65%", "30%"]);
-  await page.tap('[data-action="journal"]');
-  await page.waitForSelector(".journal-list-card img", { visible: true });
-  assert.equal(await page.$eval(".journal-list-card", card => card.textContent), "入场线索");
-  await page.tap(".journal-list-card");
-  await page.waitForSelector(".journal-detail figcaption", { visible: true });
-  assert.equal(await page.$eval(".journal-detail figcaption", caption => caption.textContent), "桌上的纸条");
-  assert.deepEqual(await page.$eval(".journal-detail img", img => [getComputedStyle(img).objectFit, getComputedStyle(img).opacity]), ["cover", "0.75"]);
-  assert.equal(await page.$eval(".journal-list-card b", title => getComputedStyle(title).fontSize), "24px");
-  assert.equal(await page.$eval(".journal-grid", grid => grid.closest(".modal").inert), true);
-  for (let i = 0; i < 2; i++) {
-    await page.tap(".modal-backdrop:not(.is-closing):last-child .modal-close");
-    await page.waitForSelector(".modal-backdrop.is-closing", { hidden: true });
-  }
+  await page.waitForFunction(() => window.__FMV__.engine()?.journalUnlocked.has("clue"));
+  assert.equal(await page.$eval('[data-action="journal"]', button => button.hidden), true);
+  assert.equal(await page.$(".journal-unlock"), null);
   const savedAffection = await page.evaluate(() => window.__FMV__.engine().snapshot());
   assert.deepEqual(savedAffection.journalUnlocked, ["clue"]);
   assert.equal(savedAffection.flags.aff_test, 5);
@@ -697,9 +747,50 @@ try {
   qte.qte.timeout = 0.5;
   qte.qte.text = "向右闪避";
   await startInteraction(interactionProject);
-  await page.waitForSelector("#qte-target", { visible: true });
-  assert.equal(await page.$eval("#qte-target span", label => label.textContent), "向右闪避");
+  await page.waitForSelector(".interaction-circle[data-qte-generated]", { visible: true });
+  assert.equal(await page.$eval(".interaction-circle[data-qte-generated] span", label => label.textContent), "");
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "failed");
+
+  qte.qte = { gesture: "tap", targets: [{ x: 35, y: 60, delay: 0 }, { x: 65, y: 73, delay: 0.2 }] };
+  await startInteraction(interactionProject);
+  const circles = ".interaction-circle[data-qte-generated]";
+  await page.waitForSelector(circles + ":not([hidden])", { visible: true });
+  await page.tap(circles + ":not([hidden])");
+  await page.waitForSelector(circles + '[data-result="success"]');
+  await page.waitForSelector(circles + ":not([hidden]):not([data-result])", { visible: true });
+  await page.tap(circles + ":not([hidden]):not([data-result])");
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
+
+  qte.qte = { gesture: "timing", track: { speed: 40, center: 25, range: 30 } };
+  await startInteraction(interactionProject);
+  await page.waitForFunction(() => {
+    const track = document.querySelector(".interaction-timing");
+    return parseFloat(track?.style.getPropertyValue("--interaction-progress")) >= 12;
+  });
+  await page.tap(".timing-target");
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
+
+  qte.qte = { gesture: "timing", timeout: 0.25, timeoutNext: "left" };
+  await startInteraction(interactionProject);
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "left");
+
+  qte.qte = { gesture: "rail", x: 50, y: 70, rail: { angle: -90, length: 46, successHold: 0.8 } };
+  await startInteraction(interactionProject);
+  const knob = await page.waitForSelector(".interaction-rail .interaction-knob", { visible: true });
+  const railBox = await knob.boundingBox();
+  const length = await page.$eval(".interaction-rail", track => track.offsetWidth);
+  const railX = railBox.x + railBox.width / 2;
+  const railY = railBox.y + railBox.height / 2;
+  await page.touchscreen.touchStart(railX, railY);
+  await page.touchscreen.touchMove(railX, railY - length * 0.5);
+  await page.waitForFunction(() => parseFloat(document.querySelector(".interaction-rail")?.style.getPropertyValue("--interaction-progress")) > 40);
+  await page.touchscreen.touchMove(railX, railY - length);
+  await page.touchscreen.touchEnd();
+  await page.waitForSelector('.interaction-rail[data-result="success"]');
+  await new Promise(resolve => setTimeout(resolve, 350));
+  assert.equal(await page.evaluate(() => window.__FMV__.engine().state.nodeId), "qte");
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
+
   for (const gesture of ["hold", "repeat", "drag"]) {
     qte.qte = { gesture, x: 62, y: 67, size: 22, holdSeconds: 0.65, timeout: 0.45, tapCount: 2, dropX: 35, dropY: 40 };
     await startInteraction(interactionProject);
@@ -757,12 +848,14 @@ try {
   await page.touchscreen.touchEnd();
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "failed");
   qte.qte = { gesture: "paint", timeout: 3, paint: {
-    restricted: true, x: 20, y: 20, w: 60, h: 50, brush: 30, variation: 0, fade: 0, coverage: 15,
+    mask: "data:image/png;base64,AAAA", restricted: true, x: 20, y: 20, w: 60, h: 50, brush: 30, variation: 0, fade: 0, coverage: 15,
     opacity: 70, color: "#cb3050", animation: "none",
   } };
   await startInteraction(interactionProject);
   const paintCanvas = await page.waitForSelector(".qte-paint canvas", { visible: true });
   const paintBox = await paintCanvas.boundingBox();
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("fmv.activity.demo.v1") || "[]")
+    .some(entry => entry.level === "warn" && entry.detail.endsWith("unreadable")));
   await page.touchscreen.tap(paintBox.x + 2, paintBox.y + 2);
   assert.equal(await paintCanvas.evaluate((canvas) => canvas.getContext("2d").getImageData(1, 1, 1, 1).data[3]), 0);
   await page.touchscreen.touchStart(paintBox.x + paintBox.width * .29, paintBox.y + paintBox.height * .42);
@@ -777,7 +870,7 @@ try {
   const failedPaint = await page.waitForSelector(".qte-paint canvas", { visible: true });
   await failedPaint.tap();
   await page.waitForSelector('.qte-paint-result[data-result="failure"]', { visible: true });
-  assert.equal(await page.$eval(".qte-paint-result", result => result.textContent), "颜料用完");
+  assert.equal(await page.$eval(".qte-paint-result", result => result.textContent), "");
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "failed");
 
   await startInteraction(interactionProject);
