@@ -2330,6 +2330,240 @@
     return state.qteAdvanced?.has(key) ? " open" : "";
   }
 
+  function openChargeWorkbench(node) {
+    const shared = window.FMVDemoBuild;
+    const draft = structuredClone(node.qte || {});
+    const charge = draft.charge ||= {};
+    const appearance = charge.appearance ||= {};
+    const clip = interactionPreviewClip(node);
+    const dialog = document.createElement("dialog");
+    dialog.className = "charge-workbench";
+    const numeric = (attrs, label, min, max, step = 1) => '<label>' + label +
+      '<input type="number" min="' + min + '" max="' + max + '" step="' + step + '" ' + attrs + '></label>';
+    const position = (group) => numeric('data-transform="' + group + '.x"', "横向 %", 0, 100, 0.1) +
+      numeric('data-transform="' + group + '.y"', "纵向 %", 0, 100, 0.1);
+    dialog.innerHTML = '<header><strong>长按蓄力</strong><button type="button" data-close>关闭</button></header>' +
+      '<div class="charge-workbench-body"><nav aria-label="组件属性">' +
+      [["geometry", "位置与大小"], ["meter", "蓄力条外观"], ["audio", "按钮音效"]].map(([key, label]) =>
+        '<button type="button" data-layer="' + key + '">' + label + '</button>').join("") +
+      '<div class="charge-layer-heading">图层</div>' + Object.entries(shared.chargeLayers).map(([key, layer]) => '<button type="button" data-layer="' + key + '">' +
+        layer.title + '</button>').join("") + '</nav><div class="charge-workbench-center">' +
+      '<div class="charge-workbench-stage" data-stage>' +
+      (clip?.poster ? '<img src="' + esc(clip.poster) + '" alt="">' : '') +
+      '<button type="button" class="charge-target" data-target aria-label="按住蓄力"><i></i></button>' +
+      '<div class="charge-preview-meter" data-meter><i></i></div></div>' +
+      '<label>蓄力进度 <input type="range" data-progress min="0" max="100" value="0"></label>' +
+      '<div class="charge-workbench-test"><label><input type="checkbox" data-test> 触控试玩</label><output></output></div></div>' +
+      '<aside><section data-charge-panel="geometry"><fieldset><legend>按钮</legend><div class="charge-field-grid">' + position("button") +
+      numeric('data-transform="button.size"', "直径 %", 10, 60, 0.1) + '</div></fieldset>' +
+      '<fieldset><legend>蓄力条</legend><div class="charge-field-grid">' + position("meter") +
+      numeric('data-transform="meter.width"', "长度 %", 20, 96) + numeric('data-transform="meter.height"', "厚度 px", 6, 36) +
+      rotationDial('data-transform="meter.angle"', charge.angle || 0) +
+      '</div></fieldset></section><fieldset data-charge-panel="meter" hidden><legend>蓄力条外观</legend>' +
+      numeric('data-transform="meter.shake"', "满蓄力抖动幅度 px", 0, 14, 0.5) +
+      numeric('data-transform="meter.shakeAcceleration"', "抖动加速度（0 为匀速增强）", 0, 3, 0.1) + '<label>边角<select data-transform="meter.variant"><option value="rounded">圆角</option><option value="flat">平直</option></select></label>' +
+      '<div class="charge-field-grid">' +
+      [["yellowColor", "不足"], ["green", "通过"], ["redColor", "过度"]].map(([key, label]) =>
+        '<label>' + label + '<input type="color" data-meter-color="' + key + '"></label>').join("") +
+      '</div></fieldset><fieldset data-charge-panel="audio" hidden><legend>按钮音效</legend>' +
+      [["hoverSound", "鼠标移入"], ["pressSound", "按下"]].map(([key, label]) => '<div><label>' + label +
+        '<input type="file" data-charge-sound="' + key + '" accept="audio/*"></label>' +
+        '<button type="button" data-audition="' + key + '">试听</button> <button type="button" data-clear-sound="' + key +
+        '">移除</button></div>').join("") + '</fieldset><fieldset data-charge-panel="layer" hidden><legend data-layer-title></legend><label><input type="checkbox" data-hidden> 隐藏图层</label>' +
+      '<label>颜色 <input type="color" data-color></label>' +
+      '<label>不透明度 <input type="range" min="0" max="100" data-opacity></label>' +
+      '<div data-image-fields><label>背板图片 <input type="file" accept="image/png,image/jpeg,image/webp" data-image></label>' +
+      '<button type="button" data-remove-image>移除图片</button><div data-image-transform>' +
+      '<label>适配<select data-image-value="fit"><option value="contain">保留比例</option><option value="cover">填满裁切</option><option value="stretch">自由拉伸</option></select></label>' +
+      '<div class="charge-field-grid">' +
+      numeric('data-image-value="width"', "宽度 %", 10, 300) + numeric('data-image-value="height"', "高度 %", 10, 300) +
+      numeric('data-image-value="x"', "横向偏移 %", -100, 100) + numeric('data-image-value="y"', "纵向偏移 %", -100, 100) +
+      '</div></div></div><div data-needle-fields class="charge-field-grid">' +
+      numeric('data-needle-value="width"', "游标宽度 px", 1, 24) +
+      numeric('data-needle-value="height"', "游标高度 %", 20, 240) +
+      numeric('data-needle-value="radius"', "圆角 px", 0, 20) + '</div>' +
+      '<button type="button" data-reset-layer>恢复本层默认</button></fieldset></aside></div>' +
+      '<footer><button type="button" data-save>应用到节点</button></footer>';
+    document.body.append(dialog);
+    const get = (selector) => dialog.querySelector(selector);
+    const target = get("[data-target]");
+    const meter = get("[data-meter]");
+    const progress = get("[data-progress]");
+    const output = get("output");
+    let selected = "geometry";
+    let pressedAt = null;
+    let raf;
+    const defaults = {
+      button: { x: 65, y: 68, size: 22 },
+      meter: { x: 50, y: 52, width: 64, height: 14, angle: 0, shake: 0, shakeAcceleration: 0, variant: "rounded" },
+      image: { x: 0, y: 0, width: 100, height: 100, fit: "contain" },
+      needle: { width: 3, height: 140, radius: 2 },
+    };
+    const groups = { button: draft, meter: charge };
+    const valueOf = (field) => field.type === "number"
+      ? Math.max(Number(field.min), Math.min(Number(field.max), Number(field.value))) : field.value;
+    const soundFor = (key) => charge[key] ?? (key === "pressSound" ? draft.sound : "");
+    const audition = (key) => { if (soundFor(key)) new Audio(soundFor(key)).play().catch(() => {}); };
+    function refreshGeometry() {
+      dialog.querySelectorAll("[data-transform]").forEach((field) => {
+        const [group, key] = field.dataset.transform.split(".");
+        field.value = groups[group][key] ?? defaults[group][key];
+        if (key === "angle") {
+          field.value = ((Number(field.value) % 360) + 360) % 360;
+          field.closest(".rotation-dial").style.setProperty("--angle", field.value + "deg");
+        }
+      });
+    }
+    function refreshSound() {
+      dialog.querySelectorAll("[data-audition], [data-clear-sound]").forEach((button) => {
+        button.disabled = !soundFor(button.dataset.audition || button.dataset.clearSound);
+      });
+    }
+    const clamp = (value) => Math.max(0, Math.min(100, Number(value) || 0));
+    const percent = () => Number(progress.value);
+    function paint() {
+      const model = shared.chargeMeter(charge);
+      target.style.cssText = "left:" + (draft.x ?? 65) + "%;top:" + (draft.y ?? 68) + "%;width:" + (draft.size ?? 22) + "%";
+      meter.classList.toggle("flat", model.variant === "flat");
+      meter.style.cssText = model.style;
+      meter.firstElementChild.style.left = percent() + "%";
+      shared.paintChargeAppearance(target, meter, appearance, percent(), pressedAt == null ? "idle" : "held");
+      shared.paintChargeShake(meter, charge, percent(), pressedAt == null ? 0 : performance.now() - pressedAt);
+      const result = percent() < model.yellowPercent ? "蓄力不足" : percent() < model.redPercent ? "蓄力通过" : "蓄力过度";
+      output.value = percent() + "% · " + result;
+    }
+    function select(key) {
+      selected = key;
+      const layer = shared.chargeLayers[key];
+      dialog.querySelectorAll("[data-charge-panel]").forEach((panel) => {
+        panel.hidden = panel.dataset.chargePanel !== (layer ? "layer" : key);
+      });
+      dialog.querySelectorAll("[data-layer]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.layer === key)));
+      get("aside").scrollTop = 0;
+      if (!layer) return;
+      const style = appearance[key] || {};
+      get("[data-layer-title]").textContent = layer.title;
+      get("[data-hidden]").checked = !!style.hidden;
+      get("[data-color]").value = style.color || layer.color;
+      get("[data-opacity]").value = style.opacity ?? 100;
+      get("[data-image-fields]").hidden = !layer.image;
+      get("[data-image-transform]").hidden = !style.image;
+      get("[data-remove-image]").disabled = !style.image;
+      get("[data-needle-fields]").hidden = key !== "needle";
+      dialog.querySelectorAll("[data-image-value]").forEach((field) => {
+        field.value = style.transform?.[field.dataset.imageValue] ?? defaults.image[field.dataset.imageValue];
+      });
+      dialog.querySelectorAll("[data-needle-value]").forEach((field) => {
+        field.value = style[field.dataset.needleValue] ?? defaults.needle[field.dataset.needleValue];
+      });
+    }
+    const update = (key, value) => {
+      (appearance[selected] ||= {})[key] = value;
+      paint();
+    };
+    dialog.querySelectorAll("[data-layer]").forEach((button) => button.onclick = () => select(button.dataset.layer));
+    get("[data-hidden]").onchange = (event) => update("hidden", event.target.checked);
+    get("[data-color]").oninput = (event) => update("color", event.target.value);
+    get("[data-opacity]").oninput = (event) => update("opacity", Number(event.target.value));
+    get("[data-reset-layer]").onclick = () => { delete appearance[selected]; select(selected); paint(); };
+    get("[data-remove-image]").onclick = () => { update("image", ""); select(selected); };
+    get("[data-image]").onchange = async (event) => {
+      const file = event.target.files[0];
+      if (!file) return;
+      const image = await imageFileToDataUrl(file, 900, 900);
+      if (image && dialog.open) { (appearance.plate ||= {}).image = image; select(selected); paint(); }
+    };
+    dialog.querySelectorAll("[data-transform]").forEach((field) => {
+      const [group, key] = field.dataset.transform.split(".");
+      const apply = () => {
+        if (field.value === "") return;
+        groups[group][key] = valueOf(field);
+        if (key === "angle") field.closest(".rotation-dial").style.setProperty("--angle", field.value + "deg");
+        paint();
+      };
+      field.addEventListener("input", apply);
+      if (key === "angle") field.addEventListener("change", apply);
+    });
+    dialog.addEventListener("pointerdown", startRotationDial);
+    dialog.querySelectorAll("[data-image-value], [data-needle-value]").forEach((field) => field.oninput = () => {
+      if (field.value === "") return;
+      if (field.dataset.imageValue) ((appearance.plate ||= {}).transform ||= {})[field.dataset.imageValue] = valueOf(field);
+      else (appearance.needle ||= {})[field.dataset.needleValue] = valueOf(field);
+      paint();
+    });
+    const colors = { yellowColor: "#f4cb58", green: "#61d990", redColor: "#f36b73" };
+    dialog.querySelectorAll("[data-meter-color]").forEach((field) => {
+      const key = field.dataset.meterColor;
+      field.value = charge[key] || colors[key];
+      field.oninput = () => { charge[key] = field.value; paint(); };
+    });
+    dialog.querySelectorAll("[data-charge-sound]").forEach((field) => field.onchange = () => {
+      const file = field.files[0];
+      if (!file || !/^audio\/(mpeg|wav|ogg|mp4|aac|webm|x-wav)$/.test(file.type)) return;
+      const reader = new FileReader();
+      reader.onload = () => { if (dialog.open) { charge[field.dataset.chargeSound] = reader.result; refreshSound(); } };
+      reader.readAsDataURL(file);
+      field.value = "";
+    });
+    dialog.querySelectorAll("[data-audition]").forEach((button) => button.onclick = () => audition(button.dataset.audition));
+    dialog.querySelectorAll("[data-clear-sound]").forEach((button) => button.onclick = () => {
+      charge[button.dataset.clearSound] = "";
+      refreshSound();
+    });
+    target.onpointerenter = (event) => { if (get("[data-test]").checked && event.pointerType === "mouse") audition("hoverSound"); };
+    progress.oninput = paint;
+    function dragOrTest(event, item, group) {
+      if (event.button !== 0) return;
+      const testing = get("[data-test]").checked;
+      if (testing && item !== target) return;
+      const bounds = get("[data-stage]").getBoundingClientRect();
+      const startX = parseFloat(item.style.left);
+      const startY = parseFloat(item.style.top);
+      item.setPointerCapture(event.pointerId);
+      if (testing) {
+        pressedAt = performance.now();
+        audition("pressSound");
+        progress.value = "0";
+        const tick = (now) => {
+          if (pressedAt === null) return;
+          progress.value = Math.round(clamp((now - pressedAt) / (shared.chargeMeter(charge).scale * 10)));
+          paint();
+          raf = requestAnimationFrame(tick);
+        };
+        raf = requestAnimationFrame(tick);
+      } else {
+        select("geometry");
+        item.onpointermove = (move) => {
+          group.x = Math.round(clamp(startX + 100 * (move.clientX - event.clientX) / bounds.width) * 10) / 10;
+          group.y = Math.round(clamp(startY + 100 * (move.clientY - event.clientY) / bounds.height) * 10) / 10;
+          refreshGeometry();
+          paint();
+        };
+      }
+      item.onlostpointercapture = () => {
+        item.onpointermove = null;
+        pressedAt = null;
+        cancelAnimationFrame(raf);
+        paint();
+      };
+    }
+    target.onpointerdown = (event) => dragOrTest(event, target, draft);
+    meter.onpointerdown = (event) => dragOrTest(event, meter, charge);
+    get("[data-close]").onclick = () => dialog.close();
+    get("[data-save]").onclick = () => {
+      Object.assign(node.qte, { x: draft.x, y: draft.y, size: draft.size, charge });
+      markDirty();
+      renderInspector();
+      dialog.close();
+    };
+    dialog.addEventListener("close", () => { cancelAnimationFrame(raf); dialog.remove(); }, { once: true });
+    refreshGeometry();
+    refreshSound();
+    select(selected);
+    paint();
+    dialog.showModal();
+  }
+
   function chargeSettingsSection(node, nodeOptions) {
     const config = node.qte?.charge || {};
     const meter = window.FMVDemoBuild.chargeMeter(config);
@@ -2354,18 +2588,9 @@
       slider("redPercent", meter.redPercent, "蓄力过度起点") + '</div>' +
       '<output data-charge-summary>' + fmt(meter.yellow, 2) + ' 秒通过 · ' + fmt(meter.red, 2) + ' 秒过度</output></div>' +
       number("scale", "满条秒数", meter.scale, 0.4, 15, 0.05) + '</div>' +
-      (selected ? '<div class="charge-result-row"><label>' + selected.label + '颜色<input type="color" data-qte-charge="' +
-        selected.color + '" value="' + esc(config[selected.color] || selected.fallback) + '"></label><label>片尾去向<select class="select"' +
+      (selected ? '<div class="charge-result-row"><label>' + selected.label + '后的去向<select class="select"' +
         (selected.field === "overNext" ? ' data-qte-charge="overNext"' : ' data-field="' + selected.field + '"') +
-        '>' + options(selected.next) + '</select></label></div>' : '<p class="qte-editor-hint">点击色段配置颜色和片尾去向</p>') +
-      '</fieldset>' +
-      '<details class="choice-style-box" data-charge-appearance data-qte-advanced="charge"' + qteAdvancedOpen("charge") + '><summary>指示条样式</summary>' +
-      rotationDial('data-qte-charge="angle"', config.angle || 0) +
-      number("shake", "最大抖动幅度（像素）", config.shake ?? 0, 0, 14, 0.5) +
-      '<label>外观<select class="select" data-qte-charge="variant"><option value="rounded">圆角</option><option value="flat"' +
-      (meter.variant === "flat" ? ' selected' : '') + '>平直</option></select></label>' +
-      '<div class="qte-editor-coordinates">' + number("width", "宽度 %", config.width ?? 64, 20, 96) +
-      number("height", "高度 px", config.height ?? 14, 6, 36) + '</div></details>';
+        '>' + options(selected.next) + '</select></label></div>' : '<p class="qte-editor-hint">点击区间设置片尾去向</p>') + '</fieldset>';
   }
 
   function rotationDial(attributes, angle) {
@@ -2457,6 +2682,7 @@
       '</select></label></div><div class="field"><label for="qte-gesture">互动模式</label><select id="qte-gesture" class="select" data-qte="gesture">' +
       Object.entries(gestures).map(([key, label]) =>
         '<option value="' + key + '"' + (qte.gesture === key ? ' selected' : '') + '>' + label + '</option>').join("") + '</select></div></div>' +
+(charge?'<button type="button" class="charge-workbench-entry" data-act="charge-workbench">编辑蓄力组件 <span aria-hidden="true">↗</span></button>' : '') +
       '<div class="qte-editor-stage"><div class="qte-preview" data-qte-preview title="点击画面设置热区位置"' + interactionPreviewRatio(previewClip) + '>' +
       (host && previewClip?.file ? '<video src="' + esc(previewClip.file) + '" data-scene-start="' + (painting && paint.backgroundId ? 0 : Number(host.in) || 0) + '" preload="auto" muted playsinline' + (poster ? ' poster="' + esc(poster) + '"' : '') + '></video>' : poster ? '<img src="' + esc(poster) + '" alt="">' : '') +
       (painting ? '<canvas data-paint-canvas aria-label="涂抹画布"></canvas>' +
@@ -2469,18 +2695,18 @@
       sources ? sources.map((source, index) => '<i class="qte-preview-source" data-qte-preview-handle="' + index + '" style="left:' + Number(source.x) + '%;top:' +
         Number(source.y) + '%;width:' + Number(qte.size) + '%">' + esc(source.label) + '</i>').join("") :
         '<i class="' + (charge ? "interaction-circle" : "") + '" style="left:' + Number(qte.x) + '%;top:' + Number(qte.y) + '%;width:' + Number(qte.size) + '%">' + (charge ? "" : esc(qte.text || "")) + '</i>') +
-      (charge ? '<div class="charge-preview-meter ' + charge.variant + '" data-charge-meter style="' + charge.style + '" title="拖动指示条调整位置"></div>' : '') +
+      (charge ? '<div class="charge-preview-meter ' + charge.variant + '" style="' + charge.style + '"></div>' : '') +
       (qte.gesture === "drag" ? '<i class="qte-preview-drop" data-qte-preview-handle="drop" style="left:' + Number(qte.dropX) + '%;top:' + Number(qte.dropY) + '%;width:' + Number(qte.size) + '%"></i>' : '') + '</div>' +
       (host ? '<label>触发时间 <output></output><input type="range" min="0" max="' + max + '" step="0.01" data-qte-time value="' + Math.min(max, qte.at ?? max) + '"></label>' : '') +
       (painting ? '<div class="field-row"><button type="button" class="mini-btn" data-act="paint-mode" data-mode="range" aria-pressed="' + (state.paintPreviewMode === "range") + '">绘制范围</button><button type="button" class="mini-btn" data-act="paint-mode" data-mode="trial" aria-pressed="' + (state.paintPreviewMode !== "range") + '">绘制试验</button>' + ((paint.mask || paint.restricted) ? '<button type="button" class="mini-btn" data-act="clear-paint-range">清除范围</button>' : '') + '</div><label>持续时间（秒）<input type="range" min="1" max="60" step="0.1" data-qte="timeout" value="' + (Number(qte.timeout) || 8) + '"> ' + fmt(qte.timeout || 8, 1) + ' 秒</label>' : '') +
-      '<p class="qte-editor-hint">' + (painting ? (paint.markerText?.trim() || paint.markerImage ? '可拖动提示标志' : '') : charge ? '拖动指示条 · 点击空白处移动按键' : sources ? '拖动虚线目标或实线落点' : tracked ? '拖动轨道调整位置' : tap ? '拖动圆圈调整目标位置' : '点击画面设置热区') + '</p></div>' +
+      '<p class="qte-editor-hint">' + (painting ? (paint.markerText?.trim() || paint.markerImage ? '可拖动提示标志' : '') : charge ? '' : sources ? '拖动虚线目标或实线落点' : tracked ? '拖动轨道调整位置' : tap ? '拖动圆圈调整目标位置' : '点击画面设置热区') + '</p></div>' +
       (paintFields?.marker || "") + (tap ? interactionTargetSettings(layout.targets) : "") + (tracked ? interactionTrackSettings(qte, number) : "") +
       (qte.gesture === "hold" ? number("holdSeconds", "按住秒数", 0.2, 30) : '') +
       (qte.gesture === "repeat" ? number("tapCount", "点击次数", 2, 30) : '') +
-      (!painting && !tracked ? '<details class="choice-style-box" data-qte-advanced="target"' + qteAdvancedOpen("target") + '><summary>按键与热区</summary>' : '') +
+      (!painting && !tracked && !charge ? '<details class="choice-style-box" data-qte-advanced="target"' + qteAdvancedOpen("target") + '><summary>按键与热区</summary>' : '') +
       (qte.gesture === "drag" ? '<div class="qte-editor-coordinates">' + number("dropX", "落点横向 %", 0, 100) + number("dropY", "落点纵向 %", 0, 100) + '</div>' : '') +
       (painting || tracked || tap || charge ? '' : '<div class="field"><label for="qte-text">无障碍标签</label><input id="qte-text" class="input" type="text" data-qte="text" placeholder="留空使用默认标签" value="' + esc(qte.text || "") + '"></div>') +
-      (painting || tracked ? '' : '<div class="qte-editor-coordinates">' +
+      (painting || tracked || charge ? '' : '<div class="qte-editor-coordinates">' +
       (sources || tap ? '' : number("x", "横向 %", 0, 100) + number("y", "纵向 %", 0, 100)) + number("size", "直径 %", 10, 60) + '</div></details>') +
       (sources ? '<fieldset><legend>拖放目标</legend>' + sources.map((source, index) => {
         const input = (key, name) => '<label>' + name + '<input class="input" data-qte-source="' + index + '" data-source-field="' + key +
@@ -2491,10 +2717,10 @@
           '<div class="qte-editor-coordinates">' + input("x", "横向 %") + input("y", "纵向 %") + '</div>' +
           '<select class="select" aria-label="目标完成后跳转"' + attrs + 'next">' + nodeOptions(source.next) + '</select></div>';
       }).join("") + '<button class="mini-btn" data-act="add-qte-source">＋ 添加目标</button></fieldset>' : '') +
-      (charge ? chargeSettingsSection(node, nodeOptions) : "") + '<fieldset><legend>' + (charge ? "计时与音效" : "触发结果") + '</legend>' + (paintFields?.results || "") + (painting ? "" : number("timeout", "等待秒数（0 为不限时）", 0, 60)) +
+      (charge ? chargeSettingsSection(node, nodeOptions) : "") + '<fieldset><legend>' + (charge ? "触发规则" : "触发结果") + '</legend>' + (paintFields?.results || "") + (painting ? "" : number("timeout", "等待秒数（0 为不限时）", 0, 60)) +
       (painting || tracked ? '' : '<label class="qte-editor-checkbox"><input type="checkbox" data-qte="failOnMiss"' + ((qte.failOnMiss ?? tap) ? ' checked' : '') + '> 操作错误时失败</label>') +
       ((tap || tracked) && qte.timeout > 0 ? '<label>超时后的片尾去向<select class="select" data-interaction-timeout>' + nodeOptions(qte.timeoutNext).replace("（未连接）", "沿用失败去向") + '</select></label>' : "") +
-      interactionSound(qte) + (sources || charge ? '' : '<div class="field"><label for="qte-success">成功后的片尾去向</label><select id="qte-success" class="select" data-field="trueNext">' + nodeOptions(node.trueNext).replace("（未连接）", "保留片尾走向") + '</select></div>') +
+      (charge ? "" : interactionSound(qte)) + (sources || charge ? '' : '<div class="field"><label for="qte-success">成功后的片尾去向</label><select id="qte-success" class="select" data-field="trueNext">' + nodeOptions(node.trueNext).replace("（未连接）", "保留片尾走向") + '</select></div>') +
       (charge ? '' : '<div class="field"><label for="qte-failure">失败后的片尾去向</label><select id="qte-failure" class="select" data-field="falseNext">' + nodeOptions(node.falseNext).replace("（未连接）", "保留片尾走向") + '</select></div>') + '</fieldset>' + (paintFields?.appearance || "") + '</details>';
   }
 
@@ -2703,7 +2929,7 @@
     const preview = e.target.closest("[data-qte-preview]");
     const qteNode = selectedNode();
     if (e.target.closest("[data-interaction-preview-target], [data-interaction-preview-track]")) return;
-    if (preview && qteNode?.type === "qte" && qteNode.qte?.gesture !== "paint") {
+    if (preview && qteNode?.type === "qte" && !["paint", "charge"].includes(qteNode.qte?.gesture)) {
       const box = preview.getBoundingClientRect();
       qteNode.qte = {
         ...qteNode.qte,
@@ -2739,6 +2965,10 @@
     if (!act) return;
     const action = act.dataset.act;
     const node = selectedNode();
+    if (action === "charge-workbench" && node?.qte?.gesture === "charge") {
+      openChargeWorkbench(node);
+      return;
+    }
     if (node?.type === "qte" && ["add-interaction-target", "remove-interaction-target", "reset-interaction-targets"].includes(action)) {
       const qte = node.qte;
       const targets = window.FMVDemoBuild.interactionLayout(qte).targets.map((target) => ({ ...target }));
@@ -2924,7 +3154,8 @@
       config[key] = meter[key];
       t.value = meter[key];
       $("[data-charge-track]").style.cssText = meter.trackStyle;
-      $("[data-charge-meter]").style.cssText = meter.style;
+      const preview = $("#inspector .charge-preview-meter");
+      if (preview) preview.style.cssText = meter.style;
       $("[data-charge-summary]").textContent = fmt(meter.yellow, 2) + " 秒通过 · " + fmt(meter.red, 2) + " 秒过度";
       markDirty();
       return;

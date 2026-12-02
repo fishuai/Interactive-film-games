@@ -422,6 +422,58 @@
     };
   }
 
+  const chargeLayers = {
+    plate: { title: "背板", color: "#252c4a", image: true },
+    frame: { title: "边框", color: "#d6e2f1" },
+    glow: { title: "光圈", color: "#94e7ff" },
+    shadow: { title: "阴影", color: "#030920" },
+    fill: { title: "蓄力填充", color: "#ffffff" },
+    needle: { title: "游标", color: "#ffffff" },
+  };
+
+  function paintChargeShake(meter, config, percent, heldMs) {
+    const maximum = Math.min(14, Math.max(0, Number(config?.shake) || 0));
+    const acceleration = Math.min(3, Math.max(0, Number(config?.shakeAcceleration) || 0));
+    const progress = Math.min(1, Math.max(0, percent / 100));
+    const amount = heldMs > 0 ? maximum * progress ** (1 + acceleration) : 0;
+    meter.style.setProperty("--charge-shake-x", (Math.sin(heldMs / 23) * amount).toFixed(2) + "px");
+    meter.style.setProperty("--charge-shake-y", (Math.sin(heldMs / 31) * amount * .45).toFixed(2) + "px");
+  }
+
+  function paintChargeAppearance(button, meter, appearance = {}, percent = 0, phase = "idle") {
+    for (const [key, definition] of Object.entries(chargeLayers)) {
+      const value = appearance[key] || {};
+      const color = /^#[0-9a-f]{6}$/i.test(value.color || "") ? value.color : definition.color;
+      const opacity = value.hidden ? 0 : Math.max(0, Math.min(100, Number(value.opacity ?? 100)));
+      const alpha = Math.round((Number.isFinite(opacity) ? opacity : 100) * 2.55);
+      const element = key === "fill" || key === "needle" ? meter : button;
+      element.style.setProperty("--charge-" + key, color + alpha.toString(16).padStart(2, "0"));
+    }
+    const image = appearance.plate?.image || "";
+    button.style.setProperty("--charge-plate-image", !appearance.plate?.hidden && /^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(image)
+      ? 'url("' + image + '")' : "none");
+    const fit = appearance.plate?.transform?.fit;
+    const dimensions = (element, settings, fields) => {
+      for (const [name, fallback, min, max, unit] of fields) {
+        const value = Number(settings?.[name] ?? fallback);
+        element.style.setProperty("--charge-" + unit + "-" + name,
+          Math.max(min, Math.min(max, Number.isFinite(value) ? value : fallback)) + (unit === "image" || name === "height" ? "%" : "px"));
+      }
+    };
+    dimensions(button, appearance.plate?.transform, [
+      ["x", 0, -100, 100, "image"], ["y", 0, -100, 100, "image"],
+      ["width", 100, 10, 300, "image"], ["height", 100, 10, 300, "image"],
+    ]);
+    dimensions(meter, appearance.needle, [
+      ["width", 3, 1, 24, "needle"], ["height", 140, 20, 240, "needle"], ["radius", 2, 0, 20, "needle"],
+    ]);
+    button.style.setProperty("--charge-image-fit", fit === "stretch" ? "100% 100%" : fit === "cover" ? "cover" : "contain");
+    button.dataset.chargePhase = phase;
+    button.style.setProperty("--charge-plate-held", appearance.plate?.hidden ? "transparent" :
+      "color-mix(in srgb, var(--charge-plate), #00becd 45%)");
+    meter.style.setProperty("--charge-fill-width", percent + "%");
+  }
+
   function chargeMeter(config = {}) {
     const number = (key, fallback, min, max) => {
       const value = Number(config[key] ?? fallback);
@@ -591,6 +643,9 @@
   return {
     paintSurface,
     chargeMeter,
+    chargeLayers,
+    paintChargeAppearance,
+    paintChargeShake,
     interactionLayout,
     buildStory,
     releaseProject,

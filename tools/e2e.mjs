@@ -395,11 +395,7 @@ try {
   await page.select('[data-qte="gesture"]', "charge");
   assert.equal(await page.$$eval('[data-charge-track] input[type="range"]', items => items.length), 2);
   await page.click('[data-charge-track] [data-phase="pass"]');
-  assert.equal(await page.$eval('[data-qte-charge="green"]', input => input.value), "#61d990");
-  await page.$eval('[data-qte-charge="green"]', input => {
-    input.value = "#227744";
-    input.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  assert.equal(await page.$('[data-qte-charge="green"]'), null);
   const track = await page.$eval("[data-charge-track]", element => {
     const rect = element.getBoundingClientRect();
     const parent = element.parentElement.getBoundingClientRect();
@@ -410,7 +406,7 @@ try {
       low: style.getPropertyValue("--charge-low").trim(),
     };
   });
-  assert.deepEqual(track, { aligned: true, pass: "#227744", low: "#f4cb58" });
+  assert.deepEqual(track, { aligned: true, pass: "#61d990", low: "#f4cb58" });
   await page.click('[data-charge-track] [data-phase="high"]');
   await page.select('[data-qte-charge="overNext"]', "left");
   await page.$eval('[data-qte-charge="yellowPercent"]', slider => {
@@ -427,6 +423,74 @@ try {
   assert.equal(await page.$eval('[data-qte-charge="yellowPercent"]', slider => slider.value), "40");
   assert.equal(await page.$eval('[data-qte-charge="redPercent"]', slider => slider.value), redPercent);
   assert.match(await page.$eval("[data-charge-summary]", output => output.textContent), /1.60/);
+  await page.click('[data-act="charge-workbench"]');
+  await page.waitForSelector(".charge-workbench[open]");
+  const chargeFrame = await page.$eval(".charge-workbench-stage", stage => {
+    const { width, height } = stage.getBoundingClientRect();
+    return { width, height };
+  });
+  assert.ok(chargeFrame.width > 0 && Math.abs(chargeFrame.height / chargeFrame.width - 19.5 / 9) < 0.015);
+
+  await page.click('.charge-workbench [data-layer="meter"]');
+  await page.waitForSelector('.charge-workbench [data-charge-panel="meter"]:not([hidden])');
+  await page.$eval('.charge-workbench [data-transform="meter.shakeAcceleration"]', input => {
+    input.value = "1.5";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.$eval('.charge-workbench [data-meter-color="green"]', input => {
+    input.value = "#227744";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.$eval('.charge-workbench [data-transform="meter.angle"]', input => {
+    input.value = "45";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  assert.equal(await page.$eval(".charge-workbench [data-meter]", meter => meter.style.getPropertyValue("--charge-angle")), "45deg");
+  await page.click('.charge-workbench [data-layer="plate"]');
+  await page.$eval(".charge-workbench [data-image]", async input => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 30;
+    canvas.height = 15;
+    canvas.getContext("2d").fillRect(0, 0, 30, 15);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve));
+    const files = new DataTransfer();
+    files.items.add(new File([blob], "plate.png", { type: "image/png" }));
+    input.files = files.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await page.waitForSelector(".charge-workbench [data-image-transform]", { visible: true });
+  await page.select('.charge-workbench [data-image-value="fit"]', "stretch");
+  await page.$eval('.charge-workbench [data-image-value="width"]', input => {
+    input.value = "140";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.click('.charge-workbench [data-layer="audio"]');
+  await page.$eval('.charge-workbench [data-charge-sound="pressSound"]', input => {
+    const files = new DataTransfer();
+    files.items.add(new File(["sound"], "press.wav", { type: "audio/wav" }));
+    input.files = files.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await page.waitForSelector('.charge-workbench [data-audition="pressSound"]:not([disabled])');
+
+  await page.click('.charge-workbench [data-layer="glow"]');
+  await page.$eval(".charge-workbench [data-color]", input => {
+    input.value = "#2060ff";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.$eval(".charge-workbench [data-progress]", slider => {
+    slider.value = "50";
+    slider.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  assert.match(await page.$eval(".charge-workbench output", output => output.value), /50%.*通过/);
+  await page.click(".charge-workbench [data-save]");
+  await page.waitForFunction(id => {
+    const charge = JSON.parse(localStorage.getItem("fmv.editor.project.v1")).nodes.find(node => node.id === id)?.qte.charge;
+    return charge?.appearance?.glow?.color === "#2060ff" && charge.scale === 4 && charge.yellowPercent === 40 &&
+      charge.angle === 45 && charge.green === "#227744" && charge.shakeAcceleration === 1.5 &&
+      charge.appearance.plate.transform.width === 140 && charge.appearance.plate.transform.fit === "stretch" &&
+      charge.pressSound?.startsWith("data:audio/wav;base64,");
+  }, {}, qteId);
 
   await page.select('[data-qte="gesture"]', "paint");
   assert.equal(await page.$eval('[data-qte-advanced="paint"]', details => details.open), false);
@@ -916,7 +980,7 @@ try {
   assert.equal(await page.evaluate(() => window.__FMV__.story.nodes.select.options[1].next), "right");
 
   interactionProject.meta.settings.entry = "qte";
-  qte.qte = { gesture: "charge", charge: { yellow: 0.35, red: 0.75, scale: 1.2, x: 42, y: 45, variant: "flat", overNext: "left" } };
+  qte.qte = { gesture: "charge", charge: { yellow: 0.35, red: 0.75, scale: 1.2, x: 42, y: 45, shake: 12, shakeAcceleration: 1.5, variant: "flat", overNext: "left" } };
   for (const [percent, destination] of [[0, "failed"], [42, "right"], [75, "left"]]) {
     await startInteraction(interactionProject);
     const chargeButton = await page.waitForSelector("#qte-target", { visible: true });
@@ -925,6 +989,10 @@ try {
     await page.waitForFunction(value => Number(document.querySelector(".qte-charge-meter")?.getAttribute("aria-valuenow")) >= value, {}, percent);
     assert.equal(await page.evaluate(() => window.__FMV__.engine().state.nodeId), "qte");
     assert.equal(await page.$eval(".qte-charge-meter", element => element.style.left), "42%");
+    if (percent > 0) {
+      assert.ok(await page.$eval(".qte-charge-meter", meter =>
+        Math.hypot(...["x", "y"].map(axis => parseFloat(meter.style.getPropertyValue("--charge-shake-" + axis)))) > .1));
+    }
     await page.touchscreen.touchEnd();
     await page.waitForFunction(id => window.__FMV__.engine()?.state.nodeId === id, {}, destination);
   }

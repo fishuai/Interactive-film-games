@@ -1178,7 +1178,7 @@
   }
 
   function playInteractionSound(data) {
-    if (!/^data:audio\/(mpeg|wav|ogg|mp4|aac|webm);base64,/i.test(data || "")) return false;
+    if (!/^data:audio\/(mpeg|wav|ogg|mp4|aac|webm|x-wav);base64,/i.test(data || "")) return false;
     const sound = new Audio(data);
     sound.volume = Math.max(0, Math.min(1, settings.master * settings.sfx || 0));
     if (sound.volume > 0) sound.play().catch(() => {});
@@ -1505,8 +1505,10 @@
     const charge = gesture === "charge" ? window.FMVDemoBuild.chargeMeter(config.charge) : null;
     button.classList.toggle("interaction-circle", Boolean(charge));
     button.classList.toggle("charge-target", Boolean(charge));
-    const shake = charge && !matchMedia("(prefers-reduced-motion: reduce)").matches
-      ? Math.min(14, Math.max(0, Number(config.charge?.shake) || 0)) : 0;
+    if (charge) button.onpointerenter = (event) => {
+      if (event.pointerType === "mouse" && !engine.paused && !modalStack.length) playInteractionSound(config.charge?.hoverSound);
+    };
+    const shake = Number(config.charge?.shake) || 0;
     let meter;
     let needle;
     if (charge) {
@@ -1522,6 +1524,7 @@
       needle = document.createElement("i");
       meter.appendChild(needle);
       layer.appendChild(meter);
+      if (config.charge?.appearance) window.FMVDemoBuild.paintChargeAppearance(button, meter, config.charge.appearance);
     }
     const dragging = gesture === "drag";
     const targets = dragging ? config.sources || [{ label: "目标 A", x: config.x ?? 65, y: config.y ?? 68 }] : [];
@@ -1564,8 +1567,11 @@
         countdownStopped = true;
         for (const ring of rings) for (const animation of ring.getAnimations()) animation.pause();
       }
-      playInteractionSound(config.sound);
-      if (charge) button.dataset.result = "success";
+      playInteractionSound(charge ? config.charge?.pressSound ?? config.sound : config.sound);
+      if (charge) {
+        button.dataset.result = "success";
+        if (config.charge?.appearance) button.dataset.chargePhase = "held";
+      }
       start = { x: event.clientX, y: event.clientY, id: event.pointerId, held: 0, element: pressed };
       pressed.setPointerCapture(event.pointerId);
     };
@@ -1638,10 +1644,8 @@
       if (charge) {
         const percent = Math.min(100, (start?.held || 0) / (charge.scale * 1000) * 100);
         needle.style.left = percent + "%";
-        if (shake) {
-          const amplitude = shake * percent / 100;
-          meter.style.translate = (Math.sin(now / 13) * amplitude) + "px " + (Math.cos(now / 17) * amplitude * 0.4) + "px";
-        }
+        if (config.charge?.appearance) meter.style.setProperty("--charge-fill-width", percent + "%");
+        if (shake) window.FMVDemoBuild.paintChargeShake(meter, config.charge, percent, start?.held || 0);
         meter.setAttribute("aria-valuenow", String(Math.round(percent)));
       }
       if (gesture === "hold") button.style.setProperty("--qte-progress", (100 * (start?.held || 0) / holdTime) + "%");
@@ -1661,6 +1665,8 @@
     el.qteLayer.querySelectorAll("[data-qte-generated]").forEach((element) => element.remove());
     el.qteTarget.hidden = false;
     delete el.qteTarget.dataset.result;
+    delete el.qteTarget.dataset.chargePhase;
+    el.qteTarget.onpointerenter = null;
     delete el.qteLayer.dataset.interactionOutcome;
     el.qteTarget.style.translate = "";
     el.qteTarget.style.removeProperty("--qte-progress");
