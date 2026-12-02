@@ -407,15 +407,28 @@
     const y = Number(config.y ?? 68);
     const size = Number(config.size ?? 22);
     const targets = config.targets?.length ? config.targets : [{ x, y, delay: 0 }];
+    const colors = Object.entries(config.visual || {}).filter(([key, value]) =>
+      ["idle", "hit", "edge", "track", "knob", "knobHit", "knobEdge", "zone", "needle"].includes(key) && /^#[a-f0-9]{6}$/i.test(value));
+    const appearance = colors.map(([key, value]) => ";--interaction-" + key + ":" + value).join("");
+    const targetStyles = (target) => Object.entries(target.states || {}).flatMap(([state, style]) => {
+      if (!["waiting", "pressed", "timeout"].includes(state) || !style) return [];
+      const base = ";--tap-" + state;
+      return [
+        /^#[a-f0-9]{6}$/i.test(style.color || "") ? base + "-color:" + style.color : "",
+        /^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(style.image || "")
+          ? base + '-image:url("' + style.image + '")' : "",
+      ];
+    }).join("");
     return {
       targets, start, range,
       timingButtonStyle: "left:" + Number(track.tapX ?? 73) + "%;top:" + Number(track.tapY ?? 80) +
-        "%;width:" + Number(track.tapSize ?? 16) + "%",
+        "%;width:" + Number(track.tapSize ?? 16) + "%" + appearance,
       speed: Number(track.speed ?? 65),
       trackStyle: "left:" + x + "%;top:" + y + "%;width:" + length + "%;--track-angle:" + angle +
         "deg;--track-thickness:" + Number(track.thickness ?? (config.gesture === "rail" ? 32 : 24)) +
-        "px;--range-left:" + start + "%;--range-width:" + range + "%",
-      circleStyle: (target) => "left:" + Number(target.x) + "%;top:" + Number(target.y) + "%;width:" + size + "%",
+        "px;" + (track.knobSize == null ? "" : "--interaction-knob-size:" +
+          Math.min(96, Math.max(24, Number(track.knobSize) || 44)) + "px;") + "--range-left:" + start + "%;--range-width:" + range + "%" + appearance,
+      circleStyle: (target) => "left:" + Number(target.x) + "%;top:" + Number(target.y) + "%;width:" + size + "%" + appearance + targetStyles(target),
       trackContent: config.gesture === "rail"
         ? '<span class="interaction-remaining"></span><span class="interaction-knob"></span>'
         : '<span class="interaction-window"></span><span class="interaction-needle"></span>',
@@ -436,8 +449,10 @@
     const acceleration = Math.min(3, Math.max(0, Number(config?.shakeAcceleration) || 0));
     const progress = Math.min(1, Math.max(0, percent / 100));
     const amount = heldMs > 0 ? maximum * progress ** (1 + acceleration) : 0;
-    meter.style.setProperty("--charge-shake-x", (Math.sin(heldMs / 23) * amount).toFixed(2) + "px");
-    meter.style.setProperty("--charge-shake-y", (Math.sin(heldMs / 31) * amount * .45).toFixed(2) + "px");
+    const frequency = Math.max(1, Math.min(24, Number(config?.shakeFrequency) || 7));
+    const phase = heldMs / 1000 * frequency * 2 * Math.PI;
+    meter.style.setProperty("--charge-shake-x", (Math.sin(phase) * amount).toFixed(2) + "px");
+    meter.style.setProperty("--charge-shake-y", (Math.sin(phase * .74) * amount * .45).toFixed(2) + "px");
   }
 
   function paintChargeAppearance(button, meter, appearance = {}, percent = 0, phase = "idle") {
@@ -472,6 +487,149 @@
     button.style.setProperty("--charge-plate-held", appearance.plate?.hidden ? "transparent" :
       "color-mix(in srgb, var(--charge-plate), #00becd 45%)");
     meter.style.setProperty("--charge-fill-width", percent + "%");
+    const fillOpacity = Math.max(0, Math.min(100, Number(appearance.fill?.opacity ?? 100)));
+    meter.style.setProperty("--charge-fill-visible", appearance.fill?.hidden ? "0" : String(fillOpacity / 100));
+  }
+
+  const rewardEffects = {
+    pulse: "光晕", ring: "扩散环", sparks: "星屑", flash: "闪光", shape: "自定义形状",
+    shake: "剧烈抖动", wave: "波浪纹",
+  };
+
+  function rewardShapePath(points) {
+    const valid = Array.isArray(points) ? points.filter((point) =>
+      point && Number.isFinite(point.x) && Number.isFinite(point.y)).slice(0, 24) : [];
+    return valid.length < 3 ? "polygon(50% 0%,100% 50%,50% 100%,0% 50%)" :
+      "polygon(" + valid.map((point) => [point.x, point.y].map((value) =>
+        Math.max(0, Math.min(100, value)) + "%").join(" ")).join(",") + ")";
+  }
+
+  function playInteractionReward(container, anchors, steps) {
+    if (!Array.isArray(steps) || !steps.length) return null;
+    const bounds = container.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return null;
+    const overlay = container.ownerDocument.createElement("div");
+    overlay.className = "interaction-reward";
+    overlay.dataset.qteGenerated = "";
+    overlay.setAttribute("aria-hidden", "true");
+    container.append(overlay);
+    const animations = [];
+    const sounds = [];
+    const view = container.ownerDocument.defaultView;
+    let soundFrame;
+    let paused = false;
+    let duration = 0;
+    let previousStart = 0;
+    const bounded = (value, fallback, min, max) => Math.max(min, Math.min(max, Number(value ?? fallback) || 0));
+    for (const step of steps.slice(0, 12)) {
+      if (!step || !Object.hasOwn(rewardEffects, step.type)) continue;
+      const length = bounded(step.duration, .35, .1, 3) * 1000;
+      const delay = (step.together ? previousStart : duration) + bounded(step.delay, 0, 0, 3) * 1000;
+      previousStart = delay;
+      duration = Math.max(duration, delay + length);
+      const control = Object.hasOwn(anchors, step.anchor) ? anchors[step.anchor] : null;
+      const anchor = control?.getBoundingClientRect();
+      const x = step.anchor === "custom" ? bounds.width * bounded(step.x, 50, 0, 100) / 100 :
+        anchor ? anchor.left + anchor.width / 2 - bounds.left : bounds.width / 2;
+      const y = step.anchor === "custom" ? bounds.height * bounded(step.y, 50, 0, 100) / 100 :
+        anchor ? anchor.top + anchor.height / 2 - bounds.top : bounds.height / 2;
+      const scale = bounded(step.size, control ? 100 : 28, 5, 140) / 100;
+      const size = (control?.offsetWidth || bounds.width) * scale;
+      const height = control ? control.offsetHeight * scale : size;
+      const style = control && view.getComputedStyle(control);
+      const matrix = style?.transform && style.transform !== "none" ? new view.DOMMatrixReadOnly(style.transform) : null;
+      const rotation = matrix ? Math.atan2(matrix.b, matrix.a) * 180 / Math.PI : 0;
+      const color = /^#[0-9a-f]{6}$/i.test(step.color || "") ? step.color : "#89e7ff";
+      const opacity = bounded(step.opacity, 80, 10, 100) / 100;
+      const reduced = view.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const count = step.type === "sparks" && !reduced ? Math.round(bounded(step.count, 10, 4, 24)) : 1;
+      const amplitude = bounded(step.amplitude, 14, 2, 40);
+      const offsets = [[0, 0], [-1, .36], [.92, -.45], [-.78, -.28], [.68, .34], [-.4, .18], [.32, -.16], [0, 0]];
+      if (step.type === "shake" && control && !reduced) {
+        animations.push(control.animate(offsets.map(([dx, dy]) => ({ translate: dx * amplitude + "px " + dy * amplitude + "px" })),
+          { duration: length, delay, composite: "add" }));
+      }
+      for (let index = 0; index < count; index++) {
+        const element = container.ownerDocument.createElement("i");
+        element.className = "reward-" + step.type;
+        element.style.cssText = "left:" + x + "px;top:" + y + "px;width:" + size + "px;height:" + height + "px;--reward-color:" + color;
+        if (control) element.dataset.rewardArea = step.anchor;
+        if (style && !["shape", "sparks"].includes(step.type)) element.style.borderRadius = style.borderRadius;
+        if (step.type === "shape") {
+          const image = step.image || "";
+          if (/^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(image)) {
+            element.style.backgroundImage = 'url("' + image + '")';
+          } else {
+            element.style.backgroundColor = color;
+          }
+          if (!image || (Array.isArray(step.points) && step.points.length >= 3)) {
+            element.style.clipPath = rewardShapePath(step.points);
+          }
+        }
+        overlay.append(element);
+        const angle = index * 2 * Math.PI / count;
+        const dx = Math.cos(angle) * size;
+        const dy = Math.sin(angle) * height;
+        const center = "translate(-50%, -50%) rotate(" + rotation + "deg)";
+        const fixed = reduced || ["flash", "wave", "shake"].includes(step.type);
+        const start = fixed ? center : center + " scale(.4)";
+        const end = fixed ? center : step.type === "sparks"
+          ? center + " translate(" + dx + "px," + dy + "px) scale(.7)" : center + " scale(1.45)";
+        let frames = [{ opacity: 0, transform: start }, { opacity, offset: .22 }, { opacity: 0, transform: end }];
+        if (step.type === "wave" && !reduced) {
+          frames = [{ ...frames[0], maskPosition: "0px center" },
+            { ...frames[1], maskPosition: "12px center" }, { ...frames[2], maskPosition: "54px center" }];
+        } else if (step.type === "shake" && !reduced) {
+          frames = offsets.map(([xOffset, yOffset], index) => ({
+            opacity: index === 0 || index === offsets.length - 1 ? 0 : opacity * (1 - index / offsets.length),
+            transform: center + " translate(" + xOffset * amplitude + "px," + yOffset * amplitude + "px)",
+          }));
+        }
+        const animation = element.animate(frames, { duration: length, delay, easing: "ease-out" });
+        animations.push(animation);
+        if (!index && /^data:audio\/(mpeg|wav|ogg|mp4|aac|webm|x-wav);base64,/i.test(step.sound || "")) {
+          sounds.push({ animation, delay, audio: new view.Audio(step.sound), started: false });
+        }
+      }
+    }
+    if (!animations.length) { overlay.remove(); return null; }
+    function stop() {
+      view.cancelAnimationFrame(soundFrame);
+      sounds.forEach(({ audio }) => audio.pause());
+      overlay.remove();
+    }
+    function tickSound() {
+      if (!overlay.isConnected) { stop(); return; }
+      if (!paused) for (const item of sounds) {
+        if (item.started || item.animation.currentTime == null || item.animation.currentTime < item.delay) continue;
+        item.started = true;
+        item.audio.play().catch(() => {});
+      }
+      if (sounds.some((item) => !item.started)) soundFrame = view.requestAnimationFrame(tickSound);
+    }
+    if (sounds.length) tickSound();
+    Promise.allSettled(animations.map((animation) => animation.finished)).then(stop);
+    return {
+      duration,
+      cancel() { animations.forEach((animation) => animation.cancel()); stop(); },
+      setPaused(next) {
+        if (paused === next) return;
+        paused = next;
+        sounds.forEach(({ audio, started }) => {
+          if (!started || audio.ended) return;
+          if (paused) audio.pause();
+          else audio.play().catch(() => {});
+        });
+        for (const animation of animations) {
+          if (paused && animation.playState === "running") animation.pause();
+          else if (!paused && animation.playState === "paused") animation.play();
+        }
+      },
+    };
+  }
+
+  function chargeOutcome(model, heldSeconds) {
+    return heldSeconds < model.yellow ? "low" : heldSeconds < model.red ? "pass" : "high";
   }
 
   function chargeMeter(config = {}) {
@@ -489,6 +647,8 @@
     const color = (key, fallback) => /^#[a-f0-9]{6}$/i.test(config[key] || "") ? config[key] : fallback;
     const trackStyle = [
       "--charge-width:" + number("width", 64, 20, 96) + "%",
+      "--charge-dark:" + number("darkBrightness", 28, 0, 100) + "%",
+      "--charge-bright:" + number("brightBrightness", 100, 0, 100) + "%",
       "--charge-height:" + number("height", 14, 6, 36) + "px",
       "--charge-yellow:" + yellowPercent + "%",
       "--charge-red:" + redPercent + "%",
@@ -643,9 +803,13 @@
   return {
     paintSurface,
     chargeMeter,
+    chargeOutcome,
     chargeLayers,
     paintChargeAppearance,
     paintChargeShake,
+    rewardEffects,
+    rewardShapePath,
+    playInteractionReward,
     interactionLayout,
     buildStory,
     releaseProject,

@@ -664,6 +664,8 @@
     }
 
     maxNodesToStoryTree(start, flags) {
+      const hasTimeout = (qte) => Number(qte?.timeout) > 0 ||
+        (qte?.gesture === "tap" && qte.targets?.some((target) => Number(target.wait) > 0));
       const path = new Set();
       const visit = (id, currentFlags) => {
         const node = this.story.nodes[id];
@@ -681,10 +683,10 @@
           const sources = node.qte?.gesture === "drag" ? node.qte.sources : null;
           remaining = sources?.length ? Math.max(...sources.map((source) => visit(source.next, currentFlags))) :
             visit(node.successNext, currentFlags);
-          if (node.qte?.failOnMiss || Number(node.qte?.timeout) > 0) {
+          if (node.qte?.failOnMiss || hasTimeout(node.qte)) {
             remaining = Math.max(remaining, visit(node.failureNext, currentFlags));
           }
-          if (Number(node.qte?.timeout) > 0) remaining = Math.max(remaining, visit(node.qte?.timeoutNext, currentFlags));
+          if (hasTimeout(node.qte)) remaining = Math.max(remaining, visit(node.qte?.timeoutNext, currentFlags));
           if (node.qte?.gesture === "charge") remaining = Math.max(remaining, visit(node.failureNext, currentFlags), visit(node.qte.charge?.overNext, currentFlags));
           if (node.qte?.gesture === "paint") {
             remaining = Math.max(remaining, visit(node.qte.paint?.timeoutNext, currentFlags));
@@ -707,8 +709,8 @@
             if (!qte) continue;
             const sources = qte.qte?.gesture === "drag" ? qte.qte.sources : null;
             const outcomes = sources?.length ? sources.map((source) => source.next) : [qte.successNext];
-            if (qte.qte?.failOnMiss || Number(qte.qte?.timeout) > 0) outcomes.push(qte.failureNext);
-            if (Number(qte.qte?.timeout) > 0) outcomes.push(qte.qte?.timeoutNext);
+            if (qte.qte?.failOnMiss || hasTimeout(qte.qte)) outcomes.push(qte.failureNext);
+            if (hasTimeout(qte.qte)) outcomes.push(qte.qte?.timeoutNext);
             if (qte.qte?.gesture === "charge") outcomes.push(qte.failureNext, qte.qte.charge?.overNext);
             if (qte.qte?.gesture === "paint") {
               outcomes.push(qte.qte.paint?.timeoutNext);

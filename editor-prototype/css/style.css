@@ -1878,6 +1878,51 @@ button:focus:not(:focus-visible), video:focus, .pt-transport button:focus { outl
 .charge-workbench .rotation-dial input { padding: 2px; }
 .charge-workbench [data-charge-panel="geometry"] { display: grid; gap: 10px; }
 .charge-layer-heading { font-size: 12px; color: #a8b6c9; padding-top: 8px; border-top: 1px solid #354153; }
+
+.interaction-circle, .qte-editor-stage .qte-preview .interaction-circle { background: var(--interaction-idle, #252c4ad9); border-color: var(--interaction-edge, #d6e2f1); }
+.interaction-circle[data-result="success"], #app .interaction-circle[data-pressed], #app .interaction-circle:active { background: var(--interaction-hit, #0aa2ac); }
+.interaction-timing { background: var(--interaction-track, #153344bf); }
+.interaction-needle { background: var(--interaction-needle, #ffc95e); }
+.interaction-window { border-color: var(--interaction-zone, #ffe69c); }
+.interaction-remaining { background-color: var(--interaction-track, #102a44ab); }
+.interaction-knob { background: radial-gradient(circle, var(--interaction-knob, #205180) 57%, transparent 59%), conic-gradient(#48caef var(--interaction-progress, 0%), #2e5378 0); }
+
+.interaction-workbench-preview, .interaction-workbench-preview canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.interaction-workbench .workbench-circle {
+  position: absolute; aspect-ratio: 1; transform: translate(-50%, -50%); padding: 0; border-radius: 50%;
+  background: var(--interaction-idle, #252c4ad9); border-color: var(--interaction-edge, #d6e2f1);
+}
+.interaction-workbench .workbench-circle:active { background: var(--interaction-hit, #0aa2ac); }
+.interaction-workbench-preview .paint-preview-marker { pointer-events: none; }
+.interaction-workbench-preview .paint-preview-marker img { position: static; height: auto; }
+
+.interaction-workbench [data-workbench-move] { pointer-events: auto; cursor: grab; touch-action: none; }
+
+.interaction-workbench-preview .paint-preview-marker {
+  position: absolute; transform: translate(-50%, -50%); text-align: center; color: #fff;
+  text-shadow: 0 1px 5px #111; overflow-wrap: anywhere;
+}
+.interaction-workbench-preview .paint-preview-marker img { display: block; }
+.interaction-workbench-preview .workbench-circle[data-workbench-move^="target"][data-tap-state="waiting"]::after {
+  content: ""; position: absolute; inset: -2px; border: 1px solid var(--interaction-edge, #94e7ff);
+  border-radius: 50%; animation: workbench-tap-ring var(--tap-preview-duration, .65s) ease-out infinite; pointer-events: none;
+}
+@keyframes workbench-tap-ring { from { transform: scale(1.5); opacity: .4; } to { transform: scale(1); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .interaction-workbench-preview .workbench-circle[data-workbench-move^="target"]::after { animation: none; }
+}
+
+.interaction-knob {
+  height: var(--interaction-knob-size, 125%); min-height: var(--interaction-knob-size, 30px);
+  min-width: var(--interaction-knob-size, 30px); border-color: var(--interaction-knobEdge, #d4f2ff);
+  background: var(--interaction-knob, #205180);
+}
+.interaction-rail:active .interaction-knob, .interaction-rail[data-dragging] .interaction-knob {
+  background: var(--interaction-knobHit, #0aa2ac);
+}
+
+.interaction-workbench-test-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; z-index: 2; }
+
 .sound-library { width: min(580px, 94vw); }
 .sound-library-body { padding: 16px; display: grid; gap: 16px; }
 .sound-library-body section { display: grid; gap: 7px; }
@@ -1885,5 +1930,55 @@ button:focus:not(:focus-visible), video:focus, .pt-transport button:focus { outl
 .sound-library-body li { display: grid; grid-template-columns: minmax(0,1fr) repeat(3,auto); gap: 5px; align-items: center; padding: 4px 0; }
 .sound-library-body li span { overflow-wrap: anywhere; }
 .sound-library-body a { color: #91c8ff; }
+
+.interaction-circle[data-tap-state] { background-position: center; background-size: contain; background-repeat: no-repeat; }
+.interaction-circle[data-tap-state="waiting"] { background-color: var(--tap-waiting-color, var(--interaction-idle, #252c4ad9)); background-image: var(--tap-waiting-image, none); }
+#app .interaction-circle[data-tap-state="pressed"], #app .interaction-circle[data-tap-state][data-pressed],
+.charge-workbench .interaction-circle[data-tap-state="pressed"], .charge-workbench .interaction-circle[data-tap-state]:active { background-color: var(--tap-pressed-color, var(--interaction-hit, #0aa2ac)); background-image: var(--tap-pressed-image, none); }
+.interaction-circle[data-tap-state="timeout"] { background-color: var(--tap-timeout-color, #6d394b); background-image: var(--tap-timeout-image, none); }
+
 .sound-library-filters { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; }
 .sound-library-filters label { display: grid; gap: 3px; }
+
+:is(.qte-charge-meter,.charge-workbench [data-meter]) {
+  --charge-segments: linear-gradient(to right, var(--charge-low) 0 var(--charge-yellow),
+    var(--charge-good) var(--charge-yellow) var(--charge-red), var(--charge-high) var(--charge-red) 100%);
+  background: linear-gradient(to right,
+    color-mix(in srgb, var(--charge-low) var(--charge-dark, 28%), black) 0 var(--charge-yellow),
+    color-mix(in srgb, var(--charge-good) var(--charge-dark, 28%), black) var(--charge-yellow) var(--charge-red),
+    color-mix(in srgb, var(--charge-high) var(--charge-dark, 28%), black) var(--charge-red) 100%);
+}
+:is(.qte-charge-meter,.charge-workbench [data-meter])::before {
+  inset: 0; width: auto; overflow: hidden;
+  clip-path: inset(0 calc(100% - var(--charge-fill-width, 0%)) 0 0);
+  opacity: var(--charge-fill-visible, 1);
+  background: var(--charge-segments);
+  filter: brightness(var(--charge-bright, 100%));
+}
+.interaction-reward { position: absolute; inset: 0; z-index: 3; overflow: hidden; pointer-events: none; }
+.interaction-reward i { position: absolute; opacity: 0; aspect-ratio: 1; border-radius: 50%; pointer-events: none; }
+.interaction-reward .reward-pulse { background: radial-gradient(circle, var(--reward-color), transparent 70%); }
+.interaction-reward .reward-ring { border: 2px solid var(--reward-color); box-shadow: 0 0 8px var(--reward-color); }
+.interaction-reward .reward-sparks {
+  width: 9px !important; border-radius: 0; background: var(--reward-color);
+  clip-path: polygon(50% 0,63% 37%,100% 50%,63% 63%,50% 100%,37% 63%,0 50%,37% 37%);
+}
+.interaction-reward .reward-flash { background: radial-gradient(circle, var(--reward-color), transparent 75%); }
+
+.interaction-reward .reward-shape { border-radius: 0; background-position: center; background-size: contain; background-repeat: no-repeat; }
+
+.charge-workbench-stage.is-picking-reward, .charge-workbench-stage.is-picking-reward * { cursor: crosshair; }
+.charge-workbench .reward-shape-pad {
+  position: relative; display: block; width: min(100%, 170px); aspect-ratio: 1; margin: 6px auto; padding: 0;
+  background: repeating-linear-gradient(0deg, #2e3c4c 0 1px, transparent 1px 10%),
+    repeating-linear-gradient(90deg, #2e3c4c 0 1px, #141b25 1px 10%); cursor: crosshair; touch-action: none;
+}
+.reward-shape-pad [data-reward-shape-fill] { position: absolute; inset: 0; background: center / contain no-repeat; opacity: .72; pointer-events: none; }
+.reward-shape-pad i { position: absolute; background: white; width: 6px; height: 6px; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; }
+
+.interaction-reward .reward-sparks { height: 9px !important; }
+.interaction-reward .reward-shake { border: 1px solid var(--reward-color); box-shadow: inset 0 0 10px var(--reward-color), 0 0 8px var(--reward-color); }
+.interaction-reward .reward-wave {
+  background: var(--reward-color);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='54' height='16' viewBox='0 0 54 16'%3E%3Cpath d='M0 8Q6.75 0 13.5 8T27 8T40.5 8T54 8' fill='none' stroke='white' stroke-width='2.5'/%3E%3C/svg%3E") repeat 0 center / 54px 16px;
+}

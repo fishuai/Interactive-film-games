@@ -121,6 +121,19 @@
     const layout = window.FMVButtonLayout.mount(el.app, story.buttonLayout);
     if (previewPage) {
       window.FMVLayoutPreview = layout;
+      if (previewPage === "interaction") {
+        layout.testInteraction = (config, poster, onResult) => {
+          hideChoice();
+          el.video.poster = poster || "";
+          engine.paused = false;
+          engine.resolveQte = (success, _source, outcome) => {
+            const result = el.qteLayer.dataset.chargeResult || outcome || (success ? "success" : "failure");
+            hideChoice();
+            onResult(result);
+          };
+          onQte(config);
+        };
+      }
       el.boot.remove();
       showLayoutPreview(previewPage);
       return;
@@ -1045,9 +1058,9 @@
 
   document.addEventListener("visibilitychange", syncChoiceBackdrop);
 
-  function showChoiceBackdrop(seconds) {
+  function showChoiceBackdrop(seconds, source, background) {
     const trail = engine.state.trail || [];
-    const previous = [...trail].reverse().map((id) => story.nodes[id])
+    const previous = source?.video ? source : [...trail].reverse().map((id) => story.nodes[id])
       .find((node) => node?.video && (node.video === el.video.getAttribute("src") || node.video === el.video.currentSrc)) ||
       Object.values(story.nodes).find((node) => node.video && storyNodeTargets(node).includes(engine.state.nodeId));
     if (!previous) return;
@@ -1065,9 +1078,15 @@
       if (choiceBackdrop !== clip) return;
       const end = Math.min(video.duration, Number(previous.duration) || video.duration);
       if (!Number.isFinite(end) || end <= 0) return;
-      const start = Math.min(end, Math.max(Number(previous.start) || 0, end - 3));
+      const tail = background ? Math.max(.1, Math.min(60, Number(background.tail) || 3)) : 3;
+      const start = Math.min(end, Math.max(Number(previous.start) || 0, end - tail));
       clip.end = end;
-      const speed = seconds > 0 ? Math.min(1, (end - start) / seconds) : 1;
+      const speed = background ? Math.max(.1, Math.min(1, Number(background.speed) || .5)) :
+        seconds > 0 ? Math.min(1, (end - start) / seconds) : 1;
+      if (background?.loop) {
+        clip.period = Math.max(0, Math.min(60, Number(background.period) || 0)) || (end - start) / speed;
+        clip.loopElapsed = 0;
+      }
       clip.start = start;
       try {
         video.playbackRate = speed || 1;
@@ -1186,6 +1205,7 @@
   }
 
   let disposePaintQte = null;
+  let disposeChargeReward = null;
 
   function onPaintQte(config) {
     const layer = el.qteLayer;
@@ -1347,6 +1367,7 @@
     let progress = 0;
     let pointer;
     let hitCount = 0;
+    let missedCount = 0;
     const active = () => !engine.paused && !modalStack.length && !document.hidden;
     el.qteTarget.hidden = true;
     el.qteDrop.hidden = true;
@@ -1378,6 +1399,7 @@
     const circles = tap ? layout.targets.map((target, index) => {
       const button = insert("qte-target interaction-circle", layout.circleStyle(target),
         "点击目标 " + (index + 1), "<i hidden></i><span></span>");
+      button.dataset.tapState = "waiting";
       button.hidden = target.delay > 0;
       button.onpointerdown = () => {
         if (active() && !outcome) button.dataset.pressed = "";
@@ -1385,12 +1407,23 @@
       button.onpointerleave = button.onpointercancel = button.onpointerup = () => { delete button.dataset.pressed; };
       button.onclick = () => {
         if (!active() || outcome || button.dataset.result) return;
-        playInteractionSound(config.sound);
+        playInteractionSound(target.states?.pressed?.sound ?? config.sound);
         button.dataset.result = "success";
-        if (++hitCount === layout.targets.length) finish("success", button);
+        button.dataset.tapState = "pressed";
+        button.querySelector("i").hidden = true;
+        hitCount++;
+        if (hitCount + missedCount === layout.targets.length) finish(missedCount ? "timeout" : "success");
       };
       return button;
     }) : [];
+    function expireCircle(button, target) {
+      if (button.dataset.result) return;
+      button.dataset.result = "timeout";
+      button.dataset.tapState = "timeout";
+      button.querySelector("i").hidden = true;
+      if (!button.hidden) playInteractionSound(target.states?.timeout?.sound);
+      missedCount++;
+    }
     let track;
     if (tap) {
       layer.onpointerdown = (event) => {
@@ -1430,6 +1463,7 @@
           const angle = parseFloat(track.style.getPropertyValue("--track-angle")) * Math.PI / 180;
           pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: Math.cos(angle), dy: Math.sin(angle) };
           layer.setPointerCapture(event.pointerId);
+          track.dataset.dragging = "";
           playInteractionSound(config.sound);
         };
         layer.onpointermove = (event) => {
@@ -1442,6 +1476,7 @@
         layer.onpointerup = layer.onpointercancel = (event) => {
           if (pointer?.id !== event.pointerId) return;
           pointer = null;
+          delete track.dataset.dragging;
           if (outcome) return;
           progress = 0;
           track.style.setProperty("--interaction-progress", "0%");
@@ -1456,16 +1491,28 @@
         return;
       }
       if (!outcome) {
-        if (timeout && elapsed >= timeout) finish("timeout");
-        if (tap) circles.forEach((button, index) => {
-          const delay = Number(layout.targets[index].delay || 0) * 1000;
-          button.hidden = elapsed < delay;
-          const ring = button.querySelector("i");
-          const age = elapsed - delay - 110;
-          ring.hidden = age < 0 || !!button.dataset.result;
-          const duration = timeout ? Math.max(1, timeout - delay - 110) : 650;
-          ring.style.transform = "scale(" + (1 + 0.55 * Math.max(0, 1 - age / duration)) + ")";
-        });
+        if (tap) {
+          circles.forEach((button, index) => {
+            const target = layout.targets[index];
+            const delay = Number(target.delay || 0) * 1000;
+            if (elapsed < delay || button.dataset.result) return;
+            button.hidden = false;
+            if (!button.dataset.appeared) {
+              button.dataset.appeared = "1";
+              playInteractionSound(target.states?.waiting?.sound);
+            }
+            const wait = Number(target.wait || 0) * 1000;
+            if (wait > 0 && elapsed - delay >= wait) { expireCircle(button, target); return; }
+            const ring = button.querySelector("i");
+            const age = elapsed - delay - 110;
+            const duration = target.shrink == null ? (timeout ? Math.max(1, timeout - delay - 110) : 650)
+              : Math.max(0, Number(target.shrink) || 0) * 1000;
+            ring.hidden = age < 0 || duration <= 0;
+            if (!ring.hidden) ring.style.transform = "scale(" + (1 + 0.55 * Math.max(0, 1 - age / duration)) + ")";
+          });
+          if (timeout && elapsed >= timeout) circles.forEach((button, index) => expireCircle(button, layout.targets[index]));
+          if (hitCount + missedCount === circles.length) finish(missedCount ? "timeout" : "success");
+        } else if (timeout && elapsed >= timeout) finish("timeout");
         if (track && !rail) {
           const travel = (elapsed * layout.speed / 1000) % 200;
           progress = travel <= 100 ? travel : 200 - travel;
@@ -1505,13 +1552,14 @@
     const charge = gesture === "charge" ? window.FMVDemoBuild.chargeMeter(config.charge) : null;
     button.classList.toggle("interaction-circle", Boolean(charge));
     button.classList.toggle("charge-target", Boolean(charge));
-    if (charge) button.onpointerenter = (event) => {
-      if (event.pointerType === "mouse" && !engine.paused && !modalStack.length) playInteractionSound(config.charge?.hoverSound);
-    };
     const shake = Number(config.charge?.shake) || 0;
     let meter;
     let needle;
+    let chargeReward = null;
     if (charge) {
+      if (config.charge?.background?.enabled) {
+        showChoiceBackdrop(0, config.previewSource || (engine.activeSceneQte ? engine.node : null), config.charge.background);
+      }
       meter = document.createElement("div");
       meter.className = "qte-charge-meter " + charge.variant;
       meter.dataset.qteGenerated = "";
@@ -1555,7 +1603,7 @@
     const holdTime = (Number(config.holdSeconds) || 1) * 1000;
     const active = () => !engine.paused && !modalStack.length && !document.hidden;
     layer.onpointerdown = (event) => {
-      if (!active() || !event.isPrimary || event.button !== 0) return;
+      if (!active() || !event.isPrimary || event.button !== 0 || chargeReward) return;
       const pressed = dragging ? targetCircles.find((element) => element.contains(event.target)) :
         button.contains(event.target) ? button : null;
       if (!pressed) {
@@ -1591,7 +1639,14 @@
       const held = start.held / 1000;
       start = null;
       if (charge) {
-        engine.resolveQte(held >= charge.yellow && held < charge.red, undefined, held >= charge.red ? "overcharge" : undefined);
+        const state = window.FMVDemoBuild.chargeOutcome(charge, held);
+        layer.dataset.chargeResult = state;
+        const effect = window.FMVDemoBuild.playInteractionReward(layer, { button, meter }, config.charge?.rewards?.[state]);
+        if (effect) {
+          chargeReward = { effect, state, left: effect.duration };
+          disposeChargeReward = effect.cancel;
+          window.FMVDemoBuild.paintChargeShake(meter, config.charge, 0, 0);
+        } else engine.resolveQte(state === "pass", undefined, state === "high" ? "overcharge" : undefined);
         return;
       }
       const distance = Math.hypot(dx, dy);
@@ -1630,6 +1685,26 @@
     const total = left;
     let last = performance.now();
     const frame = (now) => {
+      const backdrop = charge && choiceBackdrop;
+      if (backdrop?.ready && backdrop.period && active()) {
+        backdrop.loopElapsed += (now - last) / 1000;
+        if (backdrop.loopElapsed >= backdrop.period) {
+          backdrop.loopElapsed %= backdrop.period;
+          backdrop.finished = false;
+          backdrop.video.currentTime = backdrop.start;
+          syncChoiceBackdrop();
+        }
+      }
+      if (chargeReward) {
+        const running = active();
+        chargeReward.effect.setPaused(!running);
+        if (running) chargeReward.left -= now - last;
+        last = now;
+        if (chargeReward.left <= 0) {
+          engine.resolveQte(chargeReward.state === "pass", undefined, chargeReward.state === "high" ? "overcharge" : undefined);
+        } else ui.choiceRaf = requestAnimationFrame(frame);
+        return;
+      }
       if (active()) {
         if (charge && start) start.held += now - last;
         if (!countdownStopped) left = Math.max(0, left - (now - last));
@@ -1644,7 +1719,7 @@
       if (charge) {
         const percent = Math.min(100, (start?.held || 0) / (charge.scale * 1000) * 100);
         needle.style.left = percent + "%";
-        if (config.charge?.appearance) meter.style.setProperty("--charge-fill-width", percent + "%");
+        meter.style.setProperty("--charge-fill-width", percent + "%");
         if (shake) window.FMVDemoBuild.paintChargeShake(meter, config.charge, percent, start?.held || 0);
         meter.setAttribute("aria-valuenow", String(Math.round(percent)));
       }
@@ -1658,6 +1733,8 @@
   }
 
   function hideChoice() {
+    disposeChargeReward?.();
+    disposeChargeReward = null;
     disposePaintQte?.();
     disposePaintQte = null;
     el.qteLayer.hidden = true;
@@ -1666,8 +1743,8 @@
     el.qteTarget.hidden = false;
     delete el.qteTarget.dataset.result;
     delete el.qteTarget.dataset.chargePhase;
-    el.qteTarget.onpointerenter = null;
     delete el.qteLayer.dataset.interactionOutcome;
+    delete el.qteLayer.dataset.chargeResult;
     el.qteTarget.style.translate = "";
     el.qteTarget.style.removeProperty("--qte-progress");
     cancelAnimationFrame(ui.choiceRaf);

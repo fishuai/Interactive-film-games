@@ -334,10 +334,28 @@ try {
   await page.click('[data-act="add-interaction-target"]');
   assert.equal(await page.$$eval('[data-interaction-coordinate="delay"]', items => items.length), 2);
   await page.click('[data-act="reset-interaction-targets"]');
-  await page.select('[data-qte="gesture"]', "timing");
-  assert.ok(await page.$('[data-interaction-track="range"]'));
-  await page.select('[data-qte="gesture"]', "rail");
-  assert.ok(await page.$(".qte-preview .interaction-knob"));
+  for (const [mode, rendered] of [["tap", ".workbench-circle"], ["timing", ".interaction-needle"], ["rail", ".interaction-knob"]]) {
+    await page.select('[data-qte="gesture"]', mode);
+    await page.click('[data-act="interaction-workbench"]');
+    await page.waitForSelector(".interaction-workbench " + rendered, { visible: true });
+    await page.click(".interaction-workbench [data-touch-test]");
+    const testFrame = await (await page.waitForSelector(".interaction-workbench-test-frame")).contentFrame();
+    const control = mode === "tap" ? ".interaction-circle[data-qte-generated]" :
+      mode === "timing" ? ".timing-target" : ".interaction-rail .interaction-knob";
+    await testFrame.waitForSelector(control, { visible: true });
+    if (mode === "tap") {
+      await testFrame.click(control);
+      await page.waitForFunction(() => document.querySelector("[data-test-result]")?.value === "成功");
+    }
+    await page.click(".interaction-workbench [data-touch-test]");
+    await page.waitForSelector(".interaction-workbench-test-frame", { hidden: true });
+    if (mode === "rail") {
+      await page.click('.interaction-workbench [data-panel-index="2"]');
+      await page.waitForSelector('.interaction-workbench [data-workbench-field="track.knobSize"]', { visible: true });
+    }
+    await page.click(".interaction-workbench [data-close]");
+    await page.waitForSelector(".interaction-workbench", { hidden: true });
+  }
   const selectLegacyGesture = async (mode) => {
     await page.$eval('[data-qte="gesture"]', (select, value) => select.add(new Option(value, value)), mode);
     await page.select('[data-qte="gesture"]', mode);
@@ -464,7 +482,62 @@ try {
     input.value = "140";
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  await page.click('.charge-workbench [data-layer="reward"]');
+  await page.click('.charge-workbench [data-add-reward]');
+  await page.click('.charge-workbench [data-add-reward]');
+  await page.select('.charge-workbench [data-reward-step="0"] [data-reward-field="type"]', "shape");
+  await page.select('.charge-workbench [data-reward-step="0"] [data-reward-field="anchor"]', "custom");
+  await page.$eval('.charge-workbench [data-reward-step="0"] [data-reward-field="x"]', input => {
+    input.value = "37";
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  for (const [x, y] of [[.2, .2], [.8, .3], [.6, .8]]) {
+    const pad = await page.waitForSelector(".charge-workbench [data-reward-shape-pad]", { visible: true });
+    await pad.scrollIntoView();
+    const box = await pad.boundingBox();
+    await page.mouse.click(box.x + box.width * x, box.y + box.height * y);
+  }
+  assert.equal(await page.$$eval(".reward-shape-pad i", points => points.length), 3);
+  await page.click('.charge-workbench [data-reward-step="0"] [data-open-button-sound]');
+  await page.waitForSelector('.sound-library [data-sound-source="preset"]');
+  await page.$eval('.sound-library [data-sound-source="preset"]', row =>
+    [...row.querySelectorAll("button")].find(button => button.textContent === "选用").click());
+  await page.waitForSelector('.charge-workbench [data-reward-step="0"] [data-reward-audition]:not([disabled])');
+  await page.select('.charge-workbench [data-reward-step="1"] [data-reward-field="type"]', "sparks");
+  await page.click('.charge-workbench [data-preview-reward]');
+  await page.waitForSelector(".charge-workbench .interaction-reward .reward-sparks");
+  await page.select(".charge-workbench [data-reward-state]", "low");
+  await page.click(".charge-workbench [data-add-reward]");
+  await page.select('.charge-workbench [data-reward-step="0"] [data-reward-field="type"]', "wave");
+  await page.select('.charge-workbench [data-reward-step="0"] [data-reward-field="anchor"]', "meter");
+  await page.click(".charge-workbench [data-preview-reward]");
+  const wave = await page.waitForSelector('.charge-workbench .reward-wave[data-reward-area="meter"]');
+  assert.ok(await wave.evaluate(effect => {
+    const meter = effect.closest("[data-stage]").querySelector("[data-meter]");
+    const frames = effect.getAnimations()[0].effect.getKeyframes();
+    return parseFloat(effect.style.width) === meter.offsetWidth && parseFloat(effect.style.height) === meter.offsetHeight &&
+      frames[0].transform.includes("rotate(45deg)") && frames.at(-1).maskPosition !== frames[0].maskPosition;
+  }));
+  await page.select(".charge-workbench [data-reward-state]", "high");
+  await page.click(".charge-workbench [data-add-reward]");
+  await page.select('.charge-workbench [data-reward-step="0"] [data-reward-field="type"]', "shake");
+  await page.click(".charge-workbench [data-preview-reward]");
+  await page.waitForSelector('.charge-workbench .reward-shake[data-reward-area="button"]');
+  assert.ok(await page.$eval(".charge-workbench [data-target]", button =>
+    button.getAnimations().some(animation => animation.effect.getKeyframes().some(frame => frame.translate))));
+  await page.click(".charge-workbench [data-test]");
+  const chargeTest = await (await page.waitForSelector(".charge-workbench .interaction-workbench-test-frame")).contentFrame();
+  await chargeTest.waitForSelector("#qte-target.charge-target:not([hidden])", { visible: true });
+  await chargeTest.click("#qte-target");
+  await chargeTest.waitForSelector('.reward-wave[data-reward-area="meter"]');
+  await page.waitForFunction(() => document.querySelector(".charge-workbench output")?.value === "蓄力不足");
+  await page.waitForSelector(".charge-workbench [data-retry-charge]", { visible: true });
+  assert.equal(await page.evaluate(id => !!JSON.parse(localStorage.getItem("fmv.editor.project.v1")).nodes
+    .find(node => node.id === id)?.qte.charge.rewards?.low?.length, qteId), false);
+  await page.click(".charge-workbench [data-test]");
+  await page.waitForSelector(".charge-workbench .interaction-workbench-test-frame", { hidden: true });
   await page.click('.charge-workbench [data-layer="audio"]');
+  assert.equal(await page.$('.charge-workbench [data-charge-sound="hoverSound"]'), null);
   await page.$eval('.charge-workbench [data-charge-sound="pressSound"]', input => {
     const files = new DataTransfer();
     files.items.add(new File(["sound"], "press.wav", { type: "audio/wav" }));
@@ -483,17 +556,48 @@ try {
     slider.dispatchEvent(new Event("input", { bubbles: true }));
   });
   assert.match(await page.$eval(".charge-workbench output", output => output.value), /50%.*通过/);
+  await page.$eval(".charge-workbench [data-progress]", slider => {
+    slider.value = "40";
+    slider.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  assert.match(await page.$eval(".charge-workbench output", output => output.value), /40%.*通过/);
   await page.click(".charge-workbench [data-save]");
   await page.waitForFunction(id => {
     const charge = JSON.parse(localStorage.getItem("fmv.editor.project.v1")).nodes.find(node => node.id === id)?.qte.charge;
     return charge?.appearance?.glow?.color === "#2060ff" && charge.scale === 4 && charge.yellowPercent === 40 &&
-      charge.angle === 45 && charge.green === "#227744" && charge.shakeAcceleration === 1.5 &&
+      charge.angle === 45 && charge.green === "#227744" && charge.rewards.low[0].type === "wave" && charge.rewards.high[0].type === "shake" &&
+      charge.rewards.pass.length === 2 && charge.rewards.pass[0].points.length === 3 &&
+      charge.rewards.pass[0].x === 37 && charge.rewards.pass[0].sound.startsWith("data:audio/wav;base64,") && charge.shakeAcceleration === 1.5 &&
       charge.appearance.plate.transform.width === 140 && charge.appearance.plate.transform.fit === "stretch" &&
       charge.pressSound?.startsWith("data:audio/wav;base64,");
   }, {}, qteId);
 
   await page.select('[data-qte="gesture"]', "paint");
-  assert.equal(await page.$eval('[data-qte-advanced="paint"]', details => details.open), false);
+  assert.equal(await page.$('[data-qte-advanced="paint"]'), null);
+  await page.click('[data-act="interaction-workbench"]');
+  await page.waitForSelector(".interaction-workbench[open] canvas", { visible: true });
+  await page.click(".interaction-workbench [data-touch-test]");
+  const paintTest = await (await page.waitForSelector(".interaction-workbench-test-frame")).contentFrame();
+  await paintTest.waitForSelector(".qte-paint canvas", { visible: true });
+  await page.click(".interaction-workbench [data-touch-test]");
+  await page.click('.interaction-workbench [data-panel-index="2"]');
+  await page.click('.interaction-workbench [data-open-button-sound]');
+  await page.waitForFunction(() => document.querySelectorAll('.sound-library [data-sound-source="preset"]').length === 36);
+  await page.select('.sound-library [data-filter="source"]', "preset");
+  await page.select('.sound-library [data-filter="category"]', "warning");
+  await page.select('.sound-library [data-filter="duration"]', "medium");
+  assert.ok(await page.$$eval(".sound-library li", rows => rows.length > 0 && rows.length < 7));
+  await page.select('.sound-library [data-filter="source"]', "");
+  await page.select('.sound-library [data-filter="category"]', "");
+  await page.select('.sound-library [data-filter="duration"]', "");
+  await page.$eval('.sound-library [data-generator="duration"]', input => { input.value = ".3"; });
+  await page.click('.sound-library [data-generate]');
+  await page.waitForSelector('.sound-library li[data-sound-source="local"]');
+  await page.$eval('.sound-library li[data-sound-source="local"]', row => [...row.querySelectorAll("button")].find(button => button.textContent === "选用").click());
+  await page.waitForSelector(".sound-library", { hidden: true });
+  await page.click(".interaction-workbench [data-save]");
+  await page.waitForFunction(id => JSON.parse(localStorage.getItem("fmv.editor.project.v1")).nodes
+    .find(node => node.id === id)?.qte.sound?.startsWith("data:audio/wav;base64,"), {}, qteId);
   assert.equal(await page.$eval('[data-qte-paint="timeoutNext"]', field => field.closest("fieldset").querySelector("legend").textContent), "触发结果");
   await page.click('[data-act="paint-mode"][data-mode="range"]');
   const maskCanvas = await page.waitForSelector("[data-paint-canvas]", { visible: true });
@@ -825,6 +929,17 @@ try {
   await page.tap(circles + ":not([hidden]):not([data-result])");
   await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "right");
 
+  qte.qte = { gesture: "tap", timeoutNext: "left", targets: [
+    { x: 35, y: 60, wait: .25, shrink: .1, states: { timeout: { color: "#ff0088" } } },
+    { x: 65, y: 73, delay: .35, wait: 2 },
+  ] };
+  await startInteraction(interactionProject);
+  const expired = await page.waitForSelector('.interaction-circle[data-tap-state="timeout"]');
+  assert.equal(await expired.evaluate(button => getComputedStyle(button).backgroundColor), "rgb(255, 0, 136)");
+  await page.waitForSelector('.interaction-circle[data-tap-state="waiting"]:not([hidden])', { visible: true });
+  await page.tap('.interaction-circle[data-tap-state="waiting"]:not([hidden])');
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "left");
+
   qte.qte = { gesture: "timing", track: { speed: 40, center: 25, range: 30 } };
   await startInteraction(interactionProject);
   await page.waitForFunction(() => {
@@ -980,7 +1095,9 @@ try {
   assert.equal(await page.evaluate(() => window.__FMV__.story.nodes.select.options[1].next), "right");
 
   interactionProject.meta.settings.entry = "qte";
-  qte.qte = { gesture: "charge", charge: { yellow: 0.35, red: 0.75, scale: 1.2, x: 42, y: 45, shake: 12, shakeAcceleration: 1.5, variant: "flat", overNext: "left" } };
+  qte.qte = { gesture: "charge", charge: { yellow: 0.35, red: 0.75, scale: 1.2, x: 42, y: 45, shake: 12, shakeAcceleration: 1.5, shakeFrequency: 9, variant: "flat", overNext: "left",
+    rewards: { pass: [{ type: "shape", anchor: "custom", x: 37, y: 44, duration: .35,
+      points: [{ x: 20, y: 20 }, { x: 80, y: 30 }, { x: 60, y: 80 }] }] } } };
   for (const [percent, destination] of [[0, "failed"], [42, "right"], [75, "left"]]) {
     await startInteraction(interactionProject);
     const chargeButton = await page.waitForSelector("#qte-target", { visible: true });
@@ -994,6 +1111,11 @@ try {
         Math.hypot(...["x", "y"].map(axis => parseFloat(meter.style.getPropertyValue("--charge-shake-" + axis)))) > .1));
     }
     await page.touchscreen.touchEnd();
+    if (percent === 42) {
+      const shape = await page.waitForSelector(".interaction-reward .reward-shape");
+      assert.equal(await shape.evaluate(element => element.style.clipPath), "polygon(20% 20%, 80% 30%, 60% 80%)");
+      assert.equal(await page.evaluate(() => window.__FMV__.engine().state.nodeId), "qte");
+    }
     await page.waitForFunction(id => window.__FMV__.engine()?.state.nodeId === id, {}, destination);
   }
 
