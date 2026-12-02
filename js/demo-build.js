@@ -126,6 +126,44 @@
     return copy;
   }
 
+  function prepareVideoFrame(video, src, seconds, signal) {
+    return new Promise((resolve) => {
+      let target;
+      let timer;
+      const done = (ok) => {
+        clearTimeout(timer);
+        for (const event of ["loadedmetadata", "loadeddata", "seeked", "canplay"]) video.removeEventListener(event, check);
+        video.removeEventListener("error", fail);
+        signal?.removeEventListener("abort", fail);
+        resolve(ok);
+      };
+      const fail = () => done(false);
+      function check() {
+        if (video.readyState < 1) return;
+        if (target == null) {
+          const max = Number.isFinite(video.duration) ? Math.max(0, video.duration - .001) : Infinity;
+          target = Math.min(max, Math.max(0, Number(seconds) || 0));
+          try {
+            if (Math.abs(video.currentTime - target) > .001) video.currentTime = target;
+          } catch (_) { fail(); return; }
+        }
+        if (video.readyState >= 2 && !video.seeking && Math.abs(video.currentTime - target) < .025) done(true);
+      }
+      if (signal?.aborted) { fail(); return; }
+      video.pause();
+      for (const event of ["loadedmetadata", "loadeddata", "seeked", "canplay"]) video.addEventListener(event, check);
+      video.addEventListener("error", fail);
+      signal?.addEventListener("abort", fail);
+      timer = setTimeout(fail, 8000);
+      if (video.dataset.src === src && video.readyState >= 1) check();
+      else {
+        video.dataset.src = src;
+        video.src = src;
+        video.load();
+      }
+    });
+  }
+
   function buildStory(project) {
     const p = project || {};
     const meta = p.meta || {};
@@ -803,6 +841,7 @@
   return {
     paintSurface,
     chargeMeter,
+    prepareVideoFrame,
     chargeOutcome,
     chargeLayers,
     paintChargeAppearance,

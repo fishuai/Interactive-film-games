@@ -147,6 +147,8 @@
       }
 
       const token = ++this._playToken;
+      this._videoLoad?.abort();
+      this._videoLoad = null;
       const wasChoiceOpen = this.choiceOpen;
       this._resetChoice();
       if (wasChoiceOpen) this.emit("choiceClosed", {});
@@ -244,8 +246,13 @@
 
       this.mode = "loading";
       this.emit("loading", { node: node });
-      const seek = opts.resume && opts.resume.time != null ? opts.resume.time : this.nodeStart;
-      const ok = await this._loadVideo(node.video, seek);
+      const lineTime = opts.resume?.lineIndex >= 0 ? this.lines[opts.resume.lineIndex]?.t : null;
+      const seek = Math.max(this.nodeStart, Math.min(this.nodeStart + this.endLocal,
+        opts.resume?.time ?? (this.nodeStart + (lineTime || 0))));
+      const load = new AbortController();
+      this._videoLoad = load;
+      const ok = await window.FMVDemoBuild.prepareVideoFrame(this.video, node.video, seek, load.signal);
+      if (this._videoLoad === load) this._videoLoad = null;
       if (token !== this._playToken) return;
 
       if (!ok) {
@@ -263,51 +270,8 @@
       this.emit("ready", { mode: "video" });
     }
 
-    _loadVideo(src, seek) {
-      const v = this.video;
-      return new Promise((resolve) => {
-        if (v.dataset.src === src && v.readyState >= 1) {
-          try {
-            v.currentTime = Math.max(0, seek || 0);
-          } catch (_) {}
-          resolve(true);
-          return;
-        }
-        let settled = false;
-        const cleanup = () => {
-          v.removeEventListener("loadedmetadata", onMeta);
-          v.removeEventListener("error", onErr);
-          clearTimeout(timer);
-        };
-        const done = (ok) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          resolve(ok);
-        };
-        const onMeta = () => {
-          v.dataset.src = src;
-          try {
-            v.currentTime = Math.max(0, seek || 0);
-          } catch (_) {}
-          done(true);
-        };
-        const onErr = () => done(false);
-        v.addEventListener("loadedmetadata", onMeta);
-        v.addEventListener("error", onErr);
-        const timer = setTimeout(() => done(v.readyState >= 1), 8000);
-        v.src = src;
-        v.load();
-      });
-    }
-
     _applyResume(resume) {
-      if (!resume) return;
-      if (resume.time != null) this._seekAbs(resume.time);
-      else if (resume.lineIndex >= 0 && this.lines[resume.lineIndex]) {
-        this._seekAbs(this.nodeStart + (this.lines[resume.lineIndex].t || 0));
-      }
-      if (resume.lineIndex >= 0 && this.lines[resume.lineIndex]) {
+      if (resume?.lineIndex >= 0 && this.lines[resume.lineIndex]) {
         this.lineIndex = resume.lineIndex;
         this._emitLine(resume.lineIndex, false);
       }
@@ -617,7 +581,8 @@
       this._resetChoice();
       this.emit("choiceClosed", {});
       if (event) {
-        if (event.at >= this.endLocal - 0.001 ||
+        const cutOnSuccess = success && next && qte.qte?.gesture === "charge" && qte.qte.charge?.cutOnSuccess === true;
+        if (cutOnSuccess || event.at >= this.endLocal - 0.001 ||
             (this.mode === "video" && this.video.ended)) this.finishNode();
         else if (this.mode === "video") this._playVideo();
       } else if (next) {
@@ -779,6 +744,8 @@
 
     stop() {
       this._playToken++;
+      this._videoLoad?.abort();
+      this._videoLoad = null;
       this.finishedNode = true;
       this.choiceOpen = false;
       this.choiceAnswered = false;

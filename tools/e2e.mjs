@@ -281,6 +281,22 @@ try {
   await page.click('[data-action="quick-build"]');
   const verticalClip = execFileSync(ffmpeg.path, ["-hide_banner", "-loglevel", "error", "-f", "lavfi",
     "-i", "testsrc=size=80x160:rate=20", "-t", "1", "-c:v", "libvpx", "-pix_fmt", "yuv420p", "-f", "webm", "pipe:1"]);
+  const sought = await page.evaluate(async (src) => {
+    const video = document.createElement("video");
+    document.body.appendChild(video);
+    try {
+      const frames = [];
+      for (const time of [.65, .17]) {
+        const ready = await window.FMVDemoBuild.prepareVideoFrame(video, src, time);
+        frames.push([ready, video.seeking, video.paused, video.currentTime]);
+      }
+      return frames;
+    } finally { video.remove(); }
+  }, "data:video/webm;base64," + verticalClip.toString("base64"));
+  for (const [index, time] of [.65, .17].entries()) {
+    assert.deepEqual(sought[index].slice(0, 3), [true, false, true]);
+    assert.ok(Math.abs(sought[index][3] - time) < .025);
+  }
   await page.$eval('#quick-build [name="media"]', (input, bytes) => {
     const data = new DataTransfer();
     data.items.add(new File([new Uint8Array(bytes)], "quick-upload.webm", { type: "video/webm" }));
@@ -1118,6 +1134,42 @@ try {
     }
     await page.waitForFunction(id => window.__FMV__.engine()?.state.nodeId === id, {}, destination);
   }
+
+  const spliceProject = structuredClone(interactionProject);
+  spliceProject.meta.settings.entry = "start";
+  const spliceScene = spliceProject.nodes.find(node => node.id === "start");
+  const spliceQte = spliceProject.nodes.find(node => node.id === "qte");
+  spliceQte.qte = { gesture: "charge", hostSceneId: "start", at: .2, charge: { cutOnSuccess: true } };
+  spliceQte.trueNext = "right";
+  spliceScene.next = "left";
+  await startInteraction(spliceProject);
+  await page.waitForSelector("#qte-target.charge-target:not([hidden])", { visible: true });
+  assert.equal(await page.evaluate(() => window.__FMV__.engine().state.nodeId), "start");
+  const cutAt = await page.evaluate(() => {
+    const engine = window.__FMV__.engine();
+    const at = engine.localTime();
+    engine.resolveQte(true);
+    if (engine.state.nodeId !== "right") throw new Error("Successful QTE replayed the host tail");
+    return at;
+  });
+  assert.ok(cutAt < 1);
+
+  qte.qte = { gesture: "charge", charge: { background: { enabled: true, tail: .5, speed: .5, loop: true, period: .4 } } };
+  await startInteraction(interactionProject);
+  await page.waitForSelector("#qte-target.charge-target:not([hidden])");
+  await page.evaluate(video => {
+    const { story, engine } = window.__FMV__;
+    Object.assign(story.nodes.start, { video, duration: .95, next: "qte" });
+    engine().playNode("qte");
+  }, "data:video/webm;base64," + verticalClip.toString("base64"));
+  await page.waitForFunction(() => {
+    const video = document.querySelector(".choice-backdrop");
+    if (!video || video.readyState < 2 || video.playbackRate !== .5) return false;
+    const previous = Number(video.dataset.lastTime || 0);
+    video.dataset.lastTime = video.currentTime;
+    return previous > video.currentTime + .05 && video.currentTime >= .4;
+  });
+  assert.equal(await page.$eval(".game-bottom", menu => getComputedStyle(menu).display), "none");
 
   assert.deepEqual(errors, []);
   console.log("✓ 限时选项优先选择较早收束的分支或指定选项，手机手势与 QTE 超时分别触发成功与失败分支");

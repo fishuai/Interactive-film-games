@@ -6207,8 +6207,7 @@
 
   function releasePlaytestHold(hold) {
     if (!hold) return;
-    hold.style.opacity = "0";
-    setTimeout(() => hold.remove(), 220);
+    hold.remove();
   }
 
   function playtestNodeTargets(node) {
@@ -6396,8 +6395,7 @@
       releasePlaytestHold(hold);
     };
     if (nextVideo) {
-      nextVideo.addEventListener("playing", release, { once: true });
-      setTimeout(release, 1000);
+      nextVideo.addEventListener("playtest-frame-ready", release, { once: true });
     } else {
       setTimeout(release, 120);
     }
@@ -6409,7 +6407,19 @@
       return;
     }
     const start = state.selectedNode || P.meta.settings.entry || P.nodes[0].id;
-    if (getNode(start)?.type === "choice" || affectionCharacters().length ||
+    const queue = [start];
+    const visited = new Set();
+    let hasChoice = false;
+    while (queue.length && !hasChoice) {
+      const id = queue.pop();
+      if (visited.has(id)) continue;
+      visited.add(id);
+      const node = getNode(id);
+      if (!node) continue;
+      hasChoice = node.type === "choice";
+      queue.push(...playtestNodeTargets(node));
+    }
+    if (hasChoice || affectionCharacters().length ||
       P.nodes.some((node) => node.type === "qte" || node.affectionEvents?.length || node.journalEvents?.length ||
         (node.choice && ((node.choice.timerEnabled ?? Number(node.choice.timeout) > 0) ||
           node.choice.options?.some((option) => option.position))))) {
@@ -6464,7 +6474,7 @@
     const mediaPortrait = isPortraitMedia(stageClip);
     const mediaClass = mediaPortrait ? " is-portrait" : "";
     const stageMedia = clip && clip.file
-      ? '<video id="pt-video" class="' + mediaClass.trim() + '" src="' + esc(clip.file) + '" poster="' + esc(clip.poster || "") + '" autoplay playsinline></video>'
+      ? '<video id="pt-video" class="' + mediaClass.trim() + '" preload="auto" playsinline></video>'
       : freezePrevious && previousClip.file
       ? '<video id="pt-prev-video" class="' + mediaClass.trim() + '" src="' + esc(previousClip.file) + '" poster="' + esc(previousClip.poster || "") + '" muted playsinline></video>'
       : stageClip && stageClip.poster
@@ -6515,14 +6525,15 @@
     if (video) {
       video.muted = false;
       video.volume = 1;
-      video.play().catch(() => {});
       const startAt = Number(node.in) || 0;
       const endAt = Math.max(startAt, Math.min(Number(node.out) || video.duration || 0, video.duration || Number(node.out) || 0));
       const play = () => video.play().catch(() => {});
-      video.addEventListener("loadedmetadata", () => {
-        try { video.currentTime = startAt; } catch (_) {}
-        play();
-      }, { once: true });
+      window.FMVDemoBuild.prepareVideoFrame(video, clip.file, startAt).then((ok) => {
+        if (!video.isConnected) return;
+        if (!ok && clip.poster) video.poster = clip.poster;
+        video.dispatchEvent(new Event("playtest-frame-ready"));
+        if (ok) play();
+      });
       const finishScene = () => {
         if (node.type !== "scene" || state.playtestAdvancing) return;
         if (playtestNext(node)) advancePlaytest(node, video);

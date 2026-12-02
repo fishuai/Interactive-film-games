@@ -370,6 +370,7 @@
     switch (type) {
       case "node":
         activity.record("info", "进入节点", data.id);
+        if (data.node.video && !stageFrameHold) holdStageFrame();
         onNode(data);
         break;
       case "chapter":
@@ -411,17 +412,12 @@
         onTime(data);
         break;
       case "loading":
-        el.loadingVeil.hidden = Boolean(holdStageFrame());
+        el.loadingVeil.hidden = Boolean(stageFrameHold);
         break;
       case "ready":
         hideLoading();
         el.stageFallback.hidden = true;
-        if (stageFrameHold && el.video) {
-          el.video.addEventListener("playing", releaseStageFrame, { once: true });
-          setTimeout(releaseStageFrame, el.video.paused ? 600 : 60);
-        } else {
-          releaseStageFrame();
-        }
+        releaseStageFrame(true);
         break;
       case "fallback":
         onFallback(data);
@@ -639,10 +635,11 @@
     }
   }
 
-  function releaseStageFrame() {
+  function releaseStageFrame(cut = false) {
     if (!stageFrameHold) return;
     const hold = stageFrameHold;
     stageFrameHold = null;
+    if (cut === true) { hold.remove(); return; }
     hold.style.opacity = "0";
     setTimeout(() => hold.remove(), 220);
   }
