@@ -366,6 +366,12 @@
   }
 
   function bindGlobal() {
+    document.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-open-button-sound]");
+      if (!button) return;
+      event.preventDefault();
+      openButtonSoundLibrary(button.closest("label")?.querySelector("input[type=file]"));
+    });
     document.addEventListener("click", onGlobalClick);
     document.addEventListener("keydown", onKeyDown);
 
@@ -2226,8 +2232,238 @@
     return node.choice.style;
   }
 
+  const buttonSoundCategories = [
+    { id: "click", title: "点击", names: ["柔和点按", "清脆点按", "木质轻击", "塑料开关", "金属轻点", "低沉按键"], hz: [480, 1180, 230, 820, 1520, 160], duration: .08, sweep: -10, wave: "triangle" },
+    { id: "confirm", title: "确认", names: ["轻柔确认", "清亮确认", "双音通过", "清晨提示", "短促通过", "上扬确认"], hz: [540, 720, 660, 880, 950, 495], duration: .18, sweep: 8, wave: "sine" },
+    { id: "warning", title: "警告", names: ["低音超时", "误触短音", "下降提示", "电子警示", "短促警报", "闷响失败"], hz: [260, 350, 520, 760, 970, 175], duration: .22, sweep: -14, wave: "triangle" },
+    { id: "hover", title: "悬停", names: ["细微经过", "轻弹经过", "柔滑经过", "微亮提示", "快速触碰", "低调切换"], hz: [380, 790, 530, 1240, 1030, 290], duration: .045, sweep: 2, wave: "sine" },
+    { id: "motion", title: "移动", names: ["轻扫", "短滑动", "柔和掠过", "快速划动", "低频掠过", "收尾滑动"], hz: [180, 330, 420, 600, 110, 250], duration: .31, sweep: -9, wave: "noise" },
+    { id: "retro", title: "复古", names: ["像素点按", "像素确认", "街机启动", "电子拨动", "复古警报", "芯片提示"], hz: [560, 730, 390, 960, 270, 810], duration: .14, sweep: 6, wave: "square" },
+  ];
+  const buttonSoundPresets = buttonSoundCategories.flatMap((group) => group.names.map((name, index) => ({
+    id: group.id + "-" + index, name, category: group.id, frequency: group.hz[index],
+    duration: +(group.duration * (.75 + index * .12)).toFixed(3),
+    sweep: group.sweep + index * 1.5, wave: group.wave, attack: .003, damping: 15 + index * 4,
+  })));
+
+  function synthesizeButtonSound({ name, frequency, duration, damping, sweep, wave, attack }) {
+    const sampleRate = 22050;
+    const samples = Math.round(duration * sampleRate);
+    const bytes = new ArrayBuffer(44 + samples * 2);
+    const view = new DataView(bytes);
+    const word = (offset, label) => [...label].forEach((char, index) => view.setUint8(offset + index, char.charCodeAt(0)));
+    word(0, "RIFF");
+    view.setUint32(4, bytes.byteLength - 8, true);
+    word(8, "WAVE");
+    word(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    word(36, "data");
+    view.setUint32(40, samples * 2, true);
+    let phase = 0;
+    let noise = 123456;
+    for (let i = 0; i < samples; i++) {
+      const t = i / sampleRate;
+      const envelope = Math.min(1, t / Math.max(.001, attack), (duration - t) / .012) * Math.exp(-damping * t);
+      phase += 2 * Math.PI * frequency * 2 ** (sweep * (t / duration) / 12) / sampleRate;
+      noise = (Math.imul(noise, 1664525) + 1013904223) >>> 0;
+      const base = Math.sin(phase);
+      const tone = wave === "noise" ? (noise / 2147483648 - 1) * .65 + base * .35 :
+        wave === "square" ? Math.sign(base) * .7 : wave === "triangle" ? Math.asin(base) * 2 / Math.PI :
+        base + .2 * Math.sin(phase * 1.5);
+      view.setInt16(44 + i * 2, Math.round(tone * envelope * 11000), true);
+    }
+    return new File([bytes], name + ".wav", { type: "audio/wav" });
+  }
+
+  function openButtonSoundLibrary(input) {
+    if (!input?.isConnected) return;
+    const prefix = "button-sound:";
+    const dialog = document.createElement("dialog");
+    dialog.className = "charge-workbench sound-library";
+    const categories = buttonSoundCategories.map(({ id, title }) => '<option value="' + id + '">' + title + '</option>').join("");
+    const numeric = (key, label, min, max, step) =>
+      '<label>' + label + '<input type="number" data-generator="' + key + '" min="' + min + '" max="' + max + '" step="' + step + '"></label>';
+    dialog.innerHTML = '<header><strong>按钮音效库</strong><button type="button" data-close>关闭</button></header>' +
+      '<div class="sound-library-body"><section><h3>挑选音效</h3><div class="sound-library-filters">' +
+      '<label>名称<input type="search" data-filter="query"></label>' +
+      '<label>来源<select data-filter="source"><option value="">全部</option><option value="preset">内置预制</option><option value="local">已保存到本机</option></select></label>' +
+      '<label>用途<select data-filter="category"><option value="">全部</option>' + categories + '<option value="import">导入</option></select></label>' +
+      '<label>时长<select data-filter="duration"><option value="">全部</option><option value="short">短 · 100 ms 内</option><option value="medium">中 · 100–250 ms</option><option value="long">长 · 超过 250 ms</option></select></label></div>' +
+      '<label>导入音效<input type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.webm" data-import></label>' +
+      '<ul data-sounds></ul></section><section><h3>自定义生成</h3>' +
+      '<label>从预制开始<select data-preset>' + buttonSoundPresets.map(({ id, name }) =>
+        '<option value="' + id + '">' + name + '</option>').join("") + '</select></label>' +
+      '<label>保存名称 <input type="text" maxlength="64" data-generator-name></label><div class="sound-library-filters">' +
+      '<label>波形<select data-generator="wave"><option value="sine">正弦</option><option value="triangle">三角</option><option value="square">方波</option><option value="noise">噪声</option></select></label>' +
+      numeric("frequency", "基频 Hz", 60, 3000, 1) + numeric("duration", "时长 秒", .025, 3, .005) +
+      numeric("sweep", "音高变化 半音", -24, 24, 0.5) + numeric("attack", "起音 秒", .001, .1, .001) +
+      numeric("damping", "衰减", 1, 80, 1) + '</div><div class="field-row">' +
+      '<button type="button" data-preview-generated>试听生成参数</button><button type="button" data-generate>生成并保存到本机</button></div></section>' +
+      '<section><h3>搜索音效素材</h3><label>英文关键词 <input type="search" value="soft button click" data-query></label>' +
+      '<div><a data-freesound target="_blank" rel="noopener noreferrer">Freesound ↗</a> · <a href="https://mixkit.co/free-sound-effects/click/" target="_blank" rel="noopener noreferrer">Mixkit ↗</a></div>' +
+      '<small>下载合适的音效后，从上方导入并选用。使用前请核对素材许可。</small></section><p role="status"></p></div>';
+    document.body.append(dialog);
+    const get = (selector) => dialog.querySelector(selector);
+    const status = get("[role=status]");
+    const list = get("[data-sounds]");
+    let audio;
+    let url;
+    function stopAudio() {
+      audio?.pause();
+      if (url) URL.revokeObjectURL(url);
+      audio = null;
+      url = null;
+    }
+    const button = (label, click) => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.textContent = label;
+      item.onclick = click;
+      return item;
+    };
+    let localItems = [];
+    function audition(file) {
+      stopAudio();
+      url = URL.createObjectURL(file);
+      audio = new Audio(url);
+      audio.play().catch(() => { status.textContent = "无法试听此音效"; });
+    }
+    function assign(file) {
+      if (!input.isConnected) { dialog.close(); return; }
+      const data = new DataTransfer();
+      data.items.add(file);
+      input.files = data.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      dialog.close();
+    }
+    function renderList() {
+      const filter = (name) => get('[data-filter="' + name + '"]').value;
+      list.replaceChildren();
+      const matches = (item, source) => {
+        const category = buttonSoundCategories.find((entry) => entry.id === item.category)?.title || "导入";
+        const terms = filter("query").trim().toLowerCase().split(/\s+/);
+        const duration = item.duration == null ? "" : item.duration <= .1 ? "short" : item.duration <= .25 ? "medium" : "long";
+        return (!filter("source") || filter("source") === source) && (!filter("category") || filter("category") === item.category) &&
+          (!filter("duration") || filter("duration") === duration) &&
+          terms.every((term) => (item.name + " " + category + " " + item.category).toLowerCase().includes(term));
+      };
+      function append(item, source) {
+        const row = document.createElement("li");
+        row.dataset.soundSource = source;
+        const name = document.createElement("span");
+        name.textContent = item.name + (item.duration ? " · " + Math.round(item.duration * 1000) + " ms" : "");
+        const file = () => item.file || synthesizeButtonSound(item);
+        row.append(name, button("试听", () => audition(file())), button("选用", async () => {
+          const selected = file();
+          if (source === "preset" && !await save(selected, item, "preset:" + item.id)) return;
+          assign(selected);
+        }));
+        if (source === "local") row.append(button("删除", async () => {
+          try { await deleteMediaBlob(item.key); await refresh(); }
+          catch (_) { status.textContent = "删除本机音效失败"; }
+        }));
+        list.append(row);
+      }
+      localItems.filter((item) => matches(item, "local")).forEach((item) => append(item, "local"));
+      buttonSoundPresets.filter((item) => matches(item, "preset")).forEach((item) => append(item, "preset"));
+      if (!list.children.length) list.textContent = "没有符合筛选条件的音效";
+    }
+    async function refresh() {
+      try {
+        const db = await openMediaDB();
+        const keys = await new Promise((resolve, reject) => {
+          const request = db.transaction(MEDIA_STORE, "readonly").objectStore(MEDIA_STORE)
+            .getAllKeys(IDBKeyRange.bound(prefix, prefix + "\uffff"));
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        const items = await Promise.all(keys.reverse().map(async (key) => [key, await getMediaBlob(key)]));
+        if (!dialog.open) return;
+        localItems = items.flatMap(([key, value]) => value instanceof File
+          ? [{ key, file: value, name: value.name, category: "import" }] : value?.file ? [{ ...value, key }] : []);
+      } catch (_) { status.textContent = "无法读取本机音效库"; }
+      if (dialog.open) renderList();
+    }
+    function mediaDuration(file) {
+      return new Promise((resolve) => {
+        const objectUrl = URL.createObjectURL(file);
+        const media = document.createElement("audio");
+        const done = () => {
+          clearTimeout(timer);
+          URL.revokeObjectURL(objectUrl);
+          media.onloadedmetadata = media.onerror = null;
+          resolve(Number.isFinite(media.duration) ? media.duration : null);
+        };
+        const timer = setTimeout(done, 1600);
+        media.onloadedmetadata = media.onerror = done;
+        media.preload = "metadata";
+        media.src = objectUrl;
+      });
+    }
+    async function save(file, metadata = {}, id) {
+      if (!file || !/\.(mp3|wav|ogg|m4a|aac|webm)$/i.test(file.name) || file.size > 1024 * 1024) {
+        status.textContent = "请选择 1 MB 以内的 MP3、WAV、OGG、M4A、AAC 或 WebM。";
+        return false;
+      }
+      const types = { mp3: "mpeg", m4a: "mp4" };
+      const ext = file.name.split(".").pop().toLowerCase();
+      const normalized = new File([file], file.name, { type: "audio/" + (types[ext] || ext) });
+      const key = prefix + (id || Date.now() + "-" + Math.random().toString(36).slice(2));
+      const record = { file: normalized, name: metadata.name || file.name, category: metadata.category || "import",
+        duration: metadata.duration ?? await mediaDuration(normalized) };
+      if (!await putMediaBlob(key, record)) { status.textContent = "保存音效失败"; return false; }
+      status.textContent = "已保存到本机音效库";
+      await refresh();
+      return true;
+    }
+    const preset = () => buttonSoundPresets.find((item) => item.id === get("[data-preset]").value);
+    const fields = [...dialog.querySelectorAll("[data-generator]")];
+    function loadPreset() {
+      const model = preset();
+      get("[data-generator-name]").value = model.name + " 自定义";
+      fields.forEach((field) => { field.value = model[field.dataset.generator]; });
+    }
+    function readGenerator() {
+      const model = { ...preset(), name: get("[data-generator-name]").value.trim() || "自定义按钮音效" };
+      for (const field of fields) {
+        const key = field.dataset.generator;
+        model[key] = field.type === "number"
+          ? Math.max(Number(field.min), Math.min(Number(field.max), Number.isFinite(field.valueAsNumber) ? field.valueAsNumber : model[key]))
+          : field.value;
+      }
+      return model;
+    }
+    get("[data-preset]").onchange = loadPreset;
+    loadPreset();
+    dialog.querySelectorAll("[data-filter]").forEach((field) => field.addEventListener("input", renderList));
+    get("[data-preview-generated]").onclick = () => audition(synthesizeButtonSound(readGenerator()));
+    const query = get("[data-query]");
+    const search = () => { get("[data-freesound]").href = "https://freesound.org/search/?q=" + encodeURIComponent(query.value.trim()); };
+    query.oninput = search;
+    search();
+    get("[data-generate]").onclick = () => {
+      const model = readGenerator();
+      save(synthesizeButtonSound(model), model);
+    };
+    get("[data-import]").onchange = (event) => save(event.target.files[0]);
+    get("[data-close]").onclick = () => dialog.close();
+    dialog.addEventListener("close", () => { stopAudio(); dialog.remove(); }, { once: true });
+    dialog.showModal();
+    refresh();
+  }
+
+  function soundPickerButton() {
+    return '<button type="button" class="mini-btn" data-open-button-sound>挑选 / 生成音效</button>';
+  }
+
   function interactionSound(config) {
-    return '<div class="field"><label>操作音效 <input type="file" accept=".mp3,.wav,.ogg,.m4a,.aac,.webm,audio/*" data-interaction-sound></label>' +
+    return '<div class="field"><label>操作音效 <input type="file" accept=".mp3,.wav,.ogg,.m4a,.aac,.webm,audio/*" data-interaction-sound>' + soundPickerButton() + '</label>' +
       (config.sound ? '<button class="mini-btn" data-act="clear-interaction-sound">移除音效</button>' : '') + '</div>';
   }
 

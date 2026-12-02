@@ -1878,3 +1878,12 @@ button:focus:not(:focus-visible), video:focus, .pt-transport button:focus { outl
 .charge-workbench .rotation-dial input { padding: 2px; }
 .charge-workbench [data-charge-panel="geometry"] { display: grid; gap: 10px; }
 .charge-layer-heading { font-size: 12px; color: #a8b6c9; padding-top: 8px; border-top: 1px solid #354153; }
+.sound-library { width: min(580px, 94vw); }
+.sound-library-body { padding: 16px; display: grid; gap: 16px; }
+.sound-library-body section { display: grid; gap: 7px; }
+.sound-library-body ul { margin: 0; padding: 0; list-style: none; max-height: 30vh; overflow: auto; }
+.sound-library-body li { display: grid; grid-template-columns: minmax(0,1fr) repeat(3,auto); gap: 5px; align-items: center; padding: 4px 0; }
+.sound-library-body li span { overflow-wrap: anywhere; }
+.sound-library-body a { color: #91c8ff; }
+.sound-library-filters { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; }
+.sound-library-filters label { display: grid; gap: 3px; }

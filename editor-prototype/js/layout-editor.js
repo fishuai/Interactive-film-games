@@ -19,7 +19,7 @@
       [["frame","外边框颜色"],["plate","背板颜色"],["shadow","阴影颜色"]].map(([key,label]) =>
         '<label>' + label + '<input class="input" data-layer-color="' + key + '" type="text" placeholder="#rrggbb，空为默认"></label>').join("") +
       [["enterSound","移入音效"],["leaveSound","移出音效"],["pressSound","按下音效"]].map(([key,label]) =>
-        '<label>' + label + '<input type="file" data-button-sound="' + key + '" accept="audio/mpeg,audio/wav,audio/ogg,audio/mp4,audio/webm"></label><button type="button" data-clear-button-sound="' + key + '">移除' + label + '</button>').join("") +
+        '<label>' + label + '<input type="file" data-button-sound="' + key + '" accept="audio/mpeg,audio/wav,audio/ogg,audio/mp4,audio/webm"><button type="button" data-open-button-sound>挑选 / 生成音效</button></label><button type="button" data-clear-button-sound="' + key + '">移除' + label + '</button>').join("") +
       '</details><div class="layout-thumb-controls"><label><input type="checkbox" data-thumb-map> 显示拇指分区</label>' +
       '<div class="layout-editor-fields"><label>持机手<select class="select" data-thumb-hand><option value="right">右手</option><option value="left">左手</option></select></label>' +
       '<label>年龄档<select class="select" data-thumb-age><option value="adult">30–49 岁</option><option value="conservative" selected>50–60 岁</option></select></label></div>' +
