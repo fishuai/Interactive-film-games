@@ -25,7 +25,7 @@ const project = {
       { text: "右侧路线", target: "right" },
     ] } },
     { id: "left", type: "scene", code: "B", chapter: "chapter", in: 0, out: 2 },
-    { id: "right", type: "scene", code: "C", chapter: "chapter", in: 0, out: 2, moneyDelta: 900 },
+    { id: "right", type: "scene", code: "C", title: "【选项】制作标题", treeTitle: "出师未捷腰先闪", chapter: "chapter", in: 0, out: 2, moneyDelta: 900 },
   ],
 };
 const modelWindow = {};
@@ -216,28 +216,48 @@ try {
   const toggle = "[data-story-toggle]";
   await page.waitForFunction(() => document.querySelector("[data-story-toggle]").style.opacity === "0.75");
   const bounds = await page.$eval(toggle, button => button.getBoundingClientRect().toJSON());
-  assert.ok(Math.abs(bounds.width - 76) < 1);
-  assert.ok(Math.abs(bounds.left - (390 - 76) * .60) < 2);
+  assert.equal(await page.$eval("#story-tree-title", title => title.textContent), "江湖足迹");
+  assert.equal(await page.$eval(".story-node.is-current", card => card.textContent), "出师未捷腰先闪");
+  const panel = await page.$eval(".story-tree-card", card => card.getBoundingClientRect().toJSON());
+  assert.ok(panel.height >= 844 * .65 && panel.height <= 844 * .75);
+  assert.ok(Math.abs(panel.left - (390 - panel.right)) < 2);
+  assert.ok(bounds.left >= panel.left && bounds.right <= panel.right && bounds.bottom <= panel.bottom);
   assert.equal(await page.$eval(toggle, button => getComputedStyle(button).opacity), "0.75");
 
   assert.equal(await page.$eval(toggle, button => button.textContent), "隐藏");
   await page.tap(toggle);
   assert.equal(await page.$eval("#deadend-root", root => root.hidden), true);
   assert.equal(await page.$eval(toggle, button => button.textContent), "显示");
-  assert.deepEqual(await page.$eval(toggle, button => button.getBoundingClientRect().toJSON()), bounds);
+  const showBounds = await page.$eval(toggle, button => button.getBoundingClientRect().toJSON());
+  assert.ok(Math.abs(showBounds.width - 76) < 1);
+  assert.ok(Math.abs(showBounds.left - (390 - 76) * .60) < 2);
   await page.focus(toggle);
   await page.keyboard.press("Enter");
   await page.waitForSelector("#deadend-root", { visible: true });
   await page.setViewport({ width: 1440, height: 900, isMobile: true, hasTouch: true });
   const frame = await page.$eval("#app", app => app.getBoundingClientRect().toJSON());
   const overlay = await page.$eval("#deadend-root", root => root.getBoundingClientRect().toJSON());
-  assert.ok(Math.abs(frame.width / frame.height - 9 / 16) < 0.01);
+  assert.ok(Math.abs(frame.width / frame.height - 390 / 844) < 0.01);
   assert.ok(Math.abs(frame.left - (1440 - frame.width) / 2) < 2);
   assert.equal(overlay.width, frame.width);
   assert.equal(await page.evaluate(() => window.__FMV__.engine().snapshot().trail.includes("right")), true);
-  await page.click('[data-story-jump="start"]');
+  const currentCard = await page.$eval(".story-node.is-current", card => card.getBoundingClientRect().toJSON());
+  const touch = await page.touchscreen.touchStart(currentCard.left + currentCard.width / 2, currentCard.top + currentCard.height / 2);
+  await touch.move(currentCard.left + currentCard.width / 2 - 24, currentCard.top + currentCard.height / 2);
+  await touch.end();
+  assert.equal(await page.$eval("#deadend-root", root => root.hidden), false, "拖动结束不应触发场景跳转");
+  await page.focus('[data-story-jump="start"]');
+  await page.keyboard.press("Enter");
   await page.waitForFunction(() => window.__FMV__.engine().state.nodeId === "start");
   assert.equal(await page.evaluate(() => window.__FMV__.engine().state.flags.money), 100);
+  await page.evaluate(() => window.__FMV__.engine().finishNode());
+  await page.waitForSelector("#choice-list .choice-card", { visible: true });
+  await page.tap("#choice-list .choice-card:first-child");
+  await page.waitForFunction(() => window.__FMV__.engine()?.state.nodeId === "left");
+  await page.evaluate(() => window.__FMV__.engine().finishNode());
+  await page.waitForSelector(".story-node.is-history", { visible: true });
+  assert.deepEqual(await page.$eval(".story-node.is-history", card => [card.textContent, card.disabled, card.hasAttribute("data-story-jump")]), ["出师未捷腰先闪", true, false]);
+  assert.equal(await page.$(".story-node.is-locked"), null);
   assert.deepEqual(errors, []);
   console.log("✓ 手机竖屏试玩从当前工程启动，可选择分支并在无后继场景结束");
   await openFreshEditor();
@@ -1162,14 +1182,67 @@ try {
     Object.assign(story.nodes.start, { video, duration: .95, next: "qte" });
     engine().playNode("qte");
   }, "data:video/webm;base64," + verticalClip.toString("base64"));
-  await page.waitForFunction(() => {
-    const video = document.querySelector(".choice-backdrop");
-    if (!video || video.readyState < 2 || video.playbackRate !== .5) return false;
-    const previous = Number(video.dataset.lastTime || 0);
-    video.dataset.lastTime = video.currentTime;
-    return previous > video.currentTime + .05 && video.currentTime >= .4;
-  });
+  assert.equal(await page.$(".choice-backdrop"), null);
+  assert.equal(await page.evaluate(() => window.__FMV__.story.nodes.qte.qte.charge.background.enabled), true);
   assert.equal(await page.$eval(".game-bottom", menu => getComputedStyle(menu).display), "none");
+
+  const choiceHandoff = structuredClone(project);
+  choiceHandoff.meta.settings.entry = "select";
+  await startInteraction(choiceHandoff);
+  await page.evaluate((src) => {
+    const { story, engine } = window.__FMV__;
+    Object.assign(story.nodes.start, { video: src, duration: .95 });
+    Object.assign(story.nodes.right, { video: src, duration: .95 });
+    engine().playNode("select");
+  }, "data:video/webm;base64," + verticalClip.toString("base64"));
+  await page.waitForFunction(() => document.querySelector(".choice-backdrop")?.readyState >= 2);
+  assert.ok(await page.evaluate(() => {
+    const backdrop = document.querySelector(".choice-backdrop");
+    const reference = document.createElement("canvas");
+    reference.width = backdrop.videoWidth;
+    reference.height = backdrop.videoHeight;
+    reference.getContext("2d").drawImage(backdrop, 0, 0);
+    const handoff = window.__FMV__.engine().choose(1);
+    const hold = document.querySelector(".stage-frame-hold");
+    const vignette = document.querySelector(".stage-vignette");
+    return handoff && hold && hold.width === reference.width &&
+      Number(getComputedStyle(vignette).zIndex) > Number(getComputedStyle(hold).zIndex) &&
+      Boolean(hold.compareDocumentPosition(vignette) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+      hold.getContext("2d").getImageData(2, 2, 1, 1).data.every((value, index) =>
+        value === reference.getContext("2d").getImageData(2, 2, 1, 1).data[index]);
+  }));
+  await page.waitForSelector(".stage-frame-hold", { hidden: true });
+
+  for (const [success, outcome, destination] of [[false, "", "left"], [true, "", "right"], [false, "overcharge", "failed"]]) {
+    await startInteraction(interactionProject);
+    await page.evaluate(async (src) => {
+      const { story, engine } = window.__FMV__;
+      Object.assign(story.nodes.start, { video: src, start: 0, duration: .85, interactions: [{ id: "qte", at: .24 }] });
+      Object.assign(story.nodes.qte, { successNext: "right", failureNext: "left", qte: {
+        gesture: "charge", charge: { overNext: "failed" },
+      } });
+      await engine().playNode("start");
+      engine().finishNode();
+    }, "data:video/webm;base64," + verticalClip.toString("base64"));
+    await page.waitForSelector("#qte-target.charge-target:not([hidden])", { visible: true });
+    const resumed = await page.evaluate((success, outcome) => {
+      const engine = window.__FMV__.engine();
+      const time = engine.video.currentTime;
+      const seeking = engine.video.seeking;
+      engine.resolveQte(success, undefined, outcome || undefined);
+      return { time, seeking, id: engine.state.nodeId };
+    }, success, outcome);
+    assert.equal(resumed.id, "start");
+    assert.equal(resumed.seeking, false);
+    assert.ok(Math.abs(resumed.time - .24) < .025);
+    await page.waitForFunction(() => {
+      const engine = window.__FMV__.engine();
+      return engine.state.nodeId === "start" && engine.video.currentTime > .36;
+    });
+    await page.waitForFunction(id => window.__FMV__.engine().state.nodeId === id, {}, destination);
+  }
+
+
 
   assert.deepEqual(errors, []);
   console.log("✓ 限时选项优先选择较早收束的分支或指定选项，手机手势与 QTE 超时分别触发成功与失败分支");

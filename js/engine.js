@@ -31,6 +31,7 @@
         chapterId: null,
         startedAt: 0,
         trail: [],
+        effectivePath: [],
         entries: Object.create(null),
       };
 
@@ -63,7 +64,8 @@
         if (this.mode === "video" && !this.choiceOpen && !this.finishedNode) this.finishNode();
       };
       this._onError = () => {
-        if (this.mode === "video" && this.node && !this.choiceOpen && !this.finishedNode) {
+        if (this.mode === "video" && this.node && (!this.choiceOpen || this.railGroup && !this.railGroup.held) && !this.finishedNode) {
+          this.scenePlaybackFailed = true;
           this._startFallback(this.video.currentTime || this.nodeStart);
           this.emit("videoerror", { node: this.node });
         }
@@ -104,6 +106,7 @@
         playtime: 0,
         chapterId: null,
         trail: [],
+        effectivePath: [],
         entries: Object.create(null),
         startedAt: Date.now(),
       };
@@ -119,6 +122,8 @@
       this.state.history = L.clone(snapshot.history || []);
       this.journalUnlocked = new Set(Array.isArray(snapshot.journalUnlocked) ? snapshot.journalUnlocked : []);
       this.state.trail = Array.isArray(snapshot.trail) ? snapshot.trail.filter((id) => Object.hasOwn(this.story.nodes, id)) : [];
+      this.state.effectivePath = (Array.isArray(snapshot.effectivePath) ? L.clone(snapshot.effectivePath) :
+        this.state.trail.map((id) => ({ id }))).filter((entry) => entry && Object.hasOwn(this.story.nodes, entry.id));
       this.state.entries = Object.assign(Object.create(null), snapshot.entries || {});
       this.state.playtime = Number(snapshot.playtime) || 0;
       this.state.chapterId = snapshot.chapter || null;
@@ -130,11 +135,24 @@
       return true;
     }
 
-    jumpToVisited(id) {
-      if (!this.state.trail.includes(id) || !Object.hasOwn(this.story.nodes, id)) return false;
-      const entry = this.state.entries[id];
-      if (entry) this.state.flags = L.clone(entry);
-      this.playNode(id);
+    canJumpToPath(index) {
+      const entry = this.state.effectivePath?.[index];
+      const snapshot = entry?.snapshot;
+      return this.story.nodes[entry?.id]?.type === "scene" && snapshot?.flags &&
+        ["journalUnlocked", "affectionApplied", "qteCompleted", "history"].every((key) => Array.isArray(snapshot[key])) &&
+        typeof snapshot.sceneMoneyApplied === "boolean" && Object.hasOwn(snapshot, "sceneQteNext");
+    }
+
+    jumpToVisited(id, index = this.state.effectivePath?.findLastIndex((entry) => entry.id === id)) {
+      if (!this.canJumpToPath(index)) return false;
+      const entry = this.state.effectivePath[index];
+      if (entry.id !== id) return false;
+      const snapshot = L.clone(entry.snapshot);
+      this.state.effectivePath.length = index + 1;
+      this.state.flags = snapshot.flags;
+      this.state.history = snapshot.history;
+      this.journalUnlocked = new Set(snapshot.journalUnlocked);
+      this.playNode(id, { rewind: snapshot });
       return true;
     }
 
@@ -153,6 +171,7 @@
       this._resetChoice();
       if (wasChoiceOpen) this.emit("choiceClosed", {});
       this.finishedNode = false;
+      this.scenePlaybackFailed = false;
       this.paused = false;
       this.state.nodeId = id;
       if (!this.state.trail) this.state.trail = [];
@@ -161,13 +180,27 @@
         this.state.entries[id] = L.clone(this.state.flags);
       }
       this.node = node;
-      this.affectionApplied = new Set(opts.resume?.affectionApplied || []);
+      this.affectionApplied = new Set(opts.rewind?.affectionApplied || opts.resume?.affectionApplied || []);
       const restoredTime = Number(opts.resume?.time) - (Number(node.start) || 0);
-      this.qteCompleted = new Set((node.interactions || [])
+      this.qteCompleted = new Set(opts.rewind?.qteCompleted || (node.interactions || [])
         .filter((event) => event.at < restoredTime - 0.001).map((event) => event.id));
       this.activeSceneQte = null;
-      this.sceneMoneyApplied = Boolean(opts.resume?.sceneMoneyApplied);
-      this.sceneQteNext = null;
+      this.sceneMoneyApplied = Boolean(opts.rewind?.sceneMoneyApplied ?? opts.resume?.sceneMoneyApplied);
+      this.sceneQteNext = opts.rewind?.sceneQteNext ?? null;
+      this.state.effectivePath ||= [];
+      if (!opts.rewind && (!opts.resume || this.state.effectivePath.at(-1)?.id !== id)) {
+        const entry = { id };
+        if (!opts.resume && node.type === "scene") entry.snapshot = {
+          flags: L.clone(this.state.flags),
+          history: L.clone(this.state.history),
+          journalUnlocked: [...(this.journalUnlocked || [])],
+          affectionApplied: [...this.affectionApplied],
+          qteCompleted: [...this.qteCompleted],
+          sceneMoneyApplied: this.sceneMoneyApplied,
+          sceneQteNext: this.sceneQteNext,
+        };
+        this.state.effectivePath.push(entry);
+      }
       this.lines = L.sortedLines(node);
       this.lineIndex = -1;
       this.nodeStart = Number(node.start) || 0;
@@ -190,7 +223,7 @@
         }
         const routed = L.resolveNext(node.next, this.state.flags);
         if (routed) this.playNode(routed);
-        else this.emit("deadend", { node: node });
+        else this.emit("error", { message: "条件节点没有可继续的场景" });
         return;
       }
       this._branchHops = 0;
@@ -256,6 +289,7 @@
       if (token !== this._playToken) return;
 
       if (!ok) {
+        this.scenePlaybackFailed = true;
         this._startFallback(seek || this.nodeStart);
         this.emit("videoerror", { node: node });
         return;
@@ -332,9 +366,9 @@
       let dt = (now - this._lastNow) / 1000;
       this._lastNow = now;
       if (dt > 0.25) dt = 0.25;
-      if (!this.node) return;
+      if (!this.node || this.mode === "loading" || (this.mode === "video" && this.video.seeking)) return;
 
-      if (this.mode === "fallback" && !this.paused && !this.choiceOpen && !this.finishedNode) {
+      if (this.mode === "fallback" && !this.paused && (!this.choiceOpen || this.railGroup && !this.railGroup.held) && !this.finishedNode) {
         this.fallbackElapsed = Math.min(
           this.nodeStart + this.endLocal,
           this.fallbackElapsed + dt
@@ -344,6 +378,10 @@
       if (this._isPlaying() && !this.paused) this.state.playtime += dt;
 
       const t = this.localTime();
+      if (this.railGroup && !this.paused) {
+        const elapsed = this.railGroupTime();
+        this.applySceneAffection(this.railGroup.start - this.nodeStart + elapsed);
+      }
       if (!this.paused && !this.choiceOpen && !this.finishedNode && ["video", "fallback"].includes(this.mode)) {
         if (this.openSceneQte(t - this.nodeStart)) return;
         if (this._isPlaying()) this.applySceneAffection(t - this.nodeStart);
@@ -430,6 +468,21 @@
       }
     }
 
+    railGroupTime() {
+      const group = this.railGroup;
+      if (!group) return null;
+      if (!group.held) {
+        const time = this.localTime();
+        group.elapsed = Math.max(0, Math.min(group.end, time) - group.start);
+        if (time >= group.end - 0.001 || this.video.ended && this.mode === "video") {
+          group.held = true;
+          group.elapsed = group.end - group.start;
+          if (this.mode === "video") this.video.pause();
+        }
+      }
+      return group.elapsed;
+    }
+
     openSceneQte(elapsed) {
       const event = this.node.interactions?.find((item) => item.at <= elapsed + 0.001 && !this.qteCompleted.has(item.id));
       const qte = this.story.nodes[event?.id];
@@ -440,13 +493,34 @@
       this.choiceOpen = true;
       if (!this.state.trail.includes(event.id)) this.state.trail.push(event.id);
       this.setSkip(false);
+      const delay = window.FMVDemoBuild.railGroupDelay(qte.qte);
+      if (delay > 0) {
+        const start = this.nodeStart + event.at;
+        this.railGroup = { start, end: Math.min(start + delay, this.nodeStart + this.endLocal), elapsed: 0, held: false };
+        this.emit("qte", { config: qte.qte });
+        return true;
+      }
       if (this.mode === "video") {
-        this.video.pause();
-        this.video.currentTime = Math.min(this.video.duration || Infinity, this.nodeStart + event.at);
+        this.emit("interactionSeeking", {});
+        const token = this._playToken;
+        const time = this.nodeStart + event.at;
+        const load = new AbortController();
+        this._videoLoad = load;
+        window.FMVDemoBuild.prepareVideoFrame(this.video, this.node.video, time, load.signal).then((ok) => {
+          if (this._videoLoad === load) this._videoLoad = null;
+          if (token !== this._playToken || this.activeSceneQte !== event) return;
+          if (!ok) {
+            this.scenePlaybackFailed = true;
+            this.mode = "fallback";
+            this.fallbackElapsed = time;
+          }
+          this.emit("interactionSeekReady", { decoded: ok });
+          this.emit("qte", { config: qte.qte || {} });
+        });
       } else {
         this.fallbackElapsed = this.nodeStart + event.at;
+        this.emit("qte", { config: qte.qte || {} });
       }
-      this.emit("qte", { config: qte.qte || {} });
       return true;
     }
 
@@ -482,6 +556,7 @@
         this.video.pause();
       } catch (_) {}
 
+      if (this.scenePlaybackFailed && this.node.type === "ending") return;
       if (this.node.type === "ending") {
         const ending =
           (this.story.endings || []).find((e) => e.id === this.node.ending) || {
@@ -499,7 +574,8 @@
       if (this.node.type === "scene") this.settleSceneMoney();
       const next = this.sceneQteNext || L.resolveNext(this.node.next, this.state.flags);
       if (next) this.playNode(next);
-      else if (this.node.type === "scene") this.emit("deadend", { node: this.node });
+      else if (this.node.type === "scene" && !this.scenePlaybackFailed) this.emit("deadend", { node: this.node });
+      else if (this.scenePlaybackFailed) return;
       else this.emit("error", { message: "互动节点没有可继续的场景" });
     }
 
@@ -523,11 +599,15 @@
       const options = (this.node.options || []).map((option, i) => ({
         index: i,
         text: option.text,
+        id: option.id,
+        treeTitle: option.treeTitle,
         position: option.position,
         hint: option.hint || "",
         locked: !L.evalCond(option.require, this.state.flags),
         lockText: option.lockText || "条件未满足",
       }));
+      const entry = this.state.effectivePath.at(-1);
+      if (entry?.id === this.state.nodeId) entry.options = options.map(({ text, index, id, treeTitle }) => ({ text, index, id, treeTitle }));
       this.emit("choice", {
         node: this.node,
         prompt: this.node.prompt || "",
@@ -549,6 +629,8 @@
         return false;
       }
       this._resetChoice();
+      const entry = this.state.effectivePath.at(-1);
+      if (entry?.id === this.state.nodeId) entry.selected = index;
       this.state.flags = L.applyEffects(this.state.flags, option);
       const prompt = this.node.prompt || "";
       this.state.history.push({
@@ -559,7 +641,7 @@
       });
       if (this.state.history.length > 300) this.state.history.splice(0, this.state.history.length - 300);
       this.emit("choiceMade", { option: option, index: index, flags: L.clone(this.state.flags), sound: this.node.sound, automatic });
-      this.emit("choiceClosed", {});
+      this.emit("choiceClosed", { videoHandoff: Boolean(option.next) });
       if (option.next) this.playNode(option.next);
       else this.finishNode();
       return true;
@@ -577,13 +659,15 @@
         this.qteCompleted.add(event.id);
         if (next) this.sceneQteNext = next;
       }
+      const cutOnSuccess = success && next && qte.qte?.gesture === "charge" && qte.qte.charge?.cutOnSuccess === true;
+      const finishScene = event && (cutOnSuccess || event.at >= this.endLocal - 0.001 ||
+        (this.mode === "video" && this.video.ended));
       this.activeSceneQte = null;
       this._resetChoice();
-      this.emit("choiceClosed", {});
+      this.emit("choiceClosed", { videoHandoff: Boolean(next || (event && this.mode === "video")),
+        resumeVideo: Boolean(event && !finishScene && this.mode === "video") });
       if (event) {
-        const cutOnSuccess = success && next && qte.qte?.gesture === "charge" && qte.qte.charge?.cutOnSuccess === true;
-        if (cutOnSuccess || event.at >= this.endLocal - 0.001 ||
-            (this.mode === "video" && this.video.ended)) this.finishNode();
+        if (finishScene) this.finishNode();
         else if (this.mode === "video") this._playVideo();
       } else if (next) {
         this.playNode(next);
@@ -598,7 +682,7 @@
       const node = this.node;
       if (node.timeoutNext) {
         this._resetChoice();
-        this.emit("choiceClosed", {});
+        this.emit("choiceClosed", { videoHandoff: true });
         this.emit("toast", { text: "时间到。" });
         this.playNode(node.timeoutNext);
         return;
@@ -692,6 +776,7 @@
     }
 
     _resetChoice() {
+      this.railGroup = null;
       this.choiceOpen = false;
       this.choiceAnswered = false;
     }
@@ -705,7 +790,7 @@
         try {
           this.video.pause();
         } catch (_) {}
-      } else if (this.mode === "video" && !this.choiceOpen && !this.finishedNode) {
+      } else if (this.mode === "video" && (!this.choiceOpen || this.railGroup && !this.railGroup.held) && !this.finishedNode) {
         this._playVideo();
       }
       this.emit("pause", { paused: this.paused });
@@ -792,6 +877,7 @@
         history: this.state.history.slice(-180),
         trail: this.state.trail.slice(),
         entries: L.clone(this.state.entries),
+        effectivePath: L.clone(this.state.effectivePath),
         playtime: Math.round(this.state.playtime),
         chapter: this.state.chapterId || null,
         chapterTitle: chapter ? chapter.title : "",

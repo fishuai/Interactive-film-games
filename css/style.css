@@ -514,7 +514,7 @@ button:focus-visible,
 .stage-vignette {
   position: absolute;
   inset: 0;
-  z-index: 2;
+  z-index: 3;
   pointer-events: none;
   background:
     linear-gradient(180deg, rgba(0, 0, 0, 0.65) 0%, transparent 18%, transparent 68%, rgba(0, 0, 0, 0.85) 100%),
@@ -1945,8 +1945,8 @@ input[type="range"]::-moz-range-thumb {
 .stage-fallback.is-portrait img { object-fit: contain; }
 
 
-.stage-frame-hold { position: fixed; z-index: 60; pointer-events: none; background-color: #000; background-repeat: no-repeat; background-position: center; background-size: cover; opacity: 1; transition: opacity .2s ease; }
-.stage-frame-hold.is-portrait { background-size: contain; }
+.stage-frame-hold { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; background: #000; object-fit: cover; transition: opacity .2s ease; }
+.stage-frame-hold.is-portrait { object-fit: contain; }
 
 
 /* dead-end leaf overlay */
@@ -1956,45 +1956,26 @@ input[type="range"]::-moz-range-thumb {
 .deadend-card h2 { margin: 0 0 20px; font-family: var(--serif); font-size: 22px; font-weight: 400; color: var(--paper); }
 
 
-.story-tree-card { width: min(430px, 92cqw); text-align: left; }
-.story-tree-hint { margin: 0 0 12px; font-size: 9px; color: var(--faint); line-height: 1.6; }
-.story-tree { display: flex; flex-direction: column; gap: 7px; position: relative; }
-.story-tree-node { display: flex; align-items: center; gap: 9px; width: 100%; padding: 9px 10px; border: 1px solid rgba(201,168,106,.24); background: rgba(255,255,255,.025); color: var(--text); text-align: left; }
-.story-tree-node:hover { border-color: var(--gold); background: rgba(201,168,106,.08); }
-.story-tree-index { font-family: var(--mono); font-size: 8px; color: var(--gold); }
-.story-tree-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.story-tree-body b { font-size: 11px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.story-tree-body small { font-family: var(--mono); font-size: 7px; color: var(--faint); }
-.story-tree-go { margin-left: auto; color: var(--gold); }
-.story-tree-more { margin-top: 9px; width: 100%; padding: 7px; border: 1px dashed rgba(201,168,106,.3); color: var(--gold); background: transparent; font-size: 9px; }
-
-
-.story-tree-card { width: min(920px, 94cqw) !important; max-height: 84cqh; overflow: auto; }
-.story-tree-canvas { position: relative; margin: 12px auto 4px; max-width: 100%; overflow: auto; }
-.story-tree-edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
-.story-edge { fill: none; stroke: rgba(201,168,106,.55); stroke-width: 1.4; }
-.story-node { position: absolute; display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: 9px 11px; text-align: left; border: 1px solid rgba(201,168,106,.32); background: linear-gradient(180deg, rgba(24,36,40,.98), rgba(8,14,16,.98)); color: var(--text); box-shadow: 0 8px 24px rgba(0,0,0,.35); }
-.story-node:hover { border-color: var(--gold); background: linear-gradient(180deg, rgba(40,54,58,.98), rgba(12,20,22,.98)); }
-.story-node-index { font-family: var(--mono); font-size: 7px; letter-spacing: .18em; color: var(--gold); }
-.story-node b { font-size: 12px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.story-node small { font-family: var(--mono); font-size: 7px; color: var(--faint); }
-
-
-@container (max-width: 700px) {
-  .deadend-root { padding: 8px; }
-  .story-tree-card { width: 96cqw !important; max-height: 90cqh; padding: 14px 12px; }
-  .story-tree-card h2 { font-size: 18px; margin-bottom: 10px; }
-  .story-tree-hint { font-size: 8px; }
-  .story-tree-canvas { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  .story-node { padding: 7px 8px; }
-  .story-node b { font-size: 10px; }
-  .ending-actions { flex-wrap: wrap; gap: 6px; }
-}
-
-
-.story-node.is-current { border-color: var(--gold); background: linear-gradient(180deg, rgba(52,45,28,.98), rgba(15,18,16,.99)); box-shadow: 0 0 0 1px rgba(201,168,106,.45), 0 0 26px rgba(201,168,106,.18); }
-.story-node.is-current .story-node-index { color: var(--gold-bright); }
-
+.deadend-root { position: absolute; padding: env(safe-area-inset-top) max(env(safe-area-inset-left), env(safe-area-inset-right)) env(safe-area-inset-bottom); }
+.story-tree-card { box-sizing: border-box; width: min(92cqw, 100%); height: min(72cqh, 100%); min-height: 0; padding: 12px 10px; text-align: left; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 8px; }
+.deadend-card.story-tree-card h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.story-tree-viewport { position: relative; overflow: hidden; touch-action: none; overscroll-behavior: contain; user-select: none; }
+.story-tree-canvas { position: absolute; inset: 0 auto auto 0; }
+.story-tree-edges { position: absolute; inset: 0 auto auto 0; pointer-events: none; }
+.story-edge { fill: none; stroke: #bdab78; stroke-width: 1.5; }
+.story-edge.is-history { stroke: #618087; }
+.story-edge.is-locked { stroke: #676d71; stroke-dasharray: 3 3; }
+.story-node { box-sizing: border-box; position: absolute; display: flex; align-items: center; justify-content: center; min-height: 56px; padding: 8px; text-align: center; border: 1px solid #a4a681; border-radius: 6px; color: #f5f4ea; background: #253a3e; cursor: default; }
+.story-node b { font-weight: 500; line-height: 1.4; overflow-wrap: anywhere; white-space: normal; }
+.story-node:disabled { pointer-events: none; }
+.story-node[data-story-jump] { cursor: pointer; }
+.story-node[data-story-jump]:hover, .story-node[data-story-jump]:focus-visible { border-color: var(--gold); }
+.story-node.is-history { color: #bed6d6; border-color: #567379; background: #1c2c31; }
+.story-node.is-current { color: #fff1ca; border-color: var(--gold); background: #352e20; box-shadow: 0 0 0 1px #d6ae68; }
+.story-tree-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.story-tree-actions .story-tree-more { min-height: 44px; padding: 0 10px; border: 1px solid #736245; border-radius: 5px; color: var(--gold); background: transparent; }
+.story-tree-actions .story-toggle, .story-tree-actions .story-tree-more { position: relative !important; inset: auto !important; max-width: 100% !important; max-height: 52px !important; }
+@container (max-width: 700px) { .ending-actions { flex-wrap: wrap; gap: 6px; } }
 
 .wallet-notice { position: absolute; z-index: 20; pointer-events: none; padding: 8px 12px; border: 1px solid; font-variant-numeric: tabular-nums; }
 

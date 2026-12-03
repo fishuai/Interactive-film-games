@@ -7,6 +7,7 @@
 <title>影游编辑器 · 工作台</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23070b0e'/%3E%3Ctext x='32' y='45' font-size='34' fill='%23c9a86a' text-anchor='middle' font-family='serif'%3E%E5%BD%B1%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="../css/game-frame.css">
 <link rel="stylesheet" href="css/workbench.css">
 <link rel="stylesheet" href="../css/activity-log.css">
 </head>
@@ -110,6 +111,9 @@
     <button data-add-type="branch_end"><b>分支结局</b><span>回看剧情树</span></button>
   </div>
 
+  <div class="node-menu" id="node-context-menu" hidden>
+    <button type="button" data-copy-node>复制节点</button>
+  </div>
   <div class="next-type-menu" id="next-type-menu" hidden>
     <div class="next-menu-title">新建下一个节点</div>
     <button data-next-type="scene"><b>场景</b><span>继续播片</span></button>

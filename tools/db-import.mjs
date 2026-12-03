@@ -353,10 +353,11 @@ async function main() {
         timerTrack: node.choice.timerTrack,
         timerFill: node.choice.timerFill,
         sound: node.choice.sound,
+        optionTreeTitles: node.choice.options?.map((option) => option.treeTitle || null),
         optionPositions: node.choice.options?.map((option) => option.position || null),
         defaultOptionIndex: (node.choice.options || []).findIndex((option) =>
           node.choice.defaultOptionId && option.id === node.choice.defaultOptionId),
-      } : (node.affectionEvents?.length || node.journalEvents?.length) ? { affectionEvents: node.affectionEvents, journalEvents: node.journalEvents } : null;
+      } : (node.affectionEvents?.length || node.journalEvents?.length || node.treeTitle) ? { affectionEvents: node.affectionEvents, journalEvents: node.journalEvents, treeTitle: node.treeTitle } : null;
       if (interaction) {
         await connection.execute("UPDATE FMV_NODES SET INTERACTION_JSON = :value WHERE NODE_ID = :id", {
           id: nodeId,

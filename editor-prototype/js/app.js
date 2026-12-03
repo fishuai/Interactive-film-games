@@ -62,7 +62,6 @@
     connect: null,
     newNodeChapter: null,
     newNodePosition: null,
-    pendingClipNode: null,
     choiceSkinNode: null,
     inspectorNodeId: null,
     dbTimer: 0,
@@ -129,6 +128,7 @@
     P = loaded || createBlankProject();
     const hadChapterRecovery = P.meta.chapterOneRestored;
     arrangeChapters();
+    const restoredN35 = window.FMVDemoBuild.restoreN35Playback(P);
     activity.record("info", "打开工程", fromDatabase ? "Oracle" : loaded ? "浏览器快照" : "空白工程");
     normalizeLegacySceneDurations();
     await hydrateLocalAssets();
@@ -148,7 +148,7 @@
       if (P.nodes.length) fitView();
       else applyTransform();
     });
-    if (!hadChapterRecovery && P.meta.chapterOneRestored) markDirty();
+    if (restoredN35 || (!hadChapterRecovery && P.meta.chapterOneRestored)) markDirty();
     if (state.pendingSave) scheduleDbSave(0);
     else syncLocalToDatabase();
   }
@@ -525,6 +525,30 @@
     $("#canvas-viewport").addEventListener("pointerdown", onCanvasPointerDown);
     $("#canvas-viewport").addEventListener("wheel", onWheel, { passive: false });
 
+    const nodeContextMenu = $("#node-context-menu");
+    const copyNodeButton = nodeContextMenu.querySelector("[data-copy-node]");
+    $("#node-layer").addEventListener("contextmenu", (event) => {
+      const card = event.target.closest(".node-card");
+      if (!card) return;
+      event.preventDefault();
+      closeNodeMenu();
+      closeNextTypeMenu();
+      copyNodeButton.dataset.copyNode = card.dataset.node;
+      nodeContextMenu.hidden = false;
+      const rect = nodeContextMenu.getBoundingClientRect();
+      nodeContextMenu.style.left = Math.max(0, Math.min(event.clientX, window.innerWidth - rect.width)) + "px";
+      nodeContextMenu.style.top = Math.max(0, Math.min(event.clientY, window.innerHeight - rect.height)) + "px";
+      copyNodeButton.focus({ preventScroll: true });
+    });
+    copyNodeButton.addEventListener("click", () => {
+      nodeContextMenu.hidden = true;
+      const node = getNode(copyNodeButton.dataset.copyNode);
+      if (node) duplicateNode(node);
+    });
+    document.addEventListener("pointerdown", (event) => {
+      if (!nodeContextMenu.contains(event.target)) nodeContextMenu.hidden = true;
+    });
+
     document.addEventListener("pointermove", onPointerMove);
     document.addEventListener("pointerup", onPointerUp);
 
@@ -541,9 +565,6 @@
       const files = Array.from(upload.files || []);
       upload.value = "";
       importVideos(files);
-    });
-    upload.addEventListener("cancel", () => {
-      state.pendingClipNode = null;
     });
 
     const projectUpload = $("#project-upload");
@@ -1283,9 +1304,8 @@
           (issue.severity === "error" ? "错误：" : "警告：") + issue.title + " — " + issue.detail
         ).join("\n");
         const selected = node.id === state.selectedNode;
-        const ratio = portrait && clip.width > 0 && clip.height > 0 ? "--node-media-ratio:" + clip.width / clip.height + ";" : "";
         const thumb = clip && (clip.poster || (!["choice", "qte"].includes(node.type) && clip.file))
-          ? ' style="' + ratio + 'background-image:url(&quot;' + esc(clip.poster || clip.file) + '&quot;)"'
+          ? ' style="background-image:url(&quot;' + esc(clip.poster || clip.file) + '&quot;)"'
           : "";
         const ports = nodePorts(node);
         const outPorts = ports
@@ -1301,7 +1321,7 @@
           '" data-node="' + esc(node.id) + '" data-chapter="' + esc(node.chapter || "") +
           '" data-type="' + esc(node.type) + '" style="left:' + node.x + "px;top:" + node.y + 'px">' +
           '<span class="port in" data-port="in" title="输入"></span>' + outPorts +
-          '<div class="node-thumb' + (thumb ? "" : " no-thumb") + (portrait ? " is-portrait" : "") + (node.type === "if" || node.type === "switch" ? " is-logic" : "") + '"' + thumb + ">" +
+          '<div class="node-thumb' + (thumb ? "" : " no-thumb") + (portrait ? " is-portrait" : "") + (node.type === "if" || node.type === "switch" ? " is-logic" : "") + '">' + (thumb ? '<span class="node-media-frame"' + interactionPreviewRatio(clip) + thumb + '></span>' : '') +
           '<span class="node-type">' + TYPE_LABEL[node.type] + "</span>" +
           '<span class="node-logic-mark">' + (node.type === "if" ? "IF" : node.type === "switch" ? "⇄" : "") + "</span>" +
           "</div>" +
@@ -1816,6 +1836,7 @@
     state.qteAdvanced = new Set(sameNode ? $$("#inspector [data-qte-advanced][open]").map((section) => section.dataset.qteAdvanced) : []);
     renderInspectorInner();
     mountPaintPreview();
+    mountChoicePreview(node);
     $$("#inspector [data-affection-position], #inspector [data-qte-time], #inspector [data-journal-time]").forEach(updateAffectionFrame);
     requestAnimationFrame(() => {
       const next = $("#inspector .insp-scroll");
@@ -1872,6 +1893,7 @@
         '<div class="field"><label>节点标题</label><input class="input" data-field="title" value="' + esc(node.title || "") + '"></div>'
       : '<div class="field"><label>节点编号</label><input class="input" data-field="code" value="' + esc(node.code || "") + '"></div>' +
         '<div class="field"><label>节点标题</label><input class="input" data-field="title" value="' + esc(node.title || "") + '"></div>' +
+        (node.type === "scene" ? '<div class="field"><label>江湖足迹短标题</label><input class="input" data-field="treeTitle" value="' + esc(node.treeTitle || "") + '" placeholder="沿用节点标题"></div>' : "") +
         (isChoice || node.type === "branch_end"
           ? '<div class="empty-hint" style="margin-top:8px">' + (node.type === "branch_end" ? "分支结局不绑定视频；选择回连节点后，用虚线连接。" : "选项节点是场景之间的过渡节点，不绑定视频；选项按钮会显示在前一个场景结束之后。") + "</div>"
           : '<div class="section"><div class="section-head"><h3>关联素材</h3><button class="mini-btn" data-act="pick-clip">' +
@@ -2068,7 +2090,8 @@
         (clip?.file ? '<video src="' + esc(clip.file) + '" data-scene-start="' + start + '" preload="auto" muted playsinline' +
           (clip.poster ? ' poster="' + esc(clip.poster) + '"' : '') + '></video>' :
           clip?.poster ? '<img class="journal-frame" src="' + esc(clip.poster) + '" alt="">' : '') +
-        '<span data-journal-preview-handle style="left:' + Number(item.x ?? 50) + '%;top:' + Number(item.y ?? 35) + '%">▤ <b>' +
+        '<span class="journal-unlock" data-journal-preview-handle style="left:' + Number(item.x ?? 50) + '%;top:' + Number(item.y ?? 35) + '%">' +
+        (item.image ? '<img src="' + esc(item.image) + '" alt="">' : "") + '<b style="color:' + esc(item.titleColor || "#ffffff") + ';font-size:calc(' + Number(item.titleSize || 18) + ' * 100cqw / 390)">' +
         esc(item.title || "日志") + '</b></span></div>' +
         '<label>解锁时间 <output></output><input type="range" min="0" max="' + duration +
         '" step="0.01" data-journal-time="' + index + '" value="' + Math.min(duration, Number(item.at) || 0) + '"></label>' +
@@ -2097,8 +2120,7 @@
   }
 
   function interactionPreviewRatio(clip) {
-    return isPortraitMedia(clip) && clip.width > 0 && clip.height > 0
-      ? ' style="--preview-ratio:' + Number(clip.width) + '/' + Number(clip.height) + '"' : '';
+    return ' data-media-fit="' + (isPortraitMedia(clip) ? "contain" : "cover") + '"';
   }
 
   function affectionSection(node) {
@@ -2119,8 +2141,8 @@
             (clip.poster ? ' poster="' + esc(clip.poster) + '"' : '') + '></video>' :
             clip?.poster ? '<img class="affection-frame" src="' + esc(clip.poster) + '" alt="">' : '') +
           '<span class="affection-preview-heart" style="left:' + Number(item.x) + '%;top:' + Number(item.y) + '%;width:' + Number(item.size) + '%">' +
-          '<b class="affection-preview-art"><em>' + (name ? esc(name) : affectionNameWarning()) + '</em>' +
-          (item.image ? '<img src="' + esc(item.image) + '" alt="">' : '♥') + '</b></span></div>' +
+          '<em class="affection-heart-name">' + (name ? esc(name) : affectionNameWarning()) + '</em>' +
+          (item.image ? '<img src="' + esc(item.image) + '" alt="">' : '<b class="affection-preview-art">♥</b>') + '</span></div>' +
           '<label>出现时间 <output></output><input type="range" min="0" max="' + duration +
           '" step="0.01" data-affection-position="' + index + '" value="' + Math.min(duration, Number(item.at) || 0) + '"></label>' +
           number("duration", "持续时长（秒）", 0.2, 20, 0.1) +
@@ -2636,6 +2658,7 @@
     document.body.append(dialog);
     const get = (selector) => dialog.querySelector(selector);
     const target = get("[data-target]");
+    get("[data-stage]").dataset.mediaFit = isPortraitMedia(clip) ? "contain" : "cover";
     const meter = get("[data-meter]");
     const progress = get("[data-progress]");
     const output = get("output");
@@ -2644,6 +2667,7 @@
     const retryTest = get("[data-retry-charge]");
     const resultNames = { low: "蓄力不足", pass: "蓄力通过", high: "蓄力过度", failure: "未通过" };
     let testFrame;
+    let unfitTestFrame;
     let rewardPreview;
     let pickingReward = null;
     const rewards = charge.rewards ||= {};
@@ -2908,6 +2932,8 @@
     renderRewards();
     progress.oninput = paint;
     function stopChargeTest() {
+      unfitTestFrame?.();
+      unfitTestFrame = null;
       testFrame?.remove();
       testFrame = null;
       progress.disabled = false;
@@ -2943,16 +2969,17 @@
         }
         output.value = "按住按钮，松手结算";
         const source = qteHost(node) || previousNodeFor(node.id);
-        begin({ ...structuredClone(draft), gesture: "charge", previewSource: clip?.file ? {
+        begin({ ...structuredClone(draft), gesture: "charge", previewSource: shared.chargeTailBackgroundEnabled && clip?.file ? {
           video: new URL(clip.file, document.baseURI).href, poster: clip.poster, portrait: isPortraitMedia(clip),
           start: Number(source?.in) || 0, duration: Number(source?.out) || Number(clip.duration),
         } : null }, clip?.poster || "", (result) => {
           if (testFrame !== iframe) return;
           output.value = resultNames[result] || resultNames.failure;
           retryTest.hidden = false;
-        });
+        }, { portrait: isPortraitMedia(clip) });
       }, { once: true });
       stage.append(iframe);
+      unfitTestFrame = window.FMVDemoBuild.fitGameFrame(iframe, stage);
     }
     testToggle.onchange = () => {
       if (testToggle.checked) startChargeTest();
@@ -3022,14 +3049,14 @@
       '<fieldset><legend>成功后的衔接</legend><label><input type="checkbox" data-charge-cut' +
       (config.cutOnSuccess ? ' checked' : '') + '> 成功后直接切到目标场景</label>' +
       '<small>启用后，结果动效播完即结算，不再播放当前场景剩余画面。</small></fieldset>' +
-      '<fieldset><legend>互动背景</legend><label><input type="checkbox" data-charge-background="enabled"' +
+      (window.FMVDemoBuild.chargeTailBackgroundEnabled ? '<fieldset><legend>互动背景</legend><label><input type="checkbox" data-charge-background="enabled"' +
       (background.enabled ? ' checked' : '') + '> 慢放前一场景的片尾</label>' +
       (background.enabled ? '<div class="qte-editor-coordinates">' +
         interactionNumber('data-charge-background="tail"', "片尾取样秒数", background.tail ?? 3, .1, 60) +
         interactionNumber('data-charge-background="speed"', "播放速度 倍", background.speed ?? .5, .1, 1) +
         '</div><label><input type="checkbox" data-charge-background="loop"' + (background.loop ? ' checked' : '') + '> 循环播放</label>' +
         (background.loop ? interactionNumber('data-charge-background="period"', "重播间隔（秒，0 为播完重播）", background.period ?? 0, 0, 60) : '') +
-        '<small>在原触发时间开始播放片尾背景。互动结束后继续场景。</small>' : '') + '</fieldset>';
+        '<small>在原触发时间开始播放片尾背景。互动结束后继续场景。</small>' : '') + '</fieldset>' : "");
   }
 
   function rotationDial(attributes, angle) {
@@ -3105,6 +3132,23 @@
     const color = (key, label, fallback) => '<label>' + label + '<input type="color" data-workbench-field="theme.' +
       key + '" value="' + esc(theme[key] || fallback) + '"></label>';
     const groups = { node: draft, track, theme };
+    const defaults = { "node.x": 65, "node.y": 68, "node.delay": 0, "node.fadeDuration": .25,
+      "track.length": 62, "track.thickness": 32, "track.angle": 270, "track.knobSize": 44,
+      "theme.track": "#102a44", "theme.knob": "#205180", "theme.knobHit": "#0aa2ac", "theme.knobEdge": "#d4f2ff" };
+    const barFrom = (source) => {
+      const { x, y, rail: appearance, visual, sound, delay, fadeIn, fadeDuration } = source;
+      const settings = structuredClone(appearance || {});
+      delete settings.successHold;
+      return { id: crypto.randomUUID(), x, y, rail: settings, visual: structuredClone(visual || {}), sound, delay: delay ?? 0, fadeIn: Boolean(fadeIn), fadeDuration: fadeDuration ?? .25 };
+    };
+    let selectedBar;
+    if (rail) {
+      draft.railBars = draft.railBars?.length ? draft.railBars : [barFrom(draft)];
+      selectedBar = draft.railBars[0];
+      groups.node = selectedBar;
+      groups.track = selectedBar.rail ||= {};
+      groups.theme = selectedBar.visual ||= {};
+    }
     const outerPreview = $("#inspector .qte-inspector [data-qte-preview]");
     const outerVideo = outerPreview?.querySelector("video");
     const sourceAsset = painting && getAsset(draft.paint?.backgroundId) || interactionPreviewClip(node);
@@ -3162,6 +3206,9 @@
         (!tap ? color("track", "轨道底色", rail ? "#102a44" : "#153344") +
           (rail ? "" : color("zone", "得分区边缘", "#ffe69c") + color("needle", "游标颜色", "#ffc95e")) : "")]);
       if (rail) {
+        panels.push(["出现时间", number(selectedBar, "node", "delay", "出现延迟（秒）", 0, 0, 3600) +
+          '<label><input type="checkbox" data-workbench-field="node.fadeIn"> 淡入</label>' +
+          number(selectedBar, "node", "fadeDuration", "淡入时长（秒）", .25, 0, 60)]);
         panels[0][0] = "底轨位置与大小";
         panels[1][0] = "底轨外观";
         panels.push(["滑块", t("knobSize", "滑块直径 px", 44, 24, 96) +
@@ -3174,7 +3221,8 @@
     const dialog = document.createElement("dialog");
     dialog.className = "charge-workbench interaction-workbench";
     dialog.innerHTML = '<header><strong>' + QTE_GESTURES[kind] + '动效</strong><button type="button" data-close>关闭</button></header>' +
-      '<div class="charge-workbench-body"><nav aria-label="组件属性">' + panels.map(([title], index) =>
+      '<div class="charge-workbench-body"><nav aria-label="组件属性">' + (rail ? '<label>滑动条<select data-rail-select></select></label>' +
+        '<div class="rail-bar-actions"><button type="button" data-rail-add>新增</button><button type="button" data-rail-copy>复制</button><button type="button" data-rail-remove>删除</button></div>' : "") + panels.map(([title], index) =>
         '<button type="button" data-panel-index="' + index + '">' + title + '</button>').join("") +
       '</nav><div class="charge-workbench-center"><div class="charge-workbench-stage" data-stage>' +
       '<img data-poster alt=""><div class="interaction-workbench-preview" data-preview></div></div>' +
@@ -3182,20 +3230,57 @@
       (tap ? '<label>预览状态<select data-tap-preview><option value="waiting">等待</option><option value="pressed">点击</option><option value="timeout">超时</option></select></label>' : painting ? "" : '<label>预览进度<input type="range" min="0" max="100" value="0" data-progress></label>') +
       '</div><aside>' + panels.map(([title, markup], index) => '<fieldset data-panel="' + index + '"><legend>' +
         title + '</legend>' + markup + '</fieldset>').join("") +
-      '</aside></div><footer><button type="button" data-save>应用到节点</button></footer>';
+      '</aside></div><footer>' + (rail ? '<output data-rail-warning></output>' : '') + '<button type="button" data-save>应用到节点</button></footer>';
     document.body.append(dialog);
     const get = (selector) => dialog.querySelector(selector);
     const preview = get("[data-preview]");
     const poster = get("[data-poster]");
+    get("[data-stage]").dataset.mediaFit = isPortraitMedia(sourceAsset) ? "contain" : "cover";
     const test = get("[data-touch-test]");
     const result = get("[data-test-result]");
     let testFrame;
+    let unfitTestFrame;
     let frame;
+    function selectBar(bar) {
+      selectedBar = bar;
+      groups.node = bar;
+      groups.track = bar.rail ||= {};
+      groups.theme = bar.visual ||= {};
+      dialog.querySelectorAll("[data-workbench-field]").forEach((field) => {
+        const [group, key] = field.dataset.workbenchField.split(".");
+        if (field.type === "checkbox") field.checked = Boolean(groups[group][key]);
+        else field.value = groups[group][key] ?? defaults[field.dataset.workbenchField] ?? "";
+        if (key === "angle") {
+          field.value = (Number(field.value) % 360 + 360) % 360;
+          field.closest(".rotation-dial")?.style.setProperty("--angle", field.value + "deg");
+        }
+      });
+      get("[data-workbench-sound]").value = "";
+    }
+    function renderBars() {
+      const delay = shared.railGroupDelay(draft);
+      const host = qteHost(node);
+      const exceeded = host && delay > 0 && (Number(draft.at ?? durationOf(host)) + delay > durationOf(host) + .001);
+      get("[data-rail-warning]").textContent = exceeded ? "最后一条超出所属场景，请缩短延迟或提前触发。" : "";
+      get("[data-save]").disabled = Boolean(exceeded);
+      get("[data-touch-test]").disabled = Boolean(exceeded);
+      get("[data-rail-remove]").disabled = draft.railBars.length <= 1;
+      get("[data-rail-select]").replaceChildren(...draft.railBars.map((bar, index) => new Option("滑动条 " + (index + 1) + " · +" + fmt(bar.delay, 2) + " 秒", bar.id, false, bar === selectedBar)));
+      const progress = Number(get("[data-progress]").value);
+      preview.innerHTML = draft.railBars.map((bar, index) => {
+        const layout = shared.interactionLayout({ ...bar, gesture: "rail" });
+        return '<span class="interaction-track interaction-rail' + (bar === selectedBar ? " is-edited" : "") +
+          '" data-rail-bar="' + index + '" data-workbench-move="node.x.y" style="' + layout.trackStyle +
+          ';--interaction-progress:' + (bar === selectedBar ? progress : 0) + '%">' + layout.trackContent + "</span>";
+      }).join("");
+    }
     const screenshot = () => {
       const asset = painting && getAsset(draft.paint.backgroundId) || interactionPreviewClip(node);
       return asset === sourceAsset ? sharedFrame : asset?.poster || "";
     };
     function stopTest() {
+      unfitTestFrame?.();
+      unfitTestFrame = null;
       testFrame?.remove();
       testFrame = null;
       test.textContent = "触控试玩";
@@ -3218,14 +3303,17 @@
         if (!begin) { stopTest(); result.value = "试玩加载失败"; return; }
         const config = structuredClone(draft);
         if (painting) config.paint.background = getAsset(config.paint.backgroundId)?.file || "";
+        const host = rail && qteHost(node);
+        const clip = host && sourceAsset?.file ? { src: sourceAsset.file, start: (Number(host.in) || 0) + Number(draft.at ?? durationOf(host)) } : null;
         begin(config, screenshot(), (outcome) => {
           if (testFrame === iframe) result.value = { success: "成功", failure: "失败", timeout: "超时", idle: "无操作" }[outcome] || "";
-        });
+        }, { ...clip, portrait: isPortraitMedia(sourceAsset) });
       }, { once: true });
       const url = new URL("../", document.baseURI);
       url.search = new URLSearchParams({ local: "1", snapshot: "1", layoutPreview: "interaction" });
       iframe.src = url;
       get("[data-stage]").append(iframe);
+      unfitTestFrame = window.FMVDemoBuild.fitGameFrame(iframe, get("[data-stage]"));
       test.textContent = "退出试玩";
       test.setAttribute("aria-pressed", "true");
       result.value = "";
@@ -3235,6 +3323,8 @@
       const image = screenshot();
       poster.hidden = !image;
       if (image) poster.src = image;
+      const media = painting && getAsset(draft.paint.backgroundId) || sourceAsset;
+      get("[data-stage]").dataset.mediaFit = isPortraitMedia(media) ? "contain" : "cover";
       if (painting) {
         dialog.querySelectorAll('[data-act="clear-paint-image"]').forEach((button) => { button.hidden = !draft.paint[button.dataset.key]; });
         preview.innerHTML = '<canvas aria-label="试绘区域"></canvas>';
@@ -3274,6 +3364,7 @@
         frame = requestAnimationFrame(tick);
         return;
       }
+      if (rail) { renderBars(); return; }
       const layout = shared.interactionLayout(draft);
       const circle = (style, path) => '<button type="button" class="interaction-circle workbench-circle" style="' + style +
         '" data-workbench-move="' + path + '"' + (tap ? ' data-tap-state="' + get("[data-tap-preview]").value + '"' : "") +
@@ -3294,6 +3385,13 @@
     preview.addEventListener("pointerdown", (event) => {
       const item = event.target.closest("[data-workbench-move]");
       if (!item || event.button !== 0 || !event.isPrimary) return;
+      if (rail) {
+        stopTest();
+        selectBar(draft.railBars[Number(item.dataset.railBar)]);
+        get("[data-rail-select]").value = selectedBar.id;
+        preview.querySelector(".is-edited")?.classList.remove("is-edited");
+        item.classList.add("is-edited");
+      }
       const [group, x, y] = item.dataset.workbenchMove.split(".");
       const rect = preview.getBoundingClientRect();
       const startX = parseFloat(item.style.left);
@@ -3317,7 +3415,7 @@
       const paintKey = field.dataset.qtePaint;
       if (!path && !paintKey) return;
       if (field.type === "file" || field.value === "" && field.type === "number") return;
-      const value = field.type === "number" ? Math.min(Number(field.max), Math.max(Number(field.min), Number(field.value))) : field.value;
+      const value = field.type === "checkbox" ? field.checked : field.type === "number" ? Math.min(Number(field.max), Math.max(Number(field.min), Number(field.value))) : field.value;
       if (path) groups[path[0]][path[1]] = value;
       else draft.paint[paintKey] = value;
       stopTest();
@@ -3341,7 +3439,8 @@
         if (image && dialog.open) { draft.paint[field.dataset.qtePaint] = image; render(); }
       } else if (field.hasAttribute("data-workbench-sound") && /^audio\//.test(file.type)) {
         const reader = new FileReader();
-        reader.onload = () => { if (dialog.open) draft.sound = reader.result; };
+        const owner = rail ? selectedBar : draft;
+        reader.onload = () => { if (dialog.open) { owner.sound = reader.result; stopTest(); } };
         reader.readAsDataURL(file);
       }
     });
@@ -3360,10 +3459,30 @@
       stopTest();
       render();
     });
-    get("[data-audition]").onclick = () => { if (draft.sound) new Audio(draft.sound).play().catch(() => {}); };
-    get("[data-clear-sound]").onclick = () => { draft.sound = ""; get("[data-workbench-sound]").value = ""; };
+    get("[data-audition]").onclick = () => { const sound = (rail ? selectedBar : draft).sound; if (sound) new Audio(sound).play().catch(() => {}); };
+    get("[data-clear-sound]").onclick = () => { (rail ? selectedBar : draft).sound = ""; get("[data-workbench-sound]").value = ""; stopTest(); };
     get("[data-close]").onclick = () => dialog.close();
-    get("[data-save]").onclick = () => { node.qte = draft; markDirty(); renderInspector(); dialog.close(); };
+    if (rail) {
+      const changeBar = (bar) => { stopTest(); selectBar(bar); get("[data-progress]").value = 0; render(); };
+      get("[data-rail-select]").onchange = (event) => changeBar(draft.railBars.find((bar) => bar.id === event.target.value));
+      get("[data-rail-add]").onclick = () => { const bar = barFrom({}); draft.railBars.push(bar); changeBar(bar); };
+      get("[data-rail-copy]").onclick = () => { const bar = barFrom(selectedBar); draft.railBars.push(bar); changeBar(bar); };
+      get("[data-rail-remove]").onclick = () => {
+        if (draft.railBars.length <= 1) return;
+        const index = draft.railBars.indexOf(selectedBar);
+        draft.railBars.splice(index, 1);
+        changeBar(draft.railBars[Math.min(index, draft.railBars.length - 1)]);
+      };
+      selectBar(selectedBar);
+    }
+    get("[data-save]").onclick = () => {
+      if (rail) {
+        const first = draft.railBars[0];
+        for (const key of ["x", "y", "visual", "sound"]) draft[key] = first[key];
+        draft.rail = { ...first.rail, successHold: draft.rail?.successHold };
+      }
+      node.qte = draft; markDirty(); renderInspector(); dialog.close();
+    };
     dialog.addEventListener("close", () => { stopTest(); cancelAnimationFrame(frame); dialog.remove(); }, { once: true });
     get("[data-panel-index]").click();
     if (painting) get('[data-qte-advanced="paint"]').open = true;
@@ -3400,15 +3519,19 @@
         '<option value="' + key + '"' + (qte.gesture === key ? ' selected' : '') + '>' + label + '</option>').join("") + '</select></div></div>' +
 (charge?'<button type="button" class="charge-workbench-entry" data-act="charge-workbench">编辑蓄力组件 <span aria-hidden="true">↗</span></button>' : '') +
       (painting || tap || tracked ? '<button type="button" class="charge-workbench-entry" data-act="interaction-workbench">编辑' +
-        QTE_GESTURES[qte.gesture] + '组件 <span aria-hidden="true">↗</span></button>' : "") +
+        QTE_GESTURES[qte.gesture] + "组件" + ' <span aria-hidden="true">↗</span></button>' : "") +
       '<div class="qte-editor-stage"><div class="qte-preview" data-qte-preview title="互动预览"' + interactionPreviewRatio(previewClip) + '>' +
       (host && previewClip?.file ? '<video src="' + esc(previewClip.file) + '" data-scene-start="' + (painting && paint.backgroundId ? 0 : Number(host.in) || 0) + '" preload="auto" muted playsinline' + (poster ? ' poster="' + esc(poster) + '"' : '') + '></video>' : poster ? '<img src="' + esc(poster) + '" alt="">' : '') +
       (painting ? '<canvas data-paint-canvas aria-label="涂抹画布"></canvas>' +
         ((paint.markerImage || paint.markerText?.trim()) ? '<span class="paint-preview-marker" data-paint-marker style="left:' + Number(paint.markerX ?? 50) + '%;top:' +
         Number(paint.markerY ?? 42) + '%;width:' + Number(paint.markerSize ?? 20) + '%">' +
         (paint.markerImage ? '<img src="' + esc(paint.markerImage) + '" alt="">' : '') + esc(paint.markerText?.trim() || "") + '</span>' : "") :
-      tracked ? '<span class="interaction-track ' + (qte.gesture === "rail" ? "interaction-rail" : "interaction-timing") + '" style="' + layout.trackStyle + '" data-interaction-preview-track>' + layout.trackContent + '</span>' +
-        (qte.gesture === "timing" ? '<i class="interaction-circle" style="' + layout.timingButtonStyle + '"></i>' : "") :
+      tracked ? (qte.gesture === "rail" ? window.FMVDemoBuild.railBars(qte).map((bar) => {
+        const geometry = window.FMVDemoBuild.interactionLayout({ ...bar, gesture: "rail" });
+        return '<span class="interaction-track interaction-rail" style="' + geometry.trackStyle +
+          '" data-interaction-preview-track>' + geometry.trackContent + "</span>";
+      }).join("") : '<span class="interaction-track ' + (qte.gesture === "rail" ? "interaction-rail" : "interaction-timing") + '" style="' + layout.trackStyle + '" data-interaction-preview-track>' + layout.trackContent + '</span>' +
+        (qte.gesture === "timing" ? '<i class="interaction-circle" style="' + layout.timingButtonStyle + '"></i>' : "")) :
       tap ? layout.targets.map((target, index) => '<i class="interaction-circle" data-tap-state="waiting" data-interaction-preview-target="' + index + '" style="' + layout.circleStyle(target) + '">' + (layout.targets.length > 1 ? index + 1 : "") + '</i>').join("") :
       sources ? sources.map((source, index) => '<i class="qte-preview-source" data-qte-preview-handle="' + index + '" style="left:' + Number(source.x) + '%;top:' +
         Number(source.y) + '%;width:' + Number(qte.size) + '%">' + esc(source.label) + '</i>').join("") :
@@ -3459,17 +3582,53 @@
 
   function choicePositionPreview(node, options) {
     if (!options.length) return "";
-    const previewClip = interactionPreviewClip(node);
-    const poster = previewClip?.poster;
-    return '<div class="qte-editor-stage"><div class="qte-preview choice-position-preview" data-qte-preview>' +
-      (poster ? '<img src="' + esc(poster) + '" alt="">' : '') + options.map((option, index) => {
-        const x = option.position?.x ?? 50;
-        const y = option.position?.y ?? (92 - (options.length - index) * Math.min(8, 65 / options.length));
-        return '<button class="choice-preview-option" type="button" data-choice-preview-handle="' + index +
-          '" style="left:' + Number(x) + '%;top:' + Number(y) + '%">' + esc(option.text || "选项 " + (index + 1)) + '</button>';
-      }).join("") + '</div><p class="qte-editor-hint">拖动选项调整出现在画面上的位置</p>' +
+    return '<div class="qte-editor-stage"><div class="qte-preview choice-position-preview" data-qte-preview data-choice-frame>' +
+      '<iframe title="选项试玩布局" tabindex="-1" loading="eager"></iframe></div>' +
+      '<p class="qte-editor-hint">拖动选项调整出现在画面上的位置</p>' +
       (options.some((option) => option.position) ?
-        '<button class="mini-btn" type="button" data-act="reset-choice-positions">恢复整组选项布局</button>' : '') + '</div>';
+        '<button class="mini-btn" type="button" data-act="reset-choice-positions">恢复整组选项布局</button>' : "") + "</div>";
+  }
+
+  function mountChoicePreview(node) {
+    const stage = $("#inspector [data-choice-frame]");
+    if (!node?.choice || !stage) return;
+    const frame = stage.querySelector("iframe");
+    const url = new URL("../", document.baseURI);
+    url.search = new URLSearchParams({ local: "1", snapshot: "1", layoutPreview: "choice" });
+    frame.addEventListener("load", async () => {
+      for (let attempt = 0; attempt < 80 && stage.isConnected; attempt++) {
+        if (frame.contentWindow?.FMVLayoutPreview?.previewChoice) { updateChoicePreview(node); return; }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    });
+    window.FMVDemoBuild.fitGameFrame(frame, stage);
+    frame.src = url.href;
+  }
+
+  function updateChoicePreview(node, draftPosition) {
+    const stage = $("#inspector [data-choice-frame]");
+    const render = stage?.querySelector("iframe")?.contentWindow?.FMVLayoutPreview?.previewChoice;
+    if (!render) return;
+    const choice = node.choice;
+    const clip = interactionPreviewClip(node);
+    const from = previousNodeFor(node.id);
+    const options = (choice.options || []).map((option, index) => ({ ...option, index,
+      position: draftPosition?.index === index ? draftPosition.position : option.position }));
+    const boxes = render({ options, prompt: choice.prompt === "选择……" ? "" : choice.prompt,
+      choiceStyle: choiceStyle(node), timerEnabled: choice.timerEnabled ?? Number(choice.timeout) > 0,
+      timeout: choice.timeout, timerTrack: choice.timerTrack, timerFill: choice.timerFill },
+      { portrait: isPortraitMedia(clip), poster: clip?.poster, src: clip?.file && new URL(clip.file, document.baseURI).href,
+        time: Math.max(0, (Number(from?.out) || Number(clip?.duration) || 0) - .025) });
+    if (draftPosition) return;
+    stage.querySelectorAll("[data-choice-preview-handle]").forEach((handle) => handle.remove());
+    boxes.forEach(({ x, y, w, h }, index) => {
+      const handle = document.createElement("button");
+      handle.type = "button";
+      handle.dataset.choicePreviewHandle = index;
+      handle.setAttribute("aria-label", options[index].text || "选项 " + (index + 1));
+      handle.style.cssText = "left:" + x + "%;top:" + y + "%;width:" + w + "%;height:" + h + "%";
+      stage.append(handle);
+    });
   }
 
   function choiceSection(node) {
@@ -3501,6 +3660,7 @@
       options.map((opt, index) =>
         '<div class="option-card"><div class="option-top"><input class="input" data-option="' + index + '" data-option-field="text" value="' + esc(opt.text) + '">' +
         '<button class="line-remove" data-act="del-option" data-option="' + index + '">×</button></div>' +
+        '<input class="input" aria-label="江湖足迹短选项名" placeholder="江湖足迹短选项名" data-option="' + index + '" data-option-field="treeTitle" value="' + esc(opt.treeTitle || "") + '">' +
         '<select class="select" data-option="' + index + '" data-option-field="target">' +
         '<option value="">（未连接）</option>' +
         allNodesForSelect(node.id).map((item) => '<option value="' + item.id + '"' + (item.id === opt.target ? " selected" : "") + ">" + esc((item.code || item.id) + (item.title ? " · " + item.title : "") + " · " + item.id) + "</option>").join("") +
@@ -3593,6 +3753,7 @@
       const { x, y } = position(next);
       marker.style.left = x + "%";
       marker.style.top = y + "%";
+      if (choice) updateChoicePreview(node, { index: Number(marker.dataset.choicePreviewHandle), position: { x, y } });
     };
     const finish = (end) => {
       if (end.pointerId !== event.pointerId) return;
@@ -3605,6 +3766,7 @@
         item[yKey] = y;
         if (option) option.position = item;
         markDirty();
+        if (choice) updateChoicePreview(node);
       }
       renderInspector();
     };
@@ -3943,6 +4105,7 @@
       else if (key === "layout") style.layout = t.value;
       markDirty();
       if (key === "layout") renderInspector();
+      else updateChoicePreview(node);
       return;
     }
 
@@ -3981,6 +4144,8 @@
       } else if (field === "title") {
         node.title = t.value;
         updateNodeDom(node);
+      } else if (field === "treeTitle") {
+        node.treeTitle = t.value;
       } else if (field === "owner") {
         node.owner = t.value;
       } else if (field === "note") {
@@ -4016,6 +4181,9 @@
       if (t.dataset.optionField === "text") {
         opt.text = t.value;
         renderEdges();
+        updateChoicePreview(node);
+      } else if (t.dataset.optionField === "treeTitle") {
+        opt.treeTitle = t.value;
       }
       markDirty();
       return;
@@ -4067,6 +4235,8 @@
       const item = node.journalEvents?.[Number(t.dataset.journalIndex)];
       if (!item) return;
       item[t.dataset.journalField] = t.type === "color" ? t.value : Math.max(12, Math.min(36, Number(t.value) || 18));
+      const title = $("#inspector [data-journal-preview-handle] b");
+      if (title) { title.style.color = item.titleColor || "#ffffff"; title.style.fontSize = "calc(" + Number(item.titleSize || 18) + " * 100cqw / 390)"; }
       markDirty();
       renderJournalPanel();
       return;
@@ -4119,7 +4289,9 @@
       return;
     }
     if (t.hasAttribute("data-charge-cut") && node.qte?.gesture === "charge") {
-      (node.qte.charge ||= {}).cutOnSuccess = t.checked;
+      const charge = node.qte.charge ||= {};
+      charge.cutOnSuccess = t.checked;
+      charge.cutOnSuccessConfirmed = t.checked;
       markDirty();
       return;
     }
@@ -4995,7 +5167,7 @@
       refreshList();
       hint.textContent = "正在读取视频…";
       try {
-        const imported = await importVideos(files, { libraryOnly: true });
+        const imported = await importVideos(files);
         sequence.push(...(imported || []).map((asset) => asset.id));
       } finally {
         importing = false;
@@ -5129,6 +5301,52 @@
     toast("已添加" + (TYPE_LABEL[type] || "节点"));
   }
 
+  function duplicateNode(source) {
+    const copy = structuredClone(source);
+    copy.id = nextNodeId();
+    const codes = new Set(P.nodes.map((node) => node.code));
+    let number = P.nodes.length + 1;
+    while (codes.has("N" + number)) number += 1;
+    copy.code = "N" + number;
+
+    for (const field of ["next", "trueNext", "falseNext", "defaultNext", "returnTo"]) {
+      if (Object.hasOwn(copy, field)) copy[field] = null;
+    }
+    for (const branch of copy.cases || []) branch.next = null;
+    if (copy.choice) {
+      delete copy.choice.timeoutNext;
+      for (const option of copy.choice.options || []) option.target = null;
+    }
+    if (copy.qte) {
+      delete copy.qte.hostSceneId;
+      delete copy.qte.timeoutNext;
+      if (copy.qte.charge) delete copy.qte.charge.overNext;
+      if (copy.qte.paint) {
+        delete copy.qte.paint.timeoutNext;
+        delete copy.qte.paint.idleNext;
+      }
+      for (const target of copy.qte.sources || []) target.next = null;
+    }
+    for (const event of [...(copy.affectionEvents || []), ...(copy.journalEvents || [])]) {
+      event.id = crypto.randomUUID();
+    }
+
+    const spacing = NODE_W + 32;
+    copy.x += spacing;
+    const row = P.nodes.filter((node) => node.chapter === copy.chapter && Math.abs(node.y - copy.y) < 160);
+    while (row.some((node) => Math.abs(node.x - copy.x) < spacing)) copy.x += spacing;
+    P.nodes.push(copy);
+    state.selectedNode = copy.id;
+    state.activeChapter = copy.chapter;
+    state.journalSelection = null;
+    state.inspectorTab = "node";
+    markDirty();
+    renderAll();
+    centerNode(copy.id, true);
+    activity.record("info", "复制节点", source.code + " → " + copy.code);
+    toast("已复制节点 " + copy.code);
+  }
+
   function confirmDeleteNode(node) {
     showModal({
       kicker: "DELETE NODE",
@@ -5191,7 +5409,6 @@
     });
     $$("[data-upload-clip]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.pendingClipNode = node.id;
         closeModal();
         const input = $("#video-upload");
         if (input) input.click();
@@ -5260,18 +5477,16 @@
     });
   }
 
-  async function importVideos(files, { libraryOnly = false } = {}) {
+  async function importVideos(files) {
     const videos = files.filter(
       (file) =>
         (file.type && file.type.indexOf("video/") === 0) ||
         /\.(mp4|mov|webm|m4v|avi|mkv)$/i.test(file.name || "")
     );
     if (!videos.length) {
-      state.pendingClipNode = null;
       toast("请选择视频文件");
       return;
     }
-    const node = selectedNode();
     const imported = [];
     for (const file of videos) {
       const meta = await readVideoMeta(file);
@@ -5305,18 +5520,7 @@
     }
     activity.record("info", "导入视频", videos.length + " 个");
     if (state.view === "assets") state.selectedAsset = first.id;
-    const bindNode = libraryOnly ? null : getNode(state.pendingClipNode) || node;
-    if (bindNode && (!bindNode.clipId || state.pendingClipNode)) {
-      bindNode.clipId = first.id;
-      bindNode.in = 0;
-      bindNode.out = Number(first.duration) || 8;
-      if (!first.usedBy) first.usedBy = [];
-      if (!first.usedBy.includes(bindNode.id)) first.usedBy.push(bindNode.id);
-      state.pendingClipNode = null;
-      toast("已导入 " + videos.length + " 个视频，并绑定到「" + (bindNode.code || bindNode.id) + "」");
-    } else {
-      toast("已导入 " + videos.length + " 个视频到素材库");
-    }
+    toast("已导入 " + videos.length + " 个视频到素材库");
     markDirty();
     renderAll();
     return imported;
@@ -5412,6 +5616,7 @@
         "js/button-layout.js",
         "js/wallet-ui.js",
         "css/style.css",
+        "css/game-frame.css",
         "js/app.js",
         "js/audio.js",
         "js/engine.js",
@@ -6077,7 +6282,7 @@
       target.searchParams.set("playtestNode", node?.type === "qte" ? qteHost(node)?.id || startId : startId);
     }
     if (!saveProject()) return;
-    scheduleDbSave(0);
+    if (state.pendingSave || state.dbDirty) scheduleDbSave(0);
     window.open(target.href, "fmv-local-demo");
   }
 
@@ -6796,6 +7001,10 @@
   }
 
   function onKeyDown(e) {
+    if (e.key === "Escape" && !$("#node-context-menu").hidden) {
+      $("#node-context-menu").hidden = true;
+      return;
+    }
     if (e.key === "Escape") {
       if (state.connect) {
         clearConnection();

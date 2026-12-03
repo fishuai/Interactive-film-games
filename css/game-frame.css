@@ -1,0 +1,44 @@
+:root { --game-ratio: 390 / 844; }
+#app[data-game-viewport] { width: min(100dvw, calc(100dvh * 390 / 844)); height: min(100dvh, calc(100dvw * 844 / 390)); margin: auto; }
+.qte-preview, .charge-workbench-stage, .wallet-preview, .pt-stage {
+  aspect-ratio: var(--game-ratio);
+  container-type: inline-size;
+}
+.qte-preview { border: 0; border-radius: 0; outline: 1px solid #64748b; background: #000; }
+.charge-workbench-stage { background: #000; }
+.charge-workbench-stage::before { content: none; }
+.wallet-preview { width: min(100cqw, calc(100cqh * 390 / 844)); }
+.pt-stage { width: min(100%, calc(68dvh * 390 / 844)); }
+.qte-preview[data-media-fit="contain"] > :is(img,video), .charge-workbench-stage[data-media-fit="contain"] > img { object-fit: contain; }
+.qte-preview[data-media-fit="cover"] > :is(img,video), .charge-workbench-stage[data-media-fit="cover"] > img { object-fit: cover; }
+:is(#app[data-game-viewport],.qte-preview,.charge-workbench-stage) .interaction-track { height: calc(var(--track-design-thickness, 24) * 100cqw / 390); }
+:is(#app[data-game-viewport],.qte-preview,.charge-workbench-stage) .interaction-knob {
+  width: calc(var(--knob-design-size, 44) * 100cqw / 390);
+  height: calc(var(--knob-design-size, 44) * 100cqw / 390);
+  min-width: 0; min-height: 0; box-sizing: border-box;
+  border-width: calc(2 * 100cqw / 390);
+}
+:is(#app[data-game-viewport],.qte-preview,.charge-workbench-stage) .interaction-window { border-width: calc(2 * 100cqw / 390); }
+:is(#app[data-game-viewport],.qte-preview,.charge-workbench-stage) .interaction-needle { width: calc(4 * 100cqw / 390); }
+:is(#app[data-game-viewport],.qte-preview,.charge-workbench-stage) .interaction-circle { border-width: calc(2 * 100cqw / 390); }
+:is(#app[data-game-viewport],.qte-preview,.charge-workbench-stage) :is(.qte-charge-meter,.charge-preview-meter,[data-meter]) {
+  height: calc(var(--charge-design-height, 14) * 100cqw / 390);
+}
+.game-frame-iframe { position: absolute; inset: 0; width: 390px; height: 844px; border: 0; transform-origin: top left; }
+.node-media-frame { position:absolute; inset-block:0; left:50%; transform:translateX(-50%); width:auto; height:100%; aspect-ratio:var(--game-ratio); background:#000 center / cover no-repeat; }
+.node-media-frame[data-media-fit="contain"] { background-size:contain; }
+#app[data-game-viewport] .game-pause, #app[data-game-viewport] .pc-btn { width:calc(48 * 100cqw / 390); height:calc(48 * 100cqw / 390); }
+#app[data-game-viewport] .story-toggle { width:calc(62 * 100cqw / 390); height:calc(48 * 100cqw / 390); }
+#app[data-game-viewport] .choice-card { min-height:calc(48 * 100cqw / 390); padding:calc(8 * 100cqw / 390) calc(10 * 100cqw / 390); }
+#app[data-game-viewport] .choice-layer .choice-text { font-size:var(--choice-font-size, calc(17 * 100cqw / 390)); }
+#app[data-game-viewport] .choice-layer .choice-list { gap:calc(8 * 100cqw / 390); }
+.affection-heart,.affection-preview-heart { font-size:calc(16 * 100cqw / 390); }
+.affection-heart .affection-heart-name,.affection-preview-heart .affection-heart-name { position:absolute; right:100%; top:50%; transform:translateY(-50%); color:#fff1f7; text-align:right; width:max-content; max-width:7.5em; font-size:inherit; font-weight:700; font-style:normal; line-height:1.2; white-space:normal; overflow-wrap:anywhere; }
+.affection-preview-heart { aspect-ratio:1; }
+.affection-preview-heart img { display:block; width:100%; height:100%; object-fit:contain; }
+:is(#app[data-game-viewport],.qte-preview) .journal-unlock { position:absolute; display:inline-flex; align-items:center; gap:calc(7 * 100cqw / 390); max-width:76cqw; padding:calc(7 * 100cqw / 390) calc(10 * 100cqw / 390); border:calc(100cqw / 390) solid #ad9160; border-radius:calc(6 * 100cqw / 390); background:#292318eb; white-space:normal; overflow:visible; }
+:is(#app[data-game-viewport],.qte-preview) .journal-unlock img { width:calc(30 * 100cqw / 390); height:calc(30 * 100cqw / 390); object-fit:cover; border-radius:calc(3 * 100cqw / 390); }
+.journal-unlock b { min-width:0; overflow-wrap:anywhere; }
+.qte-paint-marker,.paint-preview-marker { font-size:calc(16 * 100cqw / 390); font-weight:700; }
+.wallet-notice,.wallet-preview-badge { padding:calc(8 * 100cqw / 390) calc(12 * 100cqw / 390); border-width:calc(100cqw / 390); font-variant-numeric:tabular-nums; }
+.node-card.is-portrait .node-media-frame { top:50%; bottom:auto; max-height:100%; width:min(100%, calc(132px * 390 / 844)); height:auto; transform:translate(-50%,-50%); }

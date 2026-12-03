@@ -164,8 +164,24 @@
     });
   }
 
+  function restoreN35Playback(project) {
+    const nodes = project?.nodes || [];
+    const node = nodes.find((entry) => entry.id === "n_new_35" && entry.code?.trim() === "N35" &&
+      entry.title === "蓄力抬起磨盘" && entry.trueNext === "n_new_36");
+    const charge = node?.qte?.charge;
+    // Undo the temporary direct cut on this scene, including already saved browser snapshots.
+    if (charge?.cutOnSuccess !== true || charge.cutOnSuccessConfirmed) return false;
+    charge.cutOnSuccess = false;
+    return true;
+  }
+
   function buildStory(project) {
-    const p = project || {};
+    let p = project || {};
+    const previous = p.nodes?.find((node) => node.id === "n_new_35")?.qte?.charge;
+    if (previous?.cutOnSuccess === true && !previous.cutOnSuccessConfirmed) {
+      p = JSON.parse(JSON.stringify(p));
+      restoreN35Playback(p);
+    }
     const meta = p.meta || {};
     const settings = meta.settings || {};
     const chapters = Array.isArray(p.chapters) ? [...p.chapters] : [];
@@ -309,6 +325,7 @@
         type: node.type === "ending" ? "ending" : node.type === "choice" ? "choice" : "scene",
         chapter: chapterOf(node),
         sceneTitle: contentTitle,
+        treeTitle: node.treeTitle?.trim() || "",
         video: asset ? mediaPath(asset) : "",
         poster: asset && asset.poster && String(asset.poster).indexOf("data:") === 0 ? asset.poster : "",
         width: asset ? Number(asset.width) || 0 : 0,
@@ -331,7 +348,7 @@
         out.choiceAt = Math.min(2.2, Math.max(0.8, out.duration * 0.18));
         out.prompt = choice.prompt !== "选择……" ? (choice.prompt || "").trim() : "";
         out.options = (choice.options || []).map((option) => {
-          const item = { id: option.id, text: option.text || "选项", next: option.target || null, hint: option.hint || "" };
+          const item = { id: option.id, text: option.text || "选项", treeTitle: option.treeTitle?.trim() || "", next: option.target || null, hint: option.hint || "" };
           if (option.position) item.position = option.position;
           const require = conditionToRuntime(option.condition || option.require);
           if (require) item.require = require;
@@ -435,6 +452,26 @@
     return "window.FMV_STORY = " + JSON.stringify(story, null, 2).replace(/<\//g, "<\\/") + ";\n";
   }
 
+  function fitGameFrame(frame, host) {
+    frame.classList.add("game-frame-iframe");
+    const resize = () => {
+      if (!host.isConnected) { observer.disconnect(); return; }
+      frame.style.transform = "scale(" + host.clientWidth / 390 + ")";
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(host);
+    resize();
+    return () => observer.disconnect();
+  }
+
+  function railBars(config) {
+    return config.railBars?.length ? config.railBars : [config];
+  }
+
+  function railGroupDelay(config) {
+    return config?.gesture === "rail" ? Math.max(0, ...railBars(config).map((bar) => Number(bar.delay) || 0)) : 0;
+  }
+
   function interactionLayout(config = {}) {
     const track = (config.gesture === "rail" ? config.rail : config.track) || {};
     const length = Number(track.length ?? 62);
@@ -463,8 +500,9 @@
         "%;width:" + Number(track.tapSize ?? 16) + "%" + appearance,
       speed: Number(track.speed ?? 65),
       trackStyle: "left:" + x + "%;top:" + y + "%;width:" + length + "%;--track-angle:" + angle +
-        "deg;--track-thickness:" + Number(track.thickness ?? (config.gesture === "rail" ? 32 : 24)) +
-        "px;" + (track.knobSize == null ? "" : "--interaction-knob-size:" +
+        "deg;--track-design-thickness:" + Number(track.thickness ?? (config.gesture === "rail" ? 32 : 24)) +
+        ";--track-thickness:" + Number(track.thickness ?? (config.gesture === "rail" ? 32 : 24)) +
+        "px;--knob-design-size:" + Math.min(96, Math.max(24, Number(track.knobSize) || 44)) + ";" + (track.knobSize == null ? "" : "--interaction-knob-size:" +
           Math.min(96, Math.max(24, Number(track.knobSize) || 44)) + "px;") + "--range-left:" + start + "%;--range-width:" + range + "%" + appearance,
       circleStyle: (target) => "left:" + Number(target.x) + "%;top:" + Number(target.y) + "%;width:" + size + "%" + appearance + targetStyles(target),
       trackContent: config.gesture === "rail"
@@ -688,6 +726,7 @@
       "--charge-dark:" + number("darkBrightness", 28, 0, 100) + "%",
       "--charge-bright:" + number("brightBrightness", 100, 0, 100) + "%",
       "--charge-height:" + number("height", 14, 6, 36) + "px",
+      "--charge-design-height:" + number("height", 14, 6, 36),
       "--charge-yellow:" + yellowPercent + "%",
       "--charge-red:" + redPercent + "%",
       "--charge-low:" + color("yellowColor", "#f4cb58"),
@@ -842,6 +881,7 @@
     paintSurface,
     chargeMeter,
     prepareVideoFrame,
+    chargeTailBackgroundEnabled: false,
     chargeOutcome,
     chargeLayers,
     paintChargeAppearance,
@@ -850,9 +890,13 @@
     rewardShapePath,
     playInteractionReward,
     interactionLayout,
+    railBars,
+    fitGameFrame,
+    railGroupDelay,
     buildStory,
     releaseProject,
     restoreChapterAssignments,
+    restoreN35Playback,
     customizeHtml,
     storyScript,
     mediaPath,

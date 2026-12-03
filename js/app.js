@@ -121,17 +121,56 @@
     const layout = window.FMVButtonLayout.mount(el.app, story.buttonLayout);
     if (previewPage) {
       window.FMVLayoutPreview = layout;
+      if (previewPage === "choice") {
+        layout.previewChoice = (data, media) => {
+          el.video.classList.toggle("is-portrait", Boolean(media.portrait));
+          el.video.poster = media.poster || "";
+          if (media.src && el.video.dataset.previewClip !== media.src) {
+            el.video.dataset.previewClip = media.src;
+            window.FMVDemoBuild.prepareVideoFrame(el.video, media.src, media.time);
+          }
+          onChoice(data);
+          layout.set(story.buttonLayout || {});
+          return [...el.choiceList.querySelectorAll(".choice-card")].map((button) => {
+            const viewport = el.app.getBoundingClientRect();
+            const rect = button.getBoundingClientRect();
+            return { x: 100 * (rect.left - viewport.left + rect.width / 2) / viewport.width,
+              y: 100 * (rect.top - viewport.top + rect.height / 2) / viewport.height,
+              w: 100 * rect.width / viewport.width, h: 100 * rect.height / viewport.height };
+          });
+        };
+      }
       if (previewPage === "interaction") {
-        layout.testInteraction = (config, poster, onResult) => {
+        layout.testInteraction = async (config, poster, onResult, clip) => {
           hideChoice();
           el.video.poster = poster || "";
+          el.video.classList.toggle("is-portrait", Boolean(clip?.portrait));
           engine.paused = false;
+          const delay = window.FMVDemoBuild.railGroupDelay(config);
+          let clock;
+          let held = delay <= 0;
+          if (clip?.src && config.gesture === "rail") {
+            const ready = await window.FMVDemoBuild.prepareVideoFrame(el.video, clip.src, clip.start);
+            if (!el.video.isConnected) return;
+            if (ready) {
+              if (!held) el.video.play().catch(() => {});
+              clock = () => {
+                const time = el.video.currentTime - clip.start;
+                if (!held && (time >= delay - 0.001 || el.video.ended)) {
+                  held = true;
+                  el.video.pause();
+                }
+                return held ? delay : Math.max(0, time);
+              };
+            }
+          }
           engine.resolveQte = (success, _source, outcome) => {
             const result = el.qteLayer.dataset.chargeResult || outcome || (success ? "success" : "failure");
             hideChoice();
+            if (clock) el.video.play().catch(() => {});
             onResult(result);
           };
-          onQte(config);
+          onQte(config, clock);
         };
       }
       el.boot.remove();
@@ -171,7 +210,16 @@
       const scene = Object.values(story.nodes).filter((node) => node.type === "scene").at(-1);
       if (scene) {
         engine.state.nodeId = scene.id;
-        engine.state.trail = storyPathTo(scene.id);
+        const path = storyPathTo(scene.id);
+        engine.state.effectivePath = (path.length ? path : [scene.id]).map((id, index) => {
+          const node = story.nodes[id];
+          if (node.type !== "choice") return { id };
+          return {
+            id,
+            options: (node.options || []).map(({ text, treeTitle, id }, optionIndex) => ({ text, treeTitle, id, index: optionIndex })),
+            selected: (node.options || []).findIndex((option) => option.next === path[index + 1]),
+          };
+        });
       }
       showStoryTree(engine.state.nodeId);
     } else if (page === "choice") {
@@ -370,6 +418,7 @@
     switch (type) {
       case "node":
         activity.record("info", "进入节点", data.id);
+        cancelStageReveal?.();
         if (data.node.video && !stageFrameHold) holdStageFrame();
         onNode(data);
         break;
@@ -382,12 +431,23 @@
       case "choice":
         onChoice(data);
         break;
+      case "interactionSeeking":
+        holdStageFrame();
+        break;
+      case "interactionSeekReady":
+        if (data.decoded) revealAfterVideoFrame(true);
+        else releaseStageFrame(true);
+        break;
       case "qte":
         onQte(data.config);
         break;
-      case "choiceClosed":
+      case "choiceClosed": {
+        const backdrop = visibleInteractionVideo();
+        if (data.videoHandoff && (!data.resumeVideo || backdrop)) holdStageFrame();
         hideChoice();
+        if (data.resumeVideo && stageFrameHold) revealAfterVideoFrame(false);
         break;
+      }
       case "choiceMade":
         activity.record("info", "选择分支", data.option?.text);
         if (data.automatic || !playInteractionSound(data.sound)) sfx.choose();
@@ -417,7 +477,8 @@
       case "ready":
         hideLoading();
         el.stageFallback.hidden = true;
-        releaseStageFrame(true);
+        if (data.mode === "video") revealAfterVideoFrame(true);
+        else releaseStageFrame(true);
         break;
       case "fallback":
         onFallback(data);
@@ -452,6 +513,7 @@
         onDeadend();
         break;
       case "branchEnd":
+        releaseStageFrame(true);
         hidePlayerControls();
         hideChoice();
         showStoryTreeAfterPause(data && data.target);
@@ -476,8 +538,9 @@
     const loss = $("#wallet-loss");
     const change = delta > 0 ? gain : loss;
     gain.hidden = loss.hidden = true;
-    window.FMVWallet.paint(balanceLine, wallet, "balance");
-    window.FMVWallet.paint(change, wallet, delta > 0 ? "gain" : "loss");
+    const scale = el.app.getBoundingClientRect().width / 390;
+    window.FMVWallet.paint(balanceLine, wallet, "balance", scale);
+    window.FMVWallet.paint(change, wallet, delta > 0 ? "gain" : "loss", scale);
     const format = (value) => value.toLocaleString("zh-CN");
     const before = balance - delta;
     balanceLine.textContent = "¥" + format(before);
@@ -549,6 +612,7 @@
     clearTimeout(storyTreeTimer);
     $("[data-story-toggle]").hidden = true;
     const node = data.node;
+    if (node.type === "scene") recordStoryExploration();
     if (el.deadendRoot) el.deadendRoot.hidden = true;
     ui.storyTreeExpanded = false;
     ui.storyTreeTarget = null;
@@ -611,31 +675,68 @@
   }
 
   let stageFrameHold = null;
+  let cancelStageReveal = null;
+
+  function visibleInteractionVideo() {
+    return choiceBackdrop?.video || el.qteLayer.querySelector(".qte-paint video");
+  }
 
   function holdStageFrame() {
-    if (!el.stage || !el.video || el.video.readyState < 2) return null;
+    if (stageFrameHold) return stageFrameHold;
+    const visible = visibleInteractionVideo();
+    const video = visible?.readyState >= 2 && visible.videoWidth ? visible : el.video;
+    if (!el.stage || !video || video.readyState < 2 || !video.videoWidth) return null;
     try {
-      const canvas = document.createElement("canvas");
-      canvas.width = el.video.videoWidth || 640;
-      canvas.height = el.video.videoHeight || 360;
-      canvas.getContext("2d").drawImage(el.video, 0, 0, canvas.width, canvas.height);
-      const rect = el.stage.getBoundingClientRect();
-      const hold = document.createElement("div");
-      hold.className = "stage-frame-hold" + (el.video.classList.contains("is-portrait") ? " is-portrait" : "");
-      hold.style.left = rect.left + "px";
-      hold.style.top = rect.top + "px";
-      hold.style.width = rect.width + "px";
-      hold.style.height = rect.height + "px";
-      hold.style.backgroundImage = 'url("' + canvas.toDataURL("image/jpeg", 0.86) + '")';
-      document.body.appendChild(hold);
-      stageFrameHold = hold;
-      return hold;
-    } catch (_) {
-      return null;
+      const frame = document.createElement("canvas");
+      frame.width = video.videoWidth;
+      frame.height = video.videoHeight;
+      frame.getContext("2d").drawImage(video, 0, 0);
+      frame.className = "stage-frame-hold" + (video.classList.contains("is-portrait") ? " is-portrait" : "");
+      frame.setAttribute("aria-hidden", "true");
+      el.stage.insertBefore(frame, el.stage.querySelector(".stage-vignette"));
+      stageFrameHold = frame;
+      return frame;
+    } catch (_) { return null; }
+  }
+
+  function revealAfterVideoFrame(alreadyDecoded) {
+    cancelStageReveal?.();
+    const hold = stageFrameHold;
+    if (!hold) return;
+    const video = el.video;
+    let callback;
+    let fallback;
+    let frame;
+    const cancel = () => {
+      if (callback != null) video.cancelVideoFrameCallback?.(callback);
+      clearTimeout(fallback);
+      cancelAnimationFrame(frame);
+      video.removeEventListener("playing", onPlaying);
+      if (cancelStageReveal === cancel) cancelStageReveal = null;
+    };
+    function reveal() {
+      if (stageFrameHold === hold && !video.seeking && video.readyState >= 2) releaseStageFrame(true);
+    }
+    function onPlaying() {
+      if (fallback == null) fallback = setTimeout(reveal, 180);
+    }
+    cancelStageReveal = cancel;
+    if (video.requestVideoFrameCallback) {
+      const presented = () => {
+        if (video.seeking) callback = video.requestVideoFrameCallback(presented);
+        else reveal();
+      };
+      callback = video.requestVideoFrameCallback(presented);
+    }
+    video.addEventListener("playing", onPlaying, { once: true });
+    if (alreadyDecoded) {
+      if (video.requestVideoFrameCallback && !video.paused) onPlaying();
+      else frame = requestAnimationFrame(() => { frame = requestAnimationFrame(reveal); });
     }
   }
 
   function releaseStageFrame(cut = false) {
+    cancelStageReveal?.();
     if (!stageFrameHold) return;
     const hold = stageFrameHold;
     stageFrameHold = null;
@@ -645,26 +746,11 @@
   }
 
   function onDeadend() {
+    releaseStageFrame(true);
     hidePlayerControls();
     hideSubtitle();
     hideChoice();
     showStoryTreeAfterPause(sceneBeforeLastChoice() || fallbackCutoffScene());
-  }
-
-  function storyTreeNodes() {
-    const cutoff = ui.storyTreeTarget;
-    const path = cutoff ? storyPathTo(cutoff) : [];
-    const trail = (engine && engine.state.trail) || [];
-    const source = path.length ? path : trail;
-    const seen = new Set();
-    const ids = [];
-    source.forEach((id) => {
-      const node = story.nodes[id];
-      if (!node || node.type !== "scene" || seen.has(id)) return;
-      seen.add(id);
-      ids.push(id);
-    });
-    return ids;
   }
 
   function storyNodeTargets(node) {
@@ -679,66 +765,68 @@
     return targets;
   }
 
-  function storySceneGraphFor() {
-    const visited = new Set(engine?.state.trail || []);
-    const isScene = (id) => ["scene", "ending", "branch_end"].includes(story.nodes[id]?.type);
-    const scenes = [...visited].filter(isScene);
-    const locked = new Map();
-    const edges = [];
-    const addEdge = (from, to) => {
-      if (from !== to && !edges.some((edge) => edge.from === from && edge.to === to)) edges.push({ from, to });
-    };
-    for (const from of scenes) {
-      const seen = new Set([from]);
-      function walk(id) {
-        if (!id || seen.has(id) || !visited.has(id)) return;
-        seen.add(id);
-        if (isScene(id)) {
-          addEdge(from, id);
-          return;
-        }
-        const node = story.nodes[id];
-        if (!node) return;
-        if (node.type === "choice") {
-          (node.options || []).forEach((option, index) => {
-            if (visited.has(option.next)) walk(option.next);
-            else if (option.next) {
-              const key = "locked:" + id + ":" + index;
-              locked.set(key, option.text || "未选路线");
-              addEdge(from, key);
-            }
-          });
-        } else {
-          storyNodeTargets(node).forEach(walk);
-        }
-      }
-      storyNodeTargets(story.nodes[from]).forEach(walk);
-    }
-    scenes.push(...locked.keys());
-    if (!scenes.length) return { scenes, edges, locked, depth: new Map() };
+  function recordStoryExploration() {
+    if (previewPage) return;
+    const route = engine.state.effectivePath.map(({ id, options, selected }) => ({ id, options, selected }));
+    if (!route.length) return;
+    const routes = storage.getMeta().storyRoutes || [];
+    const matchesPrefix = (shorter, longer) => shorter.length <= longer.length &&
+      shorter.every((entry, index) => JSON.stringify(entry) === JSON.stringify(longer[index]));
+    if (routes.some((old) => matchesPrefix(route, old))) return;
+    storage.patchMeta({ storyRoutes: [...routes.filter((old) => !matchesPrefix(old, route)), route] });
+  }
 
-    const start = (story.start && story.nodes[story.start] && story.nodes[story.start].type === "scene")
-      ? story.start
-      : scenes[0];
-    const depth = new Map([[start, 0]]);
-    const queue = [start];
-    while (queue.length) {
-      const id = queue.shift();
-      edges.filter((edge) => edge.from === id).forEach((edge) => {
-        if (!depth.has(edge.to)) {
-          depth.set(edge.to, depth.get(id) + 1);
-          queue.push(edge.to);
+  function storySceneGraphFor() {
+    const cards = new Map();
+    const visitedExits = new Set();
+    const offers = new Map();
+    let branch;
+    let current;
+    function addRoute(path, active) {
+      let parent;
+      let links = [];
+      let exits = [];
+      for (const [index, entry] of path.entries()) {
+        const node = story.nodes[entry.id];
+        if (!node) break;
+        if (node.type !== "scene") {
+          links.push([entry.id, entry.selected ?? null]);
+          if (parent && node.type === "choice" && entry.options?.length) {
+            if (active && entry.options.length > 1) branch = parent.key;
+            for (const option of entry.options) {
+              const key = JSON.stringify([parent.key, entry.id, option.id ?? option.index]);
+              if (!offers.has(key)) offers.set(key, { key, parent: parent.key, depth: parent.depth + 1, order: option.index, label: option.treeTitle || option.text, locked: true });
+              if (option.index === entry.selected) exits.push({ key, order: option.index });
+            }
+          } else if (active && parent && ["qte", "branch"].includes(node.type) && new Set(storyNodeTargets(node)).size > 1) {
+            branch = parent.key;
+          }
+          continue;
         }
-      });
+        if (active && parent && story.nodes[parent.id].interactions?.some(({ id }) =>
+          story.nodes[id] && new Set(storyNodeTargets(story.nodes[id])).size > 1)) branch = parent.key;
+        const signature = JSON.stringify([parent?.key, links, entry.id]);
+        let card = cards.get(signature);
+        if (!card) {
+          card = { key: cards.size, parent: parent?.key, depth: parent ? parent.depth + 1 : 0, order: exits[0]?.order ?? 0, id: entry.id,
+            label: node.treeTitle || (node.sceneTitle || "").replace(/^(?:【选项】|【场景】|【互动】)\s*/u, "") || "剧情节点" };
+          cards.set(signature, card);
+        }
+        if (active) { card.index = index; current = card.key; }
+        for (const exit of exits) visitedExits.add(exit.key);
+        parent = card;
+        links = [];
+        exits = [];
+      }
     }
-    scenes.forEach((id) => {
-      if (!depth.has(id)) depth.set(id, Math.max(0, ...depth.values()) + 1);
-    });
-    // Breadth-first discovery follows the editor's option order within each row group.
-    return { scenes: [...depth.keys()], edges, start, depth, locked };
+    addRoute(engine.state.effectivePath || [], true);
+    if (!previewPage) for (const route of storage.getMeta().storyRoutes || []) addRoute(route, false);
+    const nodes = [...cards.values(), ...[...offers.values()].filter((offer) => !visitedExits.has(offer.key))];
+    return { nodes, branch, current };
   }
 
   let storyTreeTimer;
+  let storyTreeResize;
   function showStoryTreeAfterPause(targetId, ending, beforeShow) {
     clearTimeout(storyTreeTimer);
     const nodeId = engine.state.nodeId;
@@ -758,91 +846,140 @@
   }
 
   function renderStoryTree() {
-    if (!el.deadendRoot) return;
-    const graph = storySceneGraphFor();
-    const all = graph.scenes;
-    const maxDepth = all.length ? Math.max(...all.map((id) => graph.depth.get(id) || 0)) : 0;
-    const firstVisibleDepth = ui.storyTreeExpanded ? 0 : Math.max(0, maxDepth - 2);
-    const visibleIds = all.filter((id) => (graph.depth.get(id) || 0) >= firstVisibleDepth);
-    const visible = new Set(visibleIds);
-    const depthValues = visibleIds.map((id) => graph.depth.get(id) || 0);
-    const minDepth = depthValues.length ? Math.min(...depthValues) : 0;
-    const maxVisibleDepth = depthValues.length ? Math.max(...depthValues) : 0;
-    const rows = new Map();
-    visibleIds.forEach((id) => {
-      const depth = graph.depth.get(id) || 0;
-      if (!rows.has(depth)) rows.set(depth, []);
-      rows.get(depth).push(id);
-    });
-    const mobileTree = $("#app").clientWidth < 700;
-    const cardW = mobileTree ? 138 : 176;
-    const cardH = mobileTree ? 56 : 62;
-    const gapX = mobileTree ? 34 : 58;
-    const gapY = mobileTree ? 16 : 24;
-    const width = (maxVisibleDepth - minDepth + 1) * (cardW + gapX);
-    const maxRows = Math.max(1, ...[...rows.values()].map((list) => list.length));
-    const height = maxRows * (cardH + gapY);
-    const positions = new Map();
-    visibleIds.forEach((id) => {
-      const depth = graph.depth.get(id) || 0;
-      const list = rows.get(depth) || [];
-      const row = list.indexOf(id);
-      positions.set(id, {
-        x: (depth - minDepth) * (cardW + gapX),
-        y: row * (cardH + gapY) + (height - list.length * (cardH + gapY)) / 2,
-      });
-    });
-    const edges = graph.edges.filter((edge) => visible.has(edge.from) && visible.has(edge.to));
-    const edgeHtml = edges.map((edge) => {
-      const from = positions.get(edge.from);
-      const to = positions.get(edge.to);
-      if (!from || !to) return "";
-      const sx = from.x + cardW;
-      const sy = from.y + cardH / 2;
-      const ex = to.x;
-      const ey = to.y + cardH / 2;
-      const mid = sx + (ex - sx) / 2;
-      return '<path class="story-edge" d="M ' + sx + " " + sy + " C " + mid + " " + sy + ", " + mid + " " + ey + ", " + ex + " " + ey + '"></path>';
+    const { nodes, branch, current } = storySceneGraphFor();
+    const byKey = new Map(nodes.map((node) => [node.key, node]));
+    const isUnderBranch = (node) => {
+      for (let at = node; at; at = byKey.get(at.parent)) if (at.key === branch) return true;
+      return false;
+    };
+    const cutoff = Math.max(0, (byKey.get(current)?.depth || 0) - 2);
+    const visible = nodes.filter((node) => ui.storyTreeExpanded || (branch != null ? isUnderBranch(node) : node.index != null && node.depth >= cutoff));
+    const more = !ui.storyTreeExpanded && visible.length < nodes.length
+      ? '<button class="story-tree-more" type="button" data-story-expand>显示全部</button>' : "";
+    const ending = ui.storyTreeEnding ? '<button class="story-tree-more" type="button" data-story-ending-title>回到标题</button>' : "";
+    const toggle = $("[data-story-toggle]");
+    const cards = visible.map((node) => {
+      const state = node.locked ? " is-locked" : node.index == null ? " is-history" : "";
+      const jump = node.index != null && engine.canJumpToPath(node.index)
+        ? ' data-story-jump="' + esc(node.id) + '" data-story-path-index="' + node.index + '"' : " disabled";
+      return '<button type="button" class="story-node' + state + (node.key === current ? " is-current" : "") + '"' + jump + '><b>' + esc(node.label || "选项") + "</b></button>";
     }).join("");
-    const currentNode = engine && engine.state.nodeId;
-    const nodesHtml = visibleIds.map((id) => {
-      const node = story.nodes[id];
-      const pos = positions.get(id);
-      const locked = graph.locked.has(id);
-      const current = id === currentNode;
-      const label = locked ? graph.locked.get(id) : node.sceneTitle || "剧情节点";
-      return '<button class="story-node' + (current ? " is-current" : "") + (locked ? " is-locked" : "") + '" type="button"' +
-        (locked ? ' disabled' : ' data-story-jump="' + esc(id) + '"') + ' style="left:' + pos.x + "px;top:" + pos.y +
-        "px;width:" + cardW + "px;height:" + cardH + 'px"><b>' + esc(label) + "</b></button>";
-    }).join("");
-    const more = !ui.storyTreeExpanded && all.length > 3
-      ? '<button class="story-tree-more" type="button" data-story-expand>显示全部</button>'
-      : "";
-    const ending = ui.storyTreeEnding;
-    el.deadendRoot.innerHTML =
-      '<div class="deadend-card story-tree-card"><h2>已抵达的剧情树</h2>' +
-      '<div class="story-tree-canvas" style="width:' + width + "px;height:" + height + 'px">' +
-      '<svg class="story-tree-edges" width="' + width + '" height="' + height + '">' + edgeHtml + "</svg>" +
-      nodesHtml + "</div>" + more +
-      (ending ? '<button class="story-tree-more" type="button" data-story-ending-title>回到标题</button>' : "") +
-      "</div>";
+    el.deadendRoot.innerHTML = '<section class="deadend-card story-tree-card" aria-labelledby="story-tree-title">' +
+      '<h2 id="story-tree-title">江湖足迹</h2><div class="story-tree-viewport"><div class="story-tree-canvas">' +
+      '<svg class="story-tree-edges" aria-hidden="true"></svg>' + cards + '</div></div>' +
+      '<div class="story-tree-actions">' + more + ending + "</div></section>";
+    el.deadendRoot.before(toggle);
     setStoryTreeVisible(true);
+    layoutStoryTree(visible, branch, current);
+    storyTreeResize?.disconnect();
+    const viewport = el.deadendRoot.querySelector(".story-tree-viewport");
+    let width = viewport.clientWidth, height = viewport.clientHeight;
+    storyTreeResize = new ResizeObserver(() => {
+      if (!viewport.clientWidth || (width === viewport.clientWidth && height === viewport.clientHeight)) return;
+      width = viewport.clientWidth;
+      height = viewport.clientHeight;
+      layoutStoryTree(visible, branch, current);
+    });
+    storyTreeResize.observe(viewport);
+  }
+
+  function layoutStoryTree(nodes, branch, current) {
+    const viewport = el.deadendRoot.querySelector(".story-tree-viewport");
+    const canvas = viewport.firstElementChild;
+    const svg = canvas.firstElementChild;
+    const elements = [...canvas.querySelectorAll(".story-node")];
+    const width = Math.max(72, Math.min(118, Math.floor((viewport.clientWidth - 60) / 3)));
+    const step = width + 20;
+    const padding = 6;
+    const firstDepth = nodes.length ? Math.min(...nodes.map((node) => node.depth)) : 0;
+    const columns = new Map();
+    const positions = new Map();
+    nodes.forEach((node, index) => {
+      const element = elements[index];
+      element.style.width = width + "px";
+      if (!columns.has(node.depth)) columns.set(node.depth, []);
+      columns.get(node.depth).push({ node, element, height: element.offsetHeight });
+    });
+    const columnHeight = (items) => items.reduce((height, item) => height + item.height + 10, 0) - 10;
+    const height = Math.max(0, ...[...columns.values()].map(columnHeight)) + padding * 2;
+    let graphWidth = width + padding * 2;
+    for (const [depth, items] of [...columns].sort(([a], [b]) => a - b)) {
+      items.sort((a, b) => (positions.get(a.node.parent)?.y ?? 0) - (positions.get(b.node.parent)?.y ?? 0) || a.node.order - b.node.order);
+      let y = (height - columnHeight(items)) / 2;
+      const x = (depth - firstDepth) * step + padding;
+      graphWidth = Math.max(graphWidth, x + width + padding);
+      for (const { node, element, height: h } of items) {
+        element.style.left = x + "px";
+        element.style.top = y + "px";
+        positions.set(node.key, { x, y, h });
+        y += h + 10;
+      }
+    }
+    canvas.style.width = graphWidth + "px";
+    canvas.style.height = height + "px";
+    svg.setAttribute("width", graphWidth);
+    svg.setAttribute("height", height);
+    svg.innerHTML = nodes.map((node) => {
+      const from = positions.get(node.parent);
+      const to = positions.get(node.key);
+      if (!from || !to) return "";
+      const x = from.x + width, y = from.y + from.h / 2, endY = to.y + to.h / 2;
+      const mid = (x + to.x) / 2;
+      const state = node.locked ? " is-locked" : node.index == null ? " is-history" : "";
+      return '<path class="story-edge' + state + '" d="M ' + x + " " + y + " C " + mid + " " + y + ", " + mid + " " + endY + ", " + to.x + " " + endY + '"></path>';
+    }).join("");
+    const focus = positions.get(current);
+    const fork = positions.get(branch);
+    let x, y;
+    function move(nextX, nextY) {
+      const w = viewport.clientWidth, h = viewport.clientHeight;
+      x = graphWidth <= w ? (w - graphWidth) / 2 : Math.min(0, Math.max(w - graphWidth, nextX));
+      y = height <= h ? (h - height) / 2 : Math.min(0, Math.max(h - height, nextY));
+      canvas.style.transform = "translate(" + x + "px," + y + "px)";
+    }
+    const fitsFork = focus && fork && focus.x + width - fork.x + padding * 2 <= viewport.clientWidth;
+    move(fitsFork ? padding - fork.x : viewport.clientWidth - (focus?.x ?? 0) - width - padding,
+      viewport.clientHeight / 2 - (focus ? focus.y + focus.h / 2 : height / 2));
+    let drag = null;
+    let suppressClick = false;
+    viewport.onpointerdown = (event) => {
+      if (!event.isPrimary || event.button !== 0) return;
+      suppressClick = false;
+      drag = { id: event.pointerId, startX: event.clientX, startY: event.clientY, x, y, moved: false };
+    };
+    viewport.onpointermove = (event) => {
+      if (drag?.id !== event.pointerId) return;
+      const dx = event.clientX - drag.startX, dy = event.clientY - drag.startY;
+      if (!drag.moved && Math.hypot(dx, dy) < 8) return;
+      if (!drag.moved) viewport.setPointerCapture(event.pointerId);
+      drag.moved = true;
+      suppressClick = true;
+      move(drag.x + dx, drag.y + dy);
+    };
+    viewport.onpointerup = viewport.onpointercancel = viewport.onlostpointercapture = (event) => {
+      if (drag?.id === event.pointerId) drag = null;
+    };
+    viewport.onclick = (event) => {
+      if (suppressClick && event.detail !== 0) { event.preventDefault(); event.stopPropagation(); }
+    };
   }
 
   function setStoryTreeVisible(visible) {
     const toggle = $("[data-story-toggle]");
+    if (visible) el.deadendRoot.querySelector(".story-tree-actions")?.append(toggle);
+    else el.deadendRoot.before(toggle);
     el.deadendRoot.hidden = !visible;
     toggle.hidden = false;
     toggle.textContent = visible ? "隐藏" : "显示";
     toggle.setAttribute("aria-expanded", String(visible));
   }
 
-  function jumpFromStoryTree(id) {
-    if (!id || !engine || !engine.state.trail.includes(id)) return;
+  function jumpFromStoryTree(id, index) {
+    if (!id || !engine?.canJumpToPath(index)) return;
     ui.storyTreeExpanded = false;
     if (el.deadendRoot) el.deadendRoot.hidden = true;
     hideEnding();
-    engine.jumpToVisited(id);
+    engine.jumpToVisited(id, index);
   }
 
   function storyPointsTo(node, targetId) {
@@ -1018,7 +1155,7 @@
     const layout = ["bottom", "top", "center", "custom"].includes(s.layout) ? s.layout : "bottom";
     layer.classList.add("is-layout-" + layout);
     const width = Math.max(240, Math.min(1200, Number(s.width) || 780));
-    layer.style.setProperty("--choice-width", width + "px");
+    layer.style.setProperty("--choice-width", "calc(" + width + " * 100cqw / 390)");
     if (layout === "custom") {
       const x = Math.max(0, Math.min(100, Number(s.x ?? 50)));
       const y = Math.max(0, Math.min(100, Number(s.y ?? 82)));
@@ -1028,7 +1165,7 @@
     if (typeof s.textColor === "string" && s.textColor) layer.style.setProperty("--choice-text-color", s.textColor);
     else layer.style.removeProperty("--choice-text-color");
     const fontSize = Number(s.fontSize) || 0;
-    if (fontSize > 0) layer.style.setProperty("--choice-font-size", Math.min(48, fontSize) + "px");
+    if (fontSize > 0) layer.style.setProperty("--choice-font-size", "calc(" + Math.min(48, fontSize) + " * 100cqw / 390)");
     else layer.style.removeProperty("--choice-font-size");
     if (typeof s.image === "string" && s.image) {
       layer.classList.add("has-skin");
@@ -1102,7 +1239,7 @@
       }
     });
     video.src = previous.video;
-    el.stage.appendChild(video);
+    el.stage.insertBefore(video, el.stage.querySelector(".stage-vignette"));
   }
 
   function onChoice(data) {
@@ -1351,7 +1488,7 @@
     raf = requestAnimationFrame(tick);
   }
 
-  function onModernInteraction(config) {
+  function onModernInteraction(config, previewClock) {
     const layer = el.qteLayer;
     const layout = window.FMVDemoBuild.interactionLayout(config);
     const tap = config.gesture === "tap";
@@ -1389,7 +1526,7 @@
       layer.dataset.interactionOutcome = result;
       if (element) element.dataset.result = result;
       if (result === "timeout") {
-        layer.querySelectorAll(".interaction-circle:not([data-result]):not([hidden]), .interaction-track")
+        layer.querySelectorAll(".interaction-circle:not([data-result]):not([hidden]), .interaction-track:not([data-result]):not([hidden])")
           .forEach((target) => { target.dataset.result = result; });
       }
     };
@@ -1422,63 +1559,79 @@
       missedCount++;
     }
     let track;
+    const bars = [];
     if (tap) {
       layer.onpointerdown = (event) => {
         const pending = circles.filter((button) => !button.hidden && !button.dataset.result);
         if (active() && event.isPrimary && event.button === 0 && config.failOnMiss !== false &&
             pending.length && !circles.some((button) => button.contains(event.target))) finish("failure", pending[0]);
       };
-    } else {
-      track = insert("interaction-track " + (rail ? "interaction-rail" : "interaction-timing"),
-        layout.trackStyle, rail ? "沿轨道拖动" : "停止游标", layout.trackContent);
-      if (!rail) {
-        track.tabIndex = -1;
-        track.setAttribute("aria-hidden", "true");
-        const target = insert("qte-target interaction-circle timing-target", layout.timingButtonStyle,
-          "在游标抵达得分区时点击", "");
-        target.onclick = () => {
-          if (!active() || outcome) return;
-          playInteractionSound(config.sound);
-          const result = progress >= layout.start && progress <= layout.start + layout.range ? "success" : "failure";
-          target.dataset.result = result;
-          finish(result, track);
-        };
-      } else {
-        track.onclick = (event) => {
-          if (!active() || outcome || event.detail !== 0) return;
-          playInteractionSound(config.sound);
-          finish("success", track);
+    } else if (rail) {
+      const availableTime = engine.railGroup ? engine.railGroup.end - engine.railGroup.start : Infinity;
+      const complete = (bar) => {
+        if (bar.doneAt != null || outcome) return;
+        bar.doneAt = elapsed;
+        bar.element.dataset.result = "success";
+        if (bars.every((entry) => entry.doneAt != null)) {
+          finish("success", bar.element);
+          feedbackEnd = Math.max(...bars.map((entry) => entry.doneAt + entry.hold));
+        }
+      };
+      for (const item of window.FMVDemoBuild.railBars(config)) {
+        const style = window.FMVDemoBuild.interactionLayout({ ...item, gesture: "rail" });
+        const element = insert("interaction-track interaction-rail", style.trackStyle, "沿轨道拖动", style.trackContent);
+        const delay = Math.max(0, Math.min(availableTime, Number(item.delay) || 0));
+        const bar = { item, element, delay, knob: element.querySelector(".interaction-knob"),
+          hold: Math.max(0, Math.min(60, Number(item.rail?.successHold ?? config.rail?.successHold ?? 0.22) || 0)) * 1000 };
+        bars.push(bar);
+        element.hidden = delay > 0;
+        element.onclick = (event) => {
+          if (!active() || outcome || element.hidden || bar.doneAt != null || event.detail !== 0) return;
+          playInteractionSound(item.sound);
+          complete(bar);
         };
       }
-      if (rail) {
-        const knob = track.querySelector(".interaction-knob");
-        layer.onpointerdown = (event) => {
-          if (!active() || outcome || !event.isPrimary || event.button !== 0 || pointer) return;
+      bars.sort((first, second) => first.delay - second.delay);
+      layer.onpointerdown = (event) => {
+        if (!active() || outcome || !event.isPrimary || event.button !== 0 || pointer) return;
+        const bar = bars.find(({ element, doneAt, knob }) => {
+          if (element.hidden || doneAt != null) return false;
           const bounds = knob.getBoundingClientRect();
-          const hitRadius = Math.max(22, knob.offsetWidth / 2);
-          if (Math.hypot(event.clientX - bounds.left - bounds.width / 2, event.clientY - bounds.top - bounds.height / 2) > hitRadius) return;
-          const angle = parseFloat(track.style.getPropertyValue("--track-angle")) * Math.PI / 180;
-          pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: Math.cos(angle), dy: Math.sin(angle) };
-          layer.setPointerCapture(event.pointerId);
-          track.dataset.dragging = "";
-          playInteractionSound(config.sound);
-        };
-        layer.onpointermove = (event) => {
-          if (!active() || outcome || pointer?.id !== event.pointerId) return;
-          const distance = (event.clientX - pointer.x) * pointer.dx + (event.clientY - pointer.y) * pointer.dy;
-          progress = Math.max(0, Math.min(100, 100 * distance / track.offsetWidth));
-          track.style.setProperty("--interaction-progress", progress + "%");
-          if (progress >= 97) finish("success", track);
-        };
-        layer.onpointerup = layer.onpointercancel = (event) => {
-          if (pointer?.id !== event.pointerId) return;
-          pointer = null;
-          delete track.dataset.dragging;
-          if (outcome) return;
-          progress = 0;
-          track.style.setProperty("--interaction-progress", "0%");
-        };
-      }
+          return Math.hypot(event.clientX - bounds.left - bounds.width / 2, event.clientY - bounds.top - bounds.height / 2) <= Math.max(22, knob.offsetWidth / 2);
+        });
+        if (!bar) return;
+        const angle = parseFloat(bar.element.style.getPropertyValue("--track-angle")) * Math.PI / 180;
+        pointer = { id: event.pointerId, bar, x: event.clientX, y: event.clientY, dx: Math.cos(angle), dy: Math.sin(angle) };
+        layer.setPointerCapture(event.pointerId);
+        bar.element.dataset.dragging = "";
+        playInteractionSound(bar.item.sound);
+      };
+      layer.onpointermove = (event) => {
+        if (!active() || outcome || pointer?.id !== event.pointerId || pointer.bar.doneAt != null) return;
+        const distance = (event.clientX - pointer.x) * pointer.dx + (event.clientY - pointer.y) * pointer.dy;
+        const percent = Math.max(0, Math.min(100, 100 * distance / pointer.bar.element.offsetWidth));
+        pointer.bar.element.style.setProperty("--interaction-progress", percent + "%");
+        if (percent >= 97) complete(pointer.bar);
+      };
+      layer.onpointerup = layer.onpointercancel = (event) => {
+        if (pointer?.id !== event.pointerId) return;
+        const bar = pointer.bar;
+        pointer = null;
+        delete bar.element.dataset.dragging;
+        if (!outcome && bar.doneAt == null) bar.element.style.setProperty("--interaction-progress", "0%");
+      };
+    } else {
+      track = insert("interaction-track interaction-timing", layout.trackStyle, "停止游标", layout.trackContent);
+      track.tabIndex = -1;
+      track.setAttribute("aria-hidden", "true");
+      const target = insert("qte-target interaction-circle timing-target", layout.timingButtonStyle, "在游标抵达得分区时点击", "");
+      target.onclick = () => {
+        if (!active() || outcome) return;
+        playInteractionSound(config.sound);
+        const result = progress >= layout.start && progress <= layout.start + layout.range ? "success" : "failure";
+        target.dataset.result = result;
+        finish(result, track);
+      };
     }
     const frame = (now) => {
       if (active()) elapsed += now - last;
@@ -1509,6 +1662,20 @@
           });
           if (timeout && elapsed >= timeout) circles.forEach((button, index) => expireCircle(button, layout.targets[index]));
           if (hitCount + missedCount === circles.length) finish(missedCount ? "timeout" : "success");
+        } else if (rail) {
+          const scheduled = previewClock?.() ?? engine.railGroupTime() ?? elapsed / 1000;
+          for (const bar of bars) {
+            if (bar.doneAt != null) {
+              bar.element.hidden = elapsed >= bar.doneAt + bar.hold;
+              continue;
+            }
+            if (scheduled < bar.delay - 0.001) continue;
+            bar.element.hidden = false;
+            bar.shownAt ??= elapsed;
+            const fade = bar.item.fadeIn ? Math.max(0, Number(bar.item.fadeDuration) || 0) * 1000 : 0;
+            bar.element.style.opacity = fade ? Math.min(1, (elapsed - bar.shownAt) / fade) : 1;
+            if (timeout && elapsed - bar.shownAt >= timeout) { finish("timeout", bar.element); break; }
+          }
         } else if (timeout && elapsed >= timeout) finish("timeout");
         if (track && !rail) {
           const travel = (elapsed * layout.speed / 1000) % 200;
@@ -1521,7 +1688,7 @@
     ui.choiceRaf = requestAnimationFrame(frame);
   }
 
-  function onQte(config) {
+  function onQte(config, railClock) {
     hideChoice();
     if (config.gesture === "paint") {
       onPaintQte(config);
@@ -1529,7 +1696,7 @@
     }
     const layer = el.qteLayer;
     if (["tap", "timing", "rail"].includes(config.gesture || "tap")) {
-      onModernInteraction({ gesture: "tap", ...config });
+      onModernInteraction({ gesture: "tap", ...config }, railClock);
       return;
     }
     const button = el.qteTarget;
@@ -1554,7 +1721,7 @@
     let needle;
     let chargeReward = null;
     if (charge) {
-      if (config.charge?.background?.enabled) {
+      if (window.FMVDemoBuild.chargeTailBackgroundEnabled && config.charge?.background?.enabled) {
         showChoiceBackdrop(0, config.previewSource || (engine.activeSceneQte ? engine.node : null), config.charge.background);
       }
       meter = document.createElement("div");
@@ -2010,7 +2177,7 @@
     notice.style.left = (item.x ?? 50) + "%";
     notice.style.top = (item.y ?? 35) + "%";
     notice.setAttribute("role", "status");
-    notice.innerHTML = journalImage(item) + '<b>' + esc(item.title) + '</b>';
+    notice.innerHTML = journalImage(item) + '<b style="' + journalTitleStyle(item, true) + '">' + esc(item.title) + '</b>';
     el.app.appendChild(notice);
     const animation = notice.animate([
       { opacity: 0, transform: "translate(-50%, -35%) scale(.85)" },
@@ -2031,10 +2198,10 @@
       ? '<img src="' + esc(item.image) + '" alt="">' : "";
   }
 
-  function journalTitleStyle(item) {
+  function journalTitleStyle(item, scaled = false) {
     const color = /^#[0-9a-f]{6}$/i.test(item.titleColor || "") ? item.titleColor : "#ffffff";
     const size = Math.max(12, Math.min(36, Number(item.titleSize) || 18));
-    return 'color:' + color + ';font-size:' + size + 'px';
+    return 'color:' + color + ';font-size:' + (scaled ? 'calc(' + size + ' * 100cqw / 390)' : size + 'px');
   }
 
   function openJournal() {
@@ -2995,7 +3162,7 @@
       const returnBtn = e.target.closest("[data-deadend-return]");
       if (returnBtn) returnFromDeadend();
       const jumpBtn = e.target.closest("[data-story-jump]");
-      if (jumpBtn) jumpFromStoryTree(jumpBtn.dataset.storyJump);
+      if (jumpBtn) jumpFromStoryTree(jumpBtn.dataset.storyJump, Number(jumpBtn.dataset.storyPathIndex));
       const expandBtn = e.target.closest("[data-story-expand]");
       if (expandBtn) {
         ui.storyTreeExpanded = true;

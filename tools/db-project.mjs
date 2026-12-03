@@ -168,6 +168,7 @@ export async function loadProject(projectId) {
     const nodeMap = new Map();
     const defaultOptionIndexes = new Map();
     const optionPositions = new Map();
+    const optionTreeTitles = new Map();
     for (const node of nodeRows) {
       const interaction = node.INTERACTION_JSON ? JSON.parse(node.INTERACTION_JSON) : {};
       const current = {
@@ -195,12 +196,14 @@ export async function loadProject(projectId) {
         choice: null,
         returnTo: branchTargets.get(node.NODE_ID) || null,
       };
+      if (typeof interaction.treeTitle === "string") current.treeTitle = interaction.treeTitle;
       if (Array.isArray(interaction.journalEvents)) current.journalEvents = interaction.journalEvents;
       if (Array.isArray(interaction.affectionEvents)) current.affectionEvents = interaction.affectionEvents;
       if (node.NODE_TYPE === "qte") current.qte = interaction.qte || {};
       if (node.NODE_TYPE === "choice") {
         defaultOptionIndexes.set(node.NODE_ID, interaction.defaultOptionIndex);
         optionPositions.set(node.NODE_ID, interaction.optionPositions);
+        optionTreeTitles.set(node.NODE_ID, interaction.optionTreeTitles);
         current.choice = {
           prompt: node.PROMPT_TEXT || "",
           timeout: Number(node.TIMEOUT_SECONDS) || 0,
@@ -264,6 +267,7 @@ export async function loadProject(projectId) {
         id: choice.CHOICE_ID,
         ...(optionPositions.get(node.id)?.[node.choice.options.length] ? { position: optionPositions.get(node.id)[node.choice.options.length] } : {}),
         text: choice.CHOICE_TEXT,
+        treeTitle: optionTreeTitles.get(node.id)?.[node.choice.options.length] || "",
         hint: choice.HINT_TEXT || "",
         target: choice.TARGET_NODE_ID,
         add,
