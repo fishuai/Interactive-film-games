@@ -51,6 +51,9 @@
       this.bgm = null;
       this.fallbackElapsed = 0;
       this._playToken = 0;
+      this._replaceVideo = opts.replaceVideo;
+      this._preloads = new Map();
+      this._preloadAttempts = new Set();
       this._lastNow = performance.now();
       this._lastProgress = 0;
       this._skipAcc = 0;
@@ -156,6 +159,147 @@
       return true;
     }
 
+    _releaseVideo(video) {
+      video.pause();
+      video.removeAttribute("src");
+      delete video.dataset.src;
+      video.load();
+    }
+
+    _discardPreloads(keepKey) {
+      for (const [key, preload] of this._preloads) {
+        if (key === keepKey) continue;
+        this._preloads.delete(key);
+        preload.controller.abort();
+        this._releaseVideo(preload.video);
+      }
+    }
+
+    _nextVideoCandidates() {
+      const candidates = new Map();
+      const visited = new Set([this.state.nodeId]);
+      const visit = (id) => {
+        if (!id || visited.has(id)) return;
+        visited.add(id);
+        const node = this.story.nodes[id];
+        if (!node || node.type === "branch_end") return;
+        if (node.video && node.type !== "qte") {
+          const seek = Number(node.start) || 0;
+          candidates.set(JSON.stringify([node.video, seek]), { source: node.video, seek });
+          return;
+        }
+        if (node.type === "choice" || node.type === "qte") L.allNextTargets(node).forEach(visit);
+      };
+
+      const node = this.node;
+      if (node.type === "choice") {
+        if (node.timerEnabled ?? Number(node.timeout) > 0) visit(node.timeoutNext);
+        for (const option of node.options || []) {
+          if (L.evalCond(option.require, this.state.flags)) visit(option.next);
+        }
+      } else if (node.type === "qte") {
+        L.allNextTargets(node).forEach(visit);
+      } else if (node.type === "scene") {
+        visit(this.sceneQteNext || L.resolveNext(node.next, this.state.flags));
+        if (!this.sceneQteNext) {
+          const routes = Array.isArray(node.next) ? node.next : [node.next];
+          routes.forEach((route) => visit(route?.to));
+        }
+        for (const event of node.interactions || []) {
+          if (!this.qteCompleted.has(event.id)) visit(event.id);
+        }
+      }
+      return candidates;
+    }
+
+    _preloadNext() {
+      if (!this._replaceVideo || this.finishedNode || this.paused) return;
+      const connection = navigator.connection;
+      if (document.hidden || connection?.saveData || /^(slow-2g|2g)$/.test(connection?.effectiveType || "")) {
+        this._discardPreloads();
+        return;
+      }
+      const candidates = this._nextVideoCandidates();
+      for (const [key, preload] of this._preloads) {
+        if (candidates.has(key)) continue;
+        this._preloads.delete(key);
+        preload.controller.abort();
+        this._releaseVideo(preload.video);
+      }
+      if ([...this._preloads.values()].some((preload) => !preload.ready)) return;
+      const candidate = [...candidates].find(([key]) => !this._preloads.has(key) && !this._preloadAttempts.has(key));
+      if (!candidate) return;
+
+      if (this.mode === "video" && !this.video.paused) {
+        const time = this.video.currentTime;
+        const until = Math.min(time + 2, this.nodeStart + this.endLocal, this.video.duration);
+        const ranges = this.video.buffered;
+        let buffered = false;
+        for (let i = 0; i < ranges.length; i++) {
+          if (ranges.start(i) <= time && ranges.end(i) >= until - 0.05) {
+            buffered = true;
+            break;
+          }
+        }
+        if (!buffered || this.video.readyState < 3) return;
+      } else if (!this.choiceOpen && !this.video.ended) {
+        return;
+      }
+
+      const [key, { source, seek }] = candidate;
+      const video = document.createElement("video");
+      video.playsInline = true;
+      video.preload = "auto";
+      const controller = new AbortController();
+      const preload = { video, controller, ready: false };
+      this._preloads.set(key, preload);
+      preload.result = window.FMVDemoBuild.prepareVideoFrame(video, source, seek, controller.signal);
+      preload.result.then((ok) => {
+        if (this._preloads.get(key) !== preload) return;
+        if (ok) {
+          preload.ready = true;
+          video.preload = "none";
+        } else {
+          this._preloadAttempts.add(key);
+          this._preloads.delete(key);
+          this._releaseVideo(video);
+        }
+      });
+    }
+
+    async _usePreloadedVideo(source, seek, token) {
+      const key = JSON.stringify([source, seek]);
+      const preload = this._preloads.get(key);
+      this._discardPreloads(key);
+      if (!preload) return false;
+      this._preloads.delete(key);
+      let ready = preload.ready;
+      if (!ready) {
+        // Promote the existing request instead of restarting the same download.
+        this._videoLoad = preload.controller;
+        ready = await preload.result;
+        if (this._videoLoad === preload.controller) this._videoLoad = null;
+      }
+      if (!ready || token !== this._playToken || preload.video.readyState < 2 || preload.video.error) {
+        this._releaseVideo(preload.video);
+        return false;
+      }
+      preload.video.preload = "auto";
+      const previous = this.video;
+      const video = preload.video;
+      video.id = previous.id;
+      video.className = previous.className;
+      if (previous.hasAttribute("poster")) video.poster = previous.poster;
+      previous.removeEventListener("ended", this._onEnded);
+      previous.removeEventListener("error", this._onError);
+      video.addEventListener("ended", this._onEnded);
+      video.addEventListener("error", this._onError);
+      this.video = video;
+      this._replaceVideo(video);
+      this._releaseVideo(previous);
+      return true;
+    }
+
     async playNode(id, opts) {
       opts = opts || {};
       const node = this.story.nodes[id];
@@ -164,6 +308,7 @@
         return;
       }
 
+      this._preloadAttempts.clear();
       const token = ++this._playToken;
       this._videoLoad?.abort();
       this._videoLoad = null;
@@ -246,6 +391,7 @@
       }
 
       if (node.type === "branch_end") {
+        this._discardPreloads();
         this.finishedNode = true;
         this.emit("branchEnd", { node: node, target: node.returnTo || null });
         return;
@@ -282,11 +428,15 @@
       const lineTime = opts.resume?.lineIndex >= 0 ? this.lines[opts.resume.lineIndex]?.t : null;
       const seek = Math.max(this.nodeStart, Math.min(this.nodeStart + this.endLocal,
         opts.resume?.time ?? (this.nodeStart + (lineTime || 0))));
-      const load = new AbortController();
-      this._videoLoad = load;
-      const ok = await window.FMVDemoBuild.prepareVideoFrame(this.video, node.video, seek, load.signal);
-      if (this._videoLoad === load) this._videoLoad = null;
+      let ok = await this._usePreloadedVideo(node.video, seek, token);
       if (token !== this._playToken) return;
+      if (!ok) {
+        const load = new AbortController();
+        this._videoLoad = load;
+        ok = await window.FMVDemoBuild.prepareVideoFrame(this.video, node.video, seek, load.signal);
+        if (this._videoLoad === load) this._videoLoad = null;
+        if (token !== this._playToken) return;
+      }
 
       if (!ok) {
         this.scenePlaybackFailed = true;
@@ -373,6 +523,11 @@
           this.nodeStart + this.endLocal,
           this.fallbackElapsed + dt
         );
+      }
+
+      if (now >= (this._nextPreloadCheck || 0)) {
+        this._nextPreloadCheck = now + 350;
+        this._preloadNext();
       }
 
       if (this._isPlaying() && !this.paused) this.state.playtime += dt;
@@ -647,6 +802,14 @@
       return true;
     }
 
+    resumeSceneDuringFeedback() {
+      const event = this.activeSceneQte;
+      if (!event || !this.choiceOpen || this.mode !== "video" || this.paused ||
+          event.at >= this.endLocal - 0.001 || this.video.ended) return;
+      this.scenePlayingDuringFeedback = true;
+      if (this.video.paused) this._playVideo();
+    }
+
     resolveQte(success, sourceIndex, outcome) {
       const event = this.activeSceneQte;
       const qte = event ? this.story.nodes[event.id] : this.node;
@@ -777,6 +940,7 @@
 
     _resetChoice() {
       this.railGroup = null;
+      this.scenePlayingDuringFeedback = false;
       this.choiceOpen = false;
       this.choiceAnswered = false;
     }
@@ -790,7 +954,7 @@
         try {
           this.video.pause();
         } catch (_) {}
-      } else if (this.mode === "video" && (!this.choiceOpen || this.railGroup && !this.railGroup.held) && !this.finishedNode) {
+      } else if (this.mode === "video" && (!this.choiceOpen || this.scenePlayingDuringFeedback || this.railGroup && !this.railGroup.held) && !this.finishedNode) {
         this._playVideo();
       }
       this.emit("pause", { paused: this.paused });
@@ -828,6 +992,7 @@
     }
 
     stop() {
+      this._discardPreloads();
       this._playToken++;
       this._videoLoad?.abort();
       this._videoLoad = null;
@@ -917,6 +1082,7 @@
     }
 
     destroy() {
+      this._discardPreloads();
       cancelAnimationFrame(this._raf);
       this.video.removeEventListener("ended", this._onEnded);
       this.video.removeEventListener("error", this._onError);

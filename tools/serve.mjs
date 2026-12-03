@@ -139,7 +139,9 @@ async function handleApi(req, res, pathname) {
         const result = await connection.execute(
           `DELETE FROM FMV_ASSETS a
              WHERE a.PROJECT_ID = :projectId AND a.ASSET_ID = :assetId AND a.ASSET_TYPE = 'video'
-               AND NOT EXISTS (SELECT 1 FROM FMV_NODE_MEDIA m WHERE m.CLIP_ASSET_ID = a.ASSET_ID)`,
+               AND NOT EXISTS (SELECT 1 FROM FMV_NODE_MEDIA m WHERE m.CLIP_ASSET_ID = a.ASSET_ID)
+               AND NOT EXISTS (SELECT 1 FROM FMV_PROJECT_SETTINGS s WHERE s.PROJECT_ID = a.PROJECT_ID
+                 AND JSON_VALUE(s.BUTTON_LAYOUT_JSON, '$."$menu".backgroundId') = a.ASSET_ID)`,
           binds
         );
         if (result.rowsAffected) {

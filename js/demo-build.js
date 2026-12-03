@@ -115,6 +115,7 @@
       for (const source of node.qte.sources || []) source.next = keep(source.next);
     }
     const used = new Set(copy.nodes.flatMap((node) => [node.clipId, node.qte?.paint?.backgroundId]));
+    used.add(copy.meta?.settings?.buttonLayout?.$menu?.backgroundId);
     copy.assets = (copy.assets || []).filter((asset) => used.has(asset.id));
     const endings = new Set(copy.nodes.map((node) => node.ending).filter(Boolean));
     copy.endings = (copy.endings || []).filter((ending) => endings.has(ending.id));
@@ -173,6 +174,30 @@
     if (charge?.cutOnSuccess !== true || charge.cutOnSuccessConfirmed) return false;
     charge.cutOnSuccess = false;
     return true;
+  }
+
+  function coverButtonLayout(project) {
+    const layout = project?.meta?.settings?.buttonLayout || {};
+    const menu = layout.$menu;
+    const background = project?.assets?.find((asset) => asset.id === menu?.backgroundId);
+    if (!menu || Object.hasOwn(menu, "coverStyle") || project.meta.title !== "莞城往事" || background?.name !== "封面") return layout;
+    const result = { ...layout, $menu: { ...menu, coverStyle: "poster",
+      title: { ...menu.title, x: 50, y: 14.5, width: 88 },
+      text: {
+        cn: { text: "莞城往事", font: "brush", size: 72, color: "#f1cd96", align: "center", spacing: -3, lineHeight: 1.02 },
+        sub: { text: "姐姐带我闯江湖", font: "poster", size: 25, color: "#281207", align: "center", spacing: 0, lineHeight: 1.12 },
+        en: { text: "1998", font: "song", size: 20, color: "#ed9854", align: "center", spacing: 20, lineHeight: 1.1 },
+      },
+    } };
+    for (const [action, x, y, width, height, fontSize] of [
+      ["data-action=new", 92, 44.5, 195, 54, 30], ["btn-continue", 89, 52.2, 150, 45, 23],
+      ["data-action=chapters", 89, 58.8, 150, 45, 23], ["data-action=gallery", 89, 65.4, 150, 45, 23],
+      ["data-action=settings", 89, 72, 150, 45, 23], ["data-action=load", 89, 78.6, 150, 43, 20],
+    ]) {
+      const key = "screen-menu/" + action;
+      result[key] = { ...result[key], x, y, width, height, fontSize, font: "poster" };
+    }
+    return result;
   }
 
   function buildStory(project) {
@@ -280,7 +305,8 @@
         if (qte.gesture === "paint") {
           const background = assets[qte.paint?.backgroundId];
           qte.timeout = Math.max(1, Math.min(60, Number(qte.timeout) || 8));
-          qte.paint = { ...qte.paint, background: background?.type === "video" ? mediaPath(background) : "" };
+          qte.paint = { ...qte.paint, background: background?.type === "video" ? mediaPath(background) : "",
+            backgroundPortrait: Boolean(background && Number(background.height) > Number(background.width)) };
         }
         nodes[node.id] = {
           type: "qte",
@@ -326,6 +352,7 @@
         chapter: chapterOf(node),
         sceneTitle: contentTitle,
         treeTitle: node.treeTitle?.trim() || "",
+        ...(Number.isFinite(node.x) && Number.isFinite(node.y) ? { canvasPosition: { x: node.x, y: node.y } } : {}),
         video: asset ? mediaPath(asset) : "",
         poster: asset && asset.poster && String(asset.poster).indexOf("data:") === 0 ? asset.poster : "",
         width: asset ? Number(asset.width) || 0 : 0,
@@ -390,8 +417,11 @@
     const firstVideo = sourceNodes
       .map((node) => (node.clipId ? assets[node.clipId] : null))
       .find((asset) => asset && asset.type === "video");
-    const firstPoster = firstVideo && firstVideo.poster && String(firstVideo.poster).indexOf("data:") === 0
-      ? firstVideo.poster
+    const buttonLayout = coverButtonLayout(p);
+    const backgroundId = buttonLayout.$menu?.backgroundId;
+    const menuVideo = backgroundId === "" ? null : (assets[backgroundId]?.type === "video" ? assets[backgroundId] : firstVideo);
+    const firstPoster = menuVideo && menuVideo.poster && String(menuVideo.poster).indexOf("data:") === 0
+      ? menuVideo.poster
       : "";
 
     return {
@@ -403,9 +433,9 @@
       start,
       ...(settings.wallet ? { wallet: settings.wallet } : {}),
       ...(settings.journalAppearance ? { journalAppearance: settings.journalAppearance } : {}),
-      ...(settings.buttonLayout ? { buttonLayout: settings.buttonLayout } : {}),
+      ...(Object.keys(buttonLayout).length ? { buttonLayout } : {}),
       menu: {
-        video: firstVideo ? mediaPath(firstVideo) : "",
+        video: menuVideo ? mediaPath(menuVideo) : "",
         poster: firstPoster,
         bgm: "",
       },
@@ -462,6 +492,60 @@
     observer.observe(host);
     resize();
     return () => observer.disconnect();
+  }
+
+  const snapshotKey = "fmv.editor.project.v1";
+  const snapshotPointer = "indexeddb";
+  let snapshotWrite;
+
+  function editorSnapshotDB() {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open("fmv.editor.snapshots", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("projects");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  async function editorSnapshotData(payload) {
+    const db = await editorSnapshotDB();
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction("projects", payload === undefined ? "readonly" : "readwrite");
+        const store = tx.objectStore("projects");
+        const request = payload === undefined ? store.get(snapshotKey) : store.put(payload, snapshotKey);
+        tx.oncomplete = () => resolve(request.result);
+        tx.onabort = tx.onerror = () => reject(tx.error || request.error);
+      });
+    } finally { db.close(); }
+  }
+
+  async function readEditorSnapshot() {
+    try {
+      const local = localStorage.getItem(snapshotKey);
+      if (local && local !== snapshotPointer) return JSON.parse(local);
+    } catch (_) { /* A blocked or unreadable browser cache can still use IndexedDB. */ }
+    try {
+      const data = await editorSnapshotData();
+      return data ? JSON.parse(data) : null;
+    } catch (_) { return null; }
+  }
+
+  function writeEditorSnapshot(snapshot) {
+    const payload = JSON.stringify(snapshot);
+    async function write() {
+      try {
+        localStorage.setItem(snapshotKey, payload);
+        return;
+      } catch (_) { /* Keep the previous snapshot until IndexedDB commits. */ }
+      await editorSnapshotData(payload);
+      try { localStorage.setItem(snapshotKey, snapshotPointer); } catch (_) { /* IndexedDB remains readable. */ }
+    }
+    const task = snapshotWrite ? snapshotWrite.catch(() => {}).then(write) : write();
+    snapshotWrite = task;
+    const clear = () => { if (snapshotWrite === task) snapshotWrite = null; };
+    task.then(clear, clear);
+    return task;
   }
 
   function railBars(config) {
@@ -793,6 +877,7 @@
 
     let brushImage;
     let brushPixels;
+    let textureReady = !options.texture;
     loadImage(options.texture, (image) => {
       const sample = canvas.ownerDocument.createElement("canvas");
       sample.width = sample.height = 32;
@@ -800,7 +885,8 @@
       brushContext.drawImage(image, 0, 0, 32, 32);
       brushPixels = brushContext.getImageData(0, 0, 32, 32).data;
       brushImage = image;
-    });
+      textureReady = true;
+    }, () => { textureReady = true; });
     function stamp(x, y, radius) {
       if (brushImage) ctx.drawImage(brushImage, x - radius, y - radius, radius * 2, radius * 2);
       else {
@@ -842,6 +928,70 @@
         ctx.restore();
     }
 
+    const splashes = [];
+    function splash(point) {
+      if (!ready || !textureReady) return false;
+      const { x, y } = point;
+      const px = Math.floor(x), py = Math.floor(y);
+      if (px < 0 || px >= width || py < 0 || py >= height || region.getImageData(px, py, 1, 1).data[3] < 48) return false;
+      const radius = brush * (1 + (Math.random() * 2 - 1) * variation);
+      const extent = Math.ceil(radius * 1.85);
+      const left = Math.floor(x) - extent, top = Math.floor(y) - extent;
+      const image = canvas.ownerDocument.createElement("canvas");
+      image.width = image.height = extent * 2 + 2;
+      const ink = image.getContext("2d", { willReadFrequently: true });
+      const cx = x - left, cy = y - top;
+      const rotation = (Math.random() * 2 - 1) * limit(options.angleVariation, 30, 0, 180) * Math.PI / 180;
+      ink.save();
+      ink.translate(cx, cy);
+      ink.rotate(rotation);
+      const points = Array.from({ length: 16 }, (_, i) => {
+        const angle = i * Math.PI / 8;
+        const r = radius * (.65 + Math.random() * .54);
+        return [Math.cos(angle) * r * 1.12, Math.sin(angle) * r * .83];
+      });
+      ink.fillStyle = color;
+      ink.beginPath();
+      const previous = points.at(-1);
+      ink.moveTo((previous[0] + points[0][0]) / 2, (previous[1] + points[0][1]) / 2);
+      for (const [index, [sx, sy]] of points.entries()) {
+        const next = points[(index + 1) % points.length];
+        ink.quadraticCurveTo(sx, sy, (sx + next[0]) / 2, (sy + next[1]) / 2);
+      }
+      ink.closePath();
+      ink.fill();
+      for (let i = 0; i < 7; i++) {
+        const angle = (i + Math.random()) * Math.PI * 2 / 7;
+        const distance = radius * (1.05 + Math.random() * .52);
+        const droplet = radius * (.055 + Math.random() * .14);
+        ink.beginPath();
+        ink.ellipse(Math.cos(angle) * distance, Math.sin(angle) * distance, droplet * 1.35, droplet, angle, 0, Math.PI * 2);
+        ink.fill();
+      }
+      if (brushImage) {
+        ink.globalCompositeOperation = "source-in";
+        ink.drawImage(brushImage, -extent, -extent, extent * 2, extent * 2);
+      }
+      ink.restore();
+      ink.globalCompositeOperation = "destination-in";
+      ink.drawImage(mask, -left, -top);
+      const pixels = ink.getImageData(0, 0, image.width, image.height).data;
+      for (let row = Math.max(0, Math.floor(top / 4)); row < rows && row * 4 + 2 < top + image.height; row++) {
+        for (let col = Math.max(0, Math.floor(left / 4)); col < columns && col * 4 + 2 < left + image.width; col++) {
+          const index = row * columns + col, sx = col * 4 + 2 - left, sy = row * 4 + 2 - top;
+          if (!eligible[index] || touched[index] || sx < 0 || sy < 0 || pixels[(sy * image.width + sx) * 4 + 3] < 48) continue;
+          touched[index] = 1;
+          covered++;
+        }
+      }
+      if (fade) {
+        if (splashes.length >= 160) splashes.shift();
+        splashes.push({ image, left, top, age: 0 });
+      }
+      ctx.drawImage(image, left, top);
+      return true;
+    }
+
     function prepare(image) {
       if (image) {
         region.drawImage(image, 0, 0, width, height);
@@ -859,12 +1009,27 @@
     else prepare();
 
     return {
-      isReady: () => ready,
+      isReady: () => ready && textureReady,
       point(event) {
         const bounds = canvas.getBoundingClientRect();
         return { x: (event.clientX - bounds.left) * width / bounds.width, y: (event.clientY - bounds.top) * height / bounds.height };
       },
       draw,
+      splash,
+      tickSplashes(dt) {
+        if (!fade || !splashes.length) return;
+        ctx.clearRect(0, 0, width, height);
+        ctx.save();
+        for (let i = 0; i < splashes.length; i++) {
+          const splat = splashes[i];
+          splat.age += dt;
+          if (splat.age >= fade) continue;
+          ctx.globalAlpha = 1 - splat.age / fade;
+          ctx.drawImage(splat.image, splat.left, splat.top);
+        }
+        ctx.restore();
+        while (splashes[0]?.age >= fade) splashes.shift();
+      },
       tick(dt) {
         if (!fade) return;
         ctx.save();
@@ -877,7 +1042,43 @@
     };
   }
 
+  function paintTimer(settings = {}) {
+    const bound = (value, fallback, min, max) => {
+      const number = Number(value ?? fallback);
+      return Number.isFinite(number) ? Math.max(min, Math.min(max, number)) : fallback;
+    };
+    const track = document.createElement("div");
+    const fill = document.createElement("div");
+    track.setAttribute("role", "progressbar");
+    track.setAttribute("aria-label", "涂抹剩余时间");
+    track.style.cssText = "position:absolute;left:50%;transform:translateX(-50%);overflow:hidden;pointer-events:none;z-index:2";
+    track.style.bottom = bound(settings.timerBottom, 10, 0, 45) + "%";
+    track.style.width = bound(settings.timerWidth, 70, 10, 100) + "%";
+    track.style.height = bound(settings.timerHeight, 1.2, 0.4, 8) + "%";
+    track.style.borderRadius = bound(settings.timerRadius, 50, 0, 50) + "px";
+    fill.style.cssText = "width:100%;height:100%;border-radius:inherit";
+    for (const [element, color, image] of [
+      [track, settings.timerTrackColor || "#292536", settings.timerTrackImage],
+      [fill, settings.timerFillColor || "#ed9e16", settings.timerFillImage],
+    ]) {
+      element.style.backgroundColor = color;
+      if (/^data:image\/(png|webp|jpeg);base64,[a-z0-9+/=]+$/i.test(image || "")) {
+        element.style.backgroundImage = 'url("' + image + '")';
+        element.style.backgroundSize = "100% 100%";
+      }
+    }
+    track.append(fill);
+    function update(fraction) {
+      const percent = Math.round(bound(fraction, 1, 0, 1) * 1000) / 10;
+      fill.style.clipPath = "inset(0 " + (100 - percent) + "% 0 0)";
+      track.setAttribute("aria-valuenow", String(Math.round(percent)));
+    }
+    update(1);
+    return { track, update };
+  }
+
   return {
+    paintTimer,
     paintSurface,
     chargeMeter,
     prepareVideoFrame,
@@ -891,9 +1092,12 @@
     playInteractionReward,
     interactionLayout,
     railBars,
+    readEditorSnapshot,
+    writeEditorSnapshot,
     fitGameFrame,
     railGroupDelay,
     buildStory,
+    coverButtonLayout,
     releaseProject,
     restoreChapterAssignments,
     restoreN35Playback,

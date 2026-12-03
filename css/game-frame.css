@@ -42,3 +42,74 @@
 .qte-paint-marker,.paint-preview-marker { font-size:calc(16 * 100cqw / 390); font-weight:700; }
 .wallet-notice,.wallet-preview-badge { padding:calc(8 * 100cqw / 390) calc(12 * 100cqw / 390); border-width:calc(100cqw / 390); font-variant-numeric:tabular-nums; }
 .node-card.is-portrait .node-media-frame { top:50%; bottom:auto; max-height:100%; width:min(100%, calc(132px * 390 / 844)); height:auto; transform:translate(-50%,-50%); }
+
+#app[data-game-viewport] .menu-custom-position { position:absolute; margin:0; translate:-50% -50%; max-width:100%; }
+#app[data-game-viewport] .menu-custom-grid .nav-item { grid-column:auto; }
+#app[data-game-viewport] :is(.nav-item,.choice-card,.pc-btn,.game-pause,.game-journal,.story-toggle,.story-tree-more,.ending-actions button,.modal button,.hud button):not(.has-skin .choice-card) {
+  --ink-paper: #ed9e16; --ink-print: #831211;
+  background-color:var(--ink-paper); color:var(--ink-print);
+  background-image:radial-gradient(ellipse at 0 0, #83121120, transparent 24%), radial-gradient(ellipse at 100% 100%, #8c501e29, transparent 22%), radial-gradient(circle at 28% 62%, #83121112 0 .55px, transparent 1px), radial-gradient(circle at 71% 18%, #fff0bb57 0 .6px, transparent 1px);
+  background-size:auto, auto, 11px 13px, 17px 19px;
+  border:1px solid #9b4d15; border-radius:3px; box-shadow:none;
+  font-family:var(--sans); font-weight:900; letter-spacing:-.025em; text-shadow:none;
+}
+#app[data-game-viewport] :is(.nav-item,.choice-card,.pc-btn,.game-pause,.game-journal,.story-toggle,.story-tree-more,.ending-actions button,.modal button,.hud button):not(:disabled):hover { filter:brightness(.96); }
+#app[data-game-viewport] :is(.nav-item,.choice-card,.pc-btn,.game-pause,.game-journal,.story-toggle,.story-tree-more,.ending-actions button,.modal button,.hud button):not(:disabled):active { filter:brightness(.9); }
+#app[data-game-viewport] .nav-item :is(.nav-label,.nav-arrow,.nav-note,.nav-no), #app[data-game-viewport] .choice-layer:not(.has-skin) :is(.choice-text,.choice-no,.choice-arrow) { color:inherit; font-family:inherit; text-shadow:none; }
+#app[data-game-viewport] .nav-item .nav-label { font-size:var(--nav-font-size, calc(18 * 100cqw / 390)); font-weight:900; letter-spacing:-.025em; }
+#app[data-game-viewport] .screen-menu[data-primary-action="new"] .nav-item[data-action="new"] .nav-arrow, #app[data-game-viewport] .screen-menu[data-primary-action="continue"] .nav-item[data-action="continue"] .nav-arrow { display:block; grid-row:1; grid-column:1; justify-self:start; opacity:1; font-size:0; }
+#app[data-game-viewport] .screen-menu[data-primary-action="new"] .nav-item[data-action="new"] .nav-arrow::before, #app[data-game-viewport] .screen-menu[data-primary-action="continue"] .nav-item[data-action="continue"] .nav-arrow::before { content:"▶"; font-size:calc(13 * 100cqw / 390); }
+#app[data-game-viewport] .nav-item[data-action="new"] .nav-body { grid-row:1; grid-column:1; padding-left:.85em; }
+#app[data-game-viewport] .pause-icon i { background-color:currentColor; }
+
+#app[data-game-viewport] .title-block :is(.title-cn,.title-en,.title-sub) { white-space:pre-line; overflow-wrap:anywhere; }
+
+#app[data-game-viewport] .is-cover-poster .menu-veil { background:linear-gradient(180deg,#21010010 0%,transparent 46%,#10070330 100%); }
+#app[data-game-viewport] .is-cover-poster .menu-grain { opacity:.13; }
+#app[data-game-viewport] .is-cover-poster .title-block { display:flex; flex-direction:column; align-items:center; gap:calc(7 * 100cqw / 390); isolation:isolate; }
+#app[data-game-viewport] .is-cover-poster .title-cn { order:0; width:100%; margin:0; font-weight:900; transform:rotate(-7deg) skewX(-6deg); color:#f1cd96; text-shadow:4px 4px #210b00; white-space:pre-line; }
+#app[data-game-viewport] .is-cover-poster .title-sub { order:1; margin:0; width:max-content; max-width:100%; padding:.13em .6em; background:#eab171; color:#281207; font-weight:900; transform:rotate(-7deg) skewX(-5deg); }
+#app[data-game-viewport] .is-cover-poster .title-en { display:block; order:2; margin:0; color:#ed9854; font-weight:900; transform:rotate(-7deg); }
+#app[data-game-viewport] .is-cover-poster .nav-item { transform:skewX(-11deg) rotate(-5deg); overflow:visible; }
+#app[data-game-viewport] .is-cover-poster .nav-item .nav-body { transform:skewX(6deg); }
+#app[data-game-viewport] .is-cover-poster .nav-item[data-action="new"] { border-radius:0; }
+#app[data-game-viewport] .is-cover-poster .nav-item[data-action="chapters"] .nav-label::before { content:"▣"; margin-inline-end:.45em; }
+#app[data-game-viewport] .is-cover-poster .nav-item[data-action="gallery"] .nav-label::before { content:"◉"; margin-inline-end:.45em; }
+#app[data-game-viewport] .is-cover-poster .nav-item[data-action="settings"] .nav-label::before { content:"⚙"; margin-inline-end:.45em; }
+
+#app[data-game-viewport] .is-cover-poster .menu-nav.menu-custom-items:not(.menu-custom-grid):not(.menu-custom-position) { position:absolute; inset:0; width:100%; max-width:none; pointer-events:none; }
+#app[data-game-viewport] .is-cover-poster .menu-nav.menu-custom-items:not(.menu-custom-grid):not(.menu-custom-position) .nav-item { position:absolute; top:0; left:0; margin:0; pointer-events:auto; }
+#app[data-game-viewport] .is-cover-poster .menu-nav .nav-item { display:flex; align-items:center; justify-content:center; text-align:center; }
+#app[data-game-viewport] .is-cover-poster .menu-nav .nav-label { display:inline; white-space:nowrap; line-height:1; }
+#app[data-game-viewport] .is-cover-poster .menu-nav .nav-arrow { position:absolute; left:9%; top:50%; transform:translateY(-50%); }
+
+#app[data-game-viewport] .screen-menu[data-primary-action] .menu-nav .nav-item { background-color:#100e0ce8; color:#edc48d; border-color:#d7aa74; background-image:none; }
+#app[data-game-viewport] .screen-menu[data-primary-action="new"] .menu-nav .nav-item[data-action="new"], #app[data-game-viewport] .screen-menu[data-primary-action="continue"] .menu-nav .nav-item[data-action="continue"] { background-color:#ed9e16; color:#831211; border-color:#9b4d15; background-image:radial-gradient(ellipse at 0 0,#83121120,transparent 24%),radial-gradient(circle at 28% 62%,#83121112 0 .55px,transparent 1px); background-size:auto,11px 13px; }
+#app[data-game-viewport] .screen-menu[data-primary-action="continue"] .menu-nav .nav-item[data-action="continue"] .nav-body { padding-left:.85em; }
+#app[data-game-viewport] .screen-menu .nav-item .nav-label { font-weight:inherit; letter-spacing:inherit; }
+#app[data-game-viewport] .screen-menu .nav-item .nav-body { width:100%; text-align:var(--nav-text-align,center); }
+#app[data-game-viewport] .screen-menu .title-block .menu-title-art { width:100%; max-width:100%; margin:0 auto; padding:0; transform:none; background:transparent; }
+#app[data-game-viewport] .screen-menu .title-block .menu-title-art img { display:block; width:100%; height:auto; object-fit:contain; }
+
+#app[data-game-viewport] .screen-menu .nav-item.preview-unavailable { opacity:.32; }
+
+#app[data-game-viewport] .screen-menu .menu-nav .nav-item { scale:1.07 1.06; transform-origin:right center; }
+#app[data-game-viewport].thumb-left .screen-menu .menu-nav .nav-item { transform-origin:left center; }
+#app[data-game-viewport] .screen-menu[data-primary-action="new"] .menu-nav .nav-item[data-action="new"],
+#app[data-game-viewport] .screen-menu[data-primary-action="continue"] .menu-nav .nav-item[data-action="continue"] {
+  scale:1.16 1.10; outline:2px solid #831211; outline-offset:-5px;
+  animation:menu-ink-highlight .48s ease-out both;
+}
+#app[data-game-viewport] .screen-menu[data-primary-action="continue"] .menu-nav .nav-item[data-action="continue"] { scale:1.22 1.10; }
+ @keyframes menu-ink-highlight {
+  from { outline-color:#83121100; }
+  55% { outline-color:#831211; }
+  to { outline-color:#831211d9; }
+}
+ @media (prefers-reduced-motion: reduce) {
+  #app[data-game-viewport] .screen-menu[data-primary-action] .menu-nav .nav-item { animation:none; }
+}
+
+#app[data-game-viewport] .screen-menu .title-block .menu-title-art { position:relative; overflow:hidden; pointer-events:none; }
+#app[data-game-viewport] .screen-menu .title-block .menu-title-art.is-framed img { position:absolute; max-width:none; }
+#app[data-game-viewport].is-layout-preview .screen-menu .title-block .menu-title-art { pointer-events:auto; cursor:grab; touch-action:none; }

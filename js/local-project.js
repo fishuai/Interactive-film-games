@@ -2,7 +2,7 @@
  * 本地 Demo 同源桥。
  *
  * 用法：在 Demo 地址后加 ?local=1
- * 编辑器保存的工程在 localStorage；本地视频在 IndexedDB。
+ * 编辑器的工程快照和本地视频可从浏览器缓存读取。
  * 本文件把编辑器工程转成 FMV_STORY，并替换本地视频为 Blob URL。
  *
  * 本机默认启用。独立导出包含 data/story.js，直接使用打包剧情。
@@ -18,14 +18,12 @@
   if (force !== "1" && !localHost) return;
   if (!window.FMVDemoBuild) return;
 
-  const KEY = "fmv.editor.project.v1";
   const DB_NAME = "fmv.editor.media";
   const STORE = "files";
 
   window.FMV_LOCAL_PROJECT_READY = (async () => {
     const usable = (project) => project?.meta && Array.isArray(project.nodes);
-    let snapshot;
-    try { snapshot = JSON.parse(window.localStorage.getItem(KEY)); } catch (_) {}
+    const snapshot = await window.FMVDemoBuild.readEditorSnapshot();
     let project = params.get("snapshot") === "1" && usable(snapshot) ? snapshot : null;
 
     // Ordinary local access prefers Oracle; editor preview uses its fresh snapshot.

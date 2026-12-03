@@ -434,6 +434,9 @@ async function main() {
         }
       }
 
+      if (node.type === "choice" && node.choice?.timeoutNext) {
+        deferredEdges.push({ from: nodeId, port: "choice-timeout", to: node.choice.timeoutNext, label: "超时" });
+      }
       if (node.next) deferredEdges.push({ from: nodeId, port: "out", to: node.next, condition: node.nextCondition, label: null });
       if (node.trueNext) deferredEdges.push({ from: nodeId, port: "true", to: node.trueNext, condition: node.condition, label: null });
       if (node.falseNext) deferredEdges.push({ from: nodeId, port: "false", to: node.falseNext, condition: null, label: null });

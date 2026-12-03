@@ -235,6 +235,8 @@ export async function loadProject(projectId) {
       if (edge.FROM_PORT === "out") {
         node.next = edge.TO_NODE_ID;
         node.nextCondition = condition;
+      } else if (edge.FROM_PORT === "choice-timeout" && node.choice) {
+        node.choice.timeoutNext = edge.TO_NODE_ID;
       } else if (edge.FROM_PORT === "true") {
         node.trueNext = edge.TO_NODE_ID;
         if (condition) node.condition = condition;

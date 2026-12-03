@@ -101,10 +101,8 @@
   function init() {
     activity.record("info", "Demo 已启动", story.title);
     cacheElements();
-    if (story.menu && story.menu.video) {
-      el.menuVideo.src = story.menu.video;
-      if (story.menu.poster) el.menuVideo.poster = story.menu.poster;
-    }
+    if (story.menu?.poster) el.menuVideo.poster = story.menu.poster;
+    if (story.menu?.video) el.menuVideo.src = story.menu.video;
     applyAppearance();
     bindGeneralEvents();
     bindEngine();
@@ -292,6 +290,10 @@
   function bindEngine() {
     engine = new window.FMV.Engine(story, {
       video: el.video,
+      replaceVideo(video) {
+        el.video.replaceWith(video);
+        el.video = video;
+      },
       audio: audio,
       storage: storage,
       settings: settings,
@@ -391,6 +393,7 @@
 
     const latest = storage.latestSlot();
     el.continueBtn.disabled = !latest;
+    el.menu.dataset.primaryAction = latest ? "continue" : "new";
     el.continueNote.textContent = latest
       ? (latest.data.chapterTitle || "存档") + " · " + L.formatTime(latest.data.playtime)
       : "尚无存档";
@@ -681,9 +684,9 @@
     return choiceBackdrop?.video || el.qteLayer.querySelector(".qte-paint video");
   }
 
-  function holdStageFrame() {
-    if (stageFrameHold) return stageFrameHold;
-    const visible = visibleInteractionVideo();
+  function holdStageFrame(source) {
+    if (!source && stageFrameHold) return stageFrameHold;
+    const visible = source || visibleInteractionVideo();
     const video = visible?.readyState >= 2 && visible.videoWidth ? visible : el.video;
     if (!el.stage || !video || video.readyState < 2 || !video.videoWidth) return null;
     try {
@@ -694,6 +697,7 @@
       frame.className = "stage-frame-hold" + (video.classList.contains("is-portrait") ? " is-portrait" : "");
       frame.setAttribute("aria-hidden", "true");
       el.stage.insertBefore(frame, el.stage.querySelector(".stage-vignette"));
+      stageFrameHold?.remove();
       stageFrameHold = frame;
       return frame;
     } catch (_) { return null; }
@@ -745,8 +749,35 @@
     setTimeout(() => hold.remove(), 220);
   }
 
+  function holdEndingSceneFrame() {
+    cancelStageReveal?.();
+    const video = el.video;
+    if (engine.mode !== "video" || !video.dataset.src) return;
+
+    // Keep a copy outside the native video layer, which can go blank at EOF.
+    holdStageFrame(video);
+    const end = Math.min(engine.nodeStart + engine.endLocal, video.duration);
+    if (!Number.isFinite(end)) return;
+    const frameTime = Math.max(engine.nodeStart, end - 0.08);
+    if (!video.ended && !video.seeking && video.readyState >= 2 &&
+        Math.abs(video.currentTime - frameTime) <= 0.12) return;
+
+    // Native EOF and fast-forward can both leave the video away from a usable tail frame.
+    const controller = new AbortController();
+    const cancel = () => {
+      controller.abort();
+      if (cancelStageReveal === cancel) cancelStageReveal = null;
+    };
+    cancelStageReveal = cancel;
+    window.FMVDemoBuild.prepareVideoFrame(video, video.dataset.src, frameTime, controller.signal).then((ready) => {
+      if (controller.signal.aborted || el.video !== video) return;
+      if (cancelStageReveal === cancel) cancelStageReveal = null;
+      if (ready) holdStageFrame(video);
+    });
+  }
+
   function onDeadend() {
-    releaseStageFrame(true);
+    holdEndingSceneFrame();
     hidePlayerControls();
     hideSubtitle();
     hideChoice();
@@ -889,31 +920,58 @@
     const svg = canvas.firstElementChild;
     const elements = [...canvas.querySelectorAll(".story-node")];
     const width = Math.max(72, Math.min(118, Math.floor((viewport.clientWidth - 60) / 3)));
-    const step = width + 20;
     const padding = 6;
-    const firstDepth = nodes.length ? Math.min(...nodes.map((node) => node.depth)) : 0;
     const columns = new Map();
     const positions = new Map();
+    const authored = new Map(nodes.map((node) => [node.key, story.nodes[node.id]?.canvasPosition]));
+    const laneValues = [];
+    for (const y of [...authored.values()].filter(Boolean).map((point) => point.y).sort((a, b) => a - b)) {
+      if (!laneValues.length || y - laneValues.at(-1) > 36) laneValues.push(y);
+    }
+    const laneOf = (y) => laneValues.findLastIndex((value) => value <= y) * 78;
     nodes.forEach((node, index) => {
       const element = elements[index];
       element.style.width = width + "px";
       if (!columns.has(node.depth)) columns.set(node.depth, []);
       columns.get(node.depth).push({ node, element, height: element.offsetHeight });
     });
-    const columnHeight = (items) => items.reduce((height, item) => height + item.height + 10, 0) - 10;
-    const height = Math.max(0, ...[...columns.values()].map(columnHeight)) + padding * 2;
-    let graphWidth = width + padding * 2;
-    for (const [depth, items] of [...columns].sort(([a], [b]) => a - b)) {
-      items.sort((a, b) => (positions.get(a.node.parent)?.y ?? 0) - (positions.get(b.node.parent)?.y ?? 0) || a.node.order - b.node.order);
-      let y = (height - columnHeight(items)) / 2;
-      const x = (depth - firstDepth) * step + padding;
-      graphWidth = Math.max(graphWidth, x + width + padding);
-      for (const { node, element, height: h } of items) {
-        element.style.left = x + "px";
-        element.style.top = y + "px";
-        positions.set(node.key, { x, y, h });
-        y += h + 10;
+    let left = padding;
+    let minTop = Infinity;
+    let maxBottom = -Infinity;
+    for (const [index, [, items]] of [...columns].sort(([a], [b]) => a - b).entries()) {
+      if (index) {
+        const distances = items.map(({ node }) => {
+          const from = authored.get(node.parent), to = authored.get(node.key);
+          return from && to ? to.x - from.x : 0;
+        }).filter((delta) => delta > 0).sort((a, b) => a - b);
+        const typical = distances[Math.floor(distances.length / 2)] || 0;
+        left += width + 20 + Math.min(44, Math.max(0, (typical - 236) * .06));
       }
+      for (const item of items) {
+        const point = authored.get(item.node.key);
+        const parent = positions.get(item.node.parent);
+        const siblings = items.filter(({ node }) => node.parent === item.node.parent);
+        const anchor = siblings.find(({ node }) => !node.locked);
+        const anchorPoint = authored.get(anchor?.node.key);
+        const fallback = anchorPoint ? laneOf(anchorPoint.y) : parent ? parent.y + parent.h / 2 : 0;
+        item.center = point ? laneOf(point.y) : fallback + (item.node.order - (anchor?.node.order ?? 0)) * 70;
+      }
+      items.sort((a, b) => a.center - b.center || a.node.order - b.node.order);
+      let nextTop = -Infinity;
+      for (const { node, element, height: h, center } of items) {
+        const y = Math.max(nextTop, center - h / 2);
+        positions.set(node.key, { x: left, y, h, element });
+        minTop = Math.min(minTop, y);
+        maxBottom = Math.max(maxBottom, y + h);
+        nextTop = y + h + 10;
+      }
+    }
+    const graphWidth = left + width + padding;
+    const height = (positions.size ? maxBottom - minTop : 0) + padding * 2;
+    for (const position of positions.values()) {
+      position.y += padding - minTop;
+      position.element.style.left = position.x + "px";
+      position.element.style.top = position.y + "px";
     }
     canvas.style.width = graphWidth + "px";
     canvas.style.height = height + "px";
@@ -1352,21 +1410,32 @@
     overlay.className = "qte-paint";
     const canvas = document.createElement("canvas");
     canvas.setAttribute("aria-label", "涂抹区域");
-    const hud = document.createElement("output");
-    hud.className = "qte-paint-hud";
-    const result = document.createElement("div");
-    result.className = "qte-paint-result";
-    result.hidden = true;
+    const timer = window.FMVDemoBuild.paintTimer(settings);
     let background;
+    let loopStart = 0;
+    let loopEnd = Infinity;
     if (settings.background) {
       background = document.createElement("video");
       background.src = settings.background;
       background.loop = true;
+      background.style.objectFit = settings.backgroundPortrait ? "contain" : "cover";
+      background.addEventListener("loadedmetadata", () => {
+        const duration = background.duration;
+        if (!Number.isFinite(duration) || duration <= 0) return;
+        loopStart = bounded(settings.backgroundStart, 0, 0, Math.max(0, duration - .1));
+        const requestedEnd = Number(settings.backgroundEnd);
+        loopEnd = requestedEnd > loopStart ? Math.min(duration, requestedEnd) : duration;
+        background.loop = loopStart === 0 && loopEnd >= duration;
+        if (loopStart) background.currentTime = loopStart;
+      }, { once: true });
+      background.addEventListener("ended", () => {
+        if (!background.loop) background.currentTime = loopStart;
+      });
       background.muted = true;
       background.playsInline = true;
       overlay.appendChild(background);
     }
-    overlay.append(canvas, hud, result);
+    overlay.append(canvas, timer.track);
     layer.appendChild(overlay);
     el.qteTarget.hidden = true;
     el.qteDrop.hidden = true;
@@ -1401,10 +1470,8 @@
       marker.append(document.createTextNode(settings.markerText?.trim() || ""));
       overlay.appendChild(marker);
     }
-    let remaining = bounded(config.timeout, 8, 1, 60);
-    let covered = 0;
-    let pointer = null;
-    let previous = null;
+    const totalTime = bounded(config.timeout, 8, 1, 60);
+    let remaining = totalTime;
     let last = performance.now();
     let complete = null;
     let resultLeft = 0;
@@ -1414,47 +1481,36 @@
     const settle = (outcome) => {
       if (complete !== null) return;
       complete = outcome;
-      pointer = null;
+      timer.track.hidden = true;
+      background?.pause();
       activity.record("info", "涂抹结束", nodeId + " · " + outcome + " · " + Math.floor(progress()) + "%");
       const animation = settings.animation || "pulse";
       resultLeft = animation === "none" ? 0 : bounded(settings.resultTime, 0.65, 0, 5);
       if (!resultLeft) return;
-      result.hidden = false;
-      result.dataset.result = outcome;
-      result.animate([{ opacity: 0, scale: animation === "pulse" ? 0.75 : 1 },
-        { opacity: 1, scale: 1, offset: 0.3 }, { opacity: 1, scale: 1 }], { duration: resultLeft * 1000, fill: "forwards" });
-    };
-
-    const draw = (event) => {
-      const point = surface.point(event);
-      surface.draw(previous || point, point);
-      previous = point;
-      attempted = true;
-      inactivity = 0;
+      const opacity = Number(canvas.style.opacity) || 1;
+      canvas.animate(animation === "pulse"
+        ? [{ opacity }, { opacity: Math.min(1, opacity + .15), offset: .28 }, { opacity: 0 }]
+        : [{ opacity }, { opacity: 0 }], { duration: resultLeft * 1000, fill: "forwards" });
     };
 
     canvas.onpointerdown = (event) => {
-      if (!active() || pointer !== null || complete !== null || event.button !== 0) return;
-      pointer = event.pointerId;
-      previous = null;
-      canvas.setPointerCapture(pointer);
+      if (!active() || complete !== null || !event.isPrimary || event.button !== 0) return;
+      if (!surface.splash(surface.point(event))) return;
+      attempted = true;
+      inactivity = 0;
       playInteractionSound(config.sound);
-      draw(event);
-    };
-    canvas.onpointermove = (event) => {
-      if (event.pointerId === pointer && active() && complete === null) draw(event);
-    };
-    canvas.onlostpointercapture = canvas.onpointercancel = canvas.onpointerup = (event) => {
-      if (event.pointerId === pointer) pointer = null;
     };
     const tick = (now) => {
       const dt = Math.min(0.25, Math.max(0, (now - last) / 1000));
       last = now;
       if (active()) {
-        if (background?.paused && !background.error) background.play().catch(() => {});
+        if (background && complete === null && !background.error) {
+          if (!background.seeking && background.currentTime >= loopEnd) background.currentTime = loopStart;
+          if (background.paused && !background.seeking) background.play().catch(() => {});
+        }
+        surface.tickSplashes(dt);
         if (complete === null && surface.isReady()) {
           remaining = Math.max(0, remaining - dt);
-          surface.tick(dt);
           inactivity += dt;
           if (marker && (markerTime -= dt) <= 0) {
             marker.remove();
@@ -1472,7 +1528,7 @@
           }
         }
       } else if (background && !background.paused) background.pause();
-      hud.textContent = Math.floor(progress()) + "% / " + goal + "% · " + Math.ceil(remaining) + "秒";
+      timer.update(remaining / totalTime);
       raf = requestAnimationFrame(tick);
     };
     disposePaintQte = () => {
@@ -1521,6 +1577,7 @@
     const finish = (result, element) => {
       if (outcome) return;
       outcome = result;
+      if (!rail) engine.resumeSceneDuringFeedback();
       const hold = rail && result === "success" ? Number(config.rail?.successHold ?? 0.22) : 0.22;
       feedbackEnd = elapsed + Math.max(0, Math.min(60, Number.isFinite(hold) ? hold : 0.22)) * 1000;
       layer.dataset.interactionOutcome = result;
@@ -1809,6 +1866,9 @@
         if (effect) {
           chargeReward = { effect, state, left: effect.duration };
           disposeChargeReward = effect.cancel;
+          if (!choiceBackdrop && !(state === "pass" && config.charge?.cutOnSuccess === true)) {
+            engine.resumeSceneDuringFeedback();
+          }
           window.FMVDemoBuild.paintChargeShake(meter, config.charge, 0, 0);
         } else engine.resolveQte(state === "pass", undefined, state === "high" ? "overcharge" : undefined);
         return;

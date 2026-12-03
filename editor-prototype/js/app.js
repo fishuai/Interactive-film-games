@@ -9,7 +9,6 @@
   const activity = window.FMVActivity.create("editor");
   let P = null;
 
-  const STORAGE_KEY = "fmv.editor.project.v1";
   const MEDIA_DB = "fmv.editor.media";
   const MEDIA_STORE = "files";
   let mediaDbPromise = null;
@@ -118,7 +117,7 @@
     } catch (_) {
       activity.record("warn", "Oracle 请求失败，尝试读取浏览器快照");
     }
-    const local = loadProject();
+    const local = await loadProject();
     if (local?.pendingSave && (!loaded || local.meta.id === loaded.meta.id)) {
       state.pendingSave = local.pendingSave;
       loaded = local;
@@ -132,7 +131,7 @@
     activity.record("info", "打开工程", fromDatabase ? "Oracle" : loaded ? "浏览器快照" : "空白工程");
     normalizeLegacySceneDurations();
     await hydrateLocalAssets();
-    saveProject();
+    const cached = await saveProject();
     state.selectedNode =
       (P.nodes.find((n) => n.id === P.meta.settings.entry) || P.nodes[0] || {}).id || null;
     state.activeChapter =
@@ -143,7 +142,7 @@
     document.title = P.meta.title + " · 影游编辑器";
     bindGlobal();
     switchView("story", true);
-    setSaveStatus(fromDatabase ? "已从 Oracle 加载" : "已保存到本地", false);
+    if (cached) setSaveStatus(fromDatabase ? "已从 Oracle 加载" : "已保存到本地", false);
     requestAnimationFrame(() => {
       if (P.nodes.length) fitView();
       else applyTransform();
@@ -191,11 +190,9 @@
     };
   }
 
-  function loadProject() {
+  async function loadProject() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return null;
-      const data = JSON.parse(raw);
+      const data = await window.FMVDemoBuild.readEditorSnapshot();
       if (!data || !data.meta || !Array.isArray(data.nodes)) return null;
       data.chapters = data.chapters || [];
       data.assets = data.assets || [];
@@ -231,16 +228,16 @@
     return clone;
   }
 
-  function saveProject() {
+  async function saveProject() {
     try {
       const snapshot = serializeProject();
       if (state.pendingSave) snapshot.pendingSave = state.pendingSave;
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+      await window.FMVDemoBuild.writeEditorSnapshot(snapshot);
       setSaveStatus("已保存到本地", false);
       return true;
     } catch (err) {
-      setSaveStatus("保存失败：本地空间不足", true);
-      toast("保存失败：本地存储空间不足");
+      setSaveStatus("保存失败：浏览器存储不可用", true);
+      toast("保存失败：浏览器未能写入本地工程");
       return false;
     }
   }
@@ -288,7 +285,8 @@
       P.endings = P.endings || [];
       P.chapters = P.chapters || [];
       P.nodes = P.nodes || [];
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeProject()));
+      state.pendingSave = null;
+      if (!await saveProject()) return;
       closeModal();
       toast("已从 Oracle 加载工程");
       location.reload();
@@ -770,14 +768,36 @@
     }
   }
 
-  function markDirty() {
+  async function saveProjectSetting(key, value) {
+    const settings = P.meta.settings;
+    const previous = settings[key];
+    const priorPending = state.pendingSave;
+    const pending = state.pendingSave = String(Date.now()) + ":" + Math.random();
+    settings[key] = value;
+    if (await saveProject()) {
+      scheduleDbSave(0);
+      return true;
+    }
+    if (state.pendingSave === pending) {
+      settings[key] = previous;
+      state.pendingSave = priorPending;
+    }
+    return false;
+  }
+
+  function markDirty(immediate = false) {
     state.pendingSave = String(Date.now()) + ":" + Math.random();
     setSaveStatus("保存中…", true);
     clearTimeout(state.dirtyTimer);
-    state.dirtyTimer = setTimeout(() => {
+    if (immediate) {
       saveProject();
-      scheduleDbSave();
-    }, 350);
+      scheduleDbSave(0);
+    } else {
+      state.dirtyTimer = setTimeout(() => {
+        saveProject();
+        scheduleDbSave();
+      }, 350);
+    }
   }
 
   function scheduleDbSave(delay) {
@@ -835,6 +855,10 @@
       const dur = durationOf(node);
       const isLogic = node.type === "if" || node.type === "switch";
       const isChoice = node.type === "choice" || node.type === "qte";
+      if (node.type === "choice" && (node.choice?.timerEnabled ?? Number(node.choice?.timeout) > 0) &&
+          !node.choice?.timeoutNext && !node.choice?.defaultOptionId) {
+        issues.push({ severity: "warn", nodeId: node.id, title: "限时选择未设置超时去向", detail: "超时后会按现有规则自动选择选项" });
+      }
       if (!isLogic && !isChoice && !clip) {
         issues.push({
           severity: "error",
@@ -1716,7 +1740,7 @@
       from.nextCondition = null;
       toast(replaced ? "已替换下一节点：" + from.title + " → " + to.title : "已连接：" + from.title + " → " + to.title);
     }
-    markDirty();
+    markDirty(true);
     state.selectedNode = from.id;
     state.inspectorTab = "node";
     renderAll();
@@ -2507,6 +2531,7 @@
     const mode = state.paintPreviewMode || "trial";
     const config = node.qte.paint ||= {};
     const drawingMask = mode === "range";
+    if (!drawingMask) canvas.after(window.FMVDemoBuild.paintTimer(config).track);
     const surface = window.FMVDemoBuild.paintSurface(canvas, drawingMask
       ? { brush: config.rangeBrush ?? 14, variation: 0, opacity: 55, fade: 0, color: "#ff5284" } : config);
     const ctx = canvas.getContext("2d");
@@ -2522,10 +2547,11 @@
       pointer = event.pointerId;
       canvas.setPointerCapture(pointer);
       previous = surface.point(event);
-      surface.draw(previous, previous);
+      if (drawingMask) surface.draw(previous, previous);
+      else surface.splash(previous);
     };
     canvas.onpointermove = (event) => {
-      if (pointer !== event.pointerId) return;
+      if (!drawingMask || pointer !== event.pointerId) return;
       const next = surface.point(event);
       surface.draw(previous, next);
       previous = next;
@@ -2542,7 +2568,7 @@
       let last = performance.now();
       const tick = (now) => {
         if (!canvas.isConnected) return;
-        surface.tick(Math.min(0.25, Math.max(0, (now - last) / 1000)));
+        surface.tickSplashes(Math.min(0.25, Math.max(0, (now - last) / 1000)));
         last = now;
         requestAnimationFrame(tick);
       };
@@ -2563,7 +2589,14 @@
       (paint[key] ? "" : " hidden") + '>移除' + label + '</button>'  + '</div>';
     const exit = (key, label) => '<label>' + label + '<select class="select"' + attrs + key + '">' +
       nodeOptions(paint[key]).replace("（未连接）", "保留片尾走向") + '</select></label>';
+    const color = (key, label, fallback) => '<label>' + label + ' <input type="color"' + attrs + key +
+      '" value="' + esc(paint[key] || fallback) + '"></label>';
     return {
+      timer: '<fieldset><legend>时间条</legend><div class="qte-editor-coordinates">' +
+        number("timerWidth", "宽度 %", 70, 10, 100) + number("timerHeight", "高度 %", 1.2, 0.4, 8, 0.1) +
+        number("timerBottom", "距底部 %", 10, 0, 45, 0.1) + number("timerRadius", "圆角", 50, 0, 50) + '</div>' +
+        color("timerTrackColor", "底色", "#292536") + color("timerFillColor", "剩余时间颜色", "#ed9e16") +
+        image("timerTrackImage", "底轨贴图") + image("timerFillImage", "填充贴图") + '</fieldset>',
       results: '<div class="qte-editor-coordinates">' + number("coverage", "成功覆盖率 %", 65, 1, 100) +
         number("failureCoverage", "失败覆盖率 %", 15, 0, 100) +
         number("idleTimeout", "无操作秒数（0 关闭）", 0, 0, 60, 0.1) + '</div>' +
@@ -2574,15 +2607,19 @@
         number("markerSize", "标志宽度 %", 20, 5, 60) +
         number("markerTime", "显示秒数", 2, 0, 60, 0.1) + '</div></fieldset>',
       appearance: '<details class="choice-style-box" data-qte-advanced="paint"' + qteAdvancedOpen("paint") +
-        '><summary>笔刷与演出</summary><div class="qte-editor-coordinates">' +
-        number("brush", "笔刷直径 %", 12, 2, 50) + number("variation", "粗细浮动 %", 25, 0, 75) +
+        '><summary>泼溅与演出</summary><div class="qte-editor-coordinates">' +
+        number("brush", "泼溅大小 %", 12, 2, 50) + number("variation", "大小浮动 %", 25, 0, 75) +
+        number("angleVariation", "角度浮动 ±°", 30, 0, 180) +
         number("opacity", "颜料不透明度 %", 85, 5, 100) +
         number("fade", "淡出秒数（0 不淡出）", 2, 0, 30, 0.1) + '</div>' +
         '<label>颜色 <input type="color"' + attrs + 'color" value="' + esc(paint.color || "#df446e") + '"></label>' +
         image("texture", "颜料纹理") + number("resultTime", "结果动画秒数", 0.65, 0, 5, 0.05) +
-        '<label>背景视频<select class="select"' + attrs + 'backgroundId"><option value="">使用当前场景画面</option>' +
+        '<label>等待与涂抹背景<select class="select"' + attrs + 'backgroundId"><option value="">使用当前场景画面</option>' +
         P.assets.filter((asset) => asset.type === "video").map((asset) => '<option value="' + esc(asset.id) + '"' +
           (asset.id === paint.backgroundId ? ' selected' : '') + '>' + esc(asset.name || asset.id) + '</option>').join("") + '</select></label>' +
+        '<label>上传循环背景视频<input type="file" accept="video/*,.mp4,.mov,.webm" data-paint-background-upload></label>' +
+        number("backgroundStart", "循环起点（秒）", 0, 0, 36000, .1) +
+        number("backgroundEnd", "循环终点（秒，0 为片尾）", 0, 0, 36000, .1) +
         '<label>结果动画<select class="select"' + attrs + 'animation">' + Object.entries({ pulse: "弹出", fade: "渐显", none: "无" })
           .map(([value, label]) => '<option value="' + value + '"' + ((paint.animation || "pulse") === value ? ' selected' : '') + '>' + label + '</option>').join("") +
         '</select></label>' + '</details>',
@@ -3165,7 +3202,7 @@
     const panels = [];
     if (painting) {
       const paintFields = paintQteSettings(draft, () => "");
-      panels.push(["笔刷与演出", paintFields.appearance], ["提示标志", paintFields.marker]);
+      panels.push(["泼溅与演出", paintFields.appearance], ["提示标志", paintFields.marker], ["时间条", paintFields.timer]);
       draft.paint ||= {};
     } else {
       if (tap) {
@@ -3302,7 +3339,11 @@
         if (testFrame !== iframe) return;
         if (!begin) { stopTest(); result.value = "试玩加载失败"; return; }
         const config = structuredClone(draft);
-        if (painting) config.paint.background = getAsset(config.paint.backgroundId)?.file || "";
+        if (painting) {
+          const background = getAsset(config.paint.backgroundId);
+          config.paint.background = background?.file ? new URL(background.file, document.baseURI).href : "";
+          config.paint.backgroundPortrait = isPortraitMedia(background);
+        }
         const host = rail && qteHost(node);
         const clip = host && sourceAsset?.file ? { src: sourceAsset.file, start: (Number(host.in) || 0) + Number(draft.at ?? durationOf(host)) } : null;
         begin(config, screenshot(), (outcome) => {
@@ -3329,6 +3370,7 @@
         dialog.querySelectorAll('[data-act="clear-paint-image"]').forEach((button) => { button.hidden = !draft.paint[button.dataset.key]; });
         preview.innerHTML = '<canvas aria-label="试绘区域"></canvas>';
         const canvas = preview.firstElementChild;
+        preview.append(shared.paintTimer(draft.paint).track);
         const surface = shared.paintSurface(canvas, draft.paint);
         const marker = document.createElement("span");
         marker.className = "paint-preview-marker";
@@ -3342,22 +3384,12 @@
         }
         marker.append(document.createTextNode(draft.paint.markerText?.trim() || ""));
         if (marker.textContent || marker.children.length) preview.append(marker);
-        let previous = null;
         canvas.onpointerdown = (event) => {
-          canvas.setPointerCapture(event.pointerId);
-          previous = surface.point(event);
-          surface.draw(previous, previous);
+          if (event.isPrimary && event.button === 0) surface.splash(surface.point(event));
         };
-        canvas.onpointermove = (event) => {
-          if (!previous) return;
-          const next = surface.point(event);
-          surface.draw(previous, next);
-          previous = next;
-        };
-        canvas.onlostpointercapture = () => { previous = null; };
         let last = performance.now();
         const tick = (now) => {
-          surface.tick(Math.min(.1, (now - last) / 1000));
+          surface.tickSplashes(Math.min(.1, (now - last) / 1000));
           last = now;
           frame = requestAnimationFrame(tick);
         };
@@ -3434,6 +3466,19 @@
         const reader = new FileReader();
         reader.onload = () => { if (dialog.open) { groups[field.dataset.stateSound].sound = reader.result; stopTest(); } };
         reader.readAsDataURL(file);
+      } else if (field.hasAttribute("data-paint-background-upload")) {
+        field.value = "";
+        field.disabled = true;
+        try {
+          const [asset] = await importVideos([file]) || [];
+          if (!asset || !dialog.open) return;
+          draft.paint.backgroundId = asset.id;
+          const dropdown = get('[data-qte-paint="backgroundId"]');
+          if (dropdown && !Array.from(dropdown.options).some((option) => option.value === asset.id)) dropdown.add(new Option(asset.name, asset.id));
+          if (dropdown) dropdown.value = asset.id;
+          stopTest();
+          render();
+        } finally { field.disabled = false; }
       } else if (field.dataset.qtePaint) {
         const image = await imageFileToDataUrl(file, 900, 900);
         if (image && dialog.open) { draft.paint[field.dataset.qtePaint] = image; render(); }
@@ -4415,7 +4460,7 @@
         if (!image || !getNode(node.id)) return;
         node.choice[key] = image;
       }
-      markDirty();
+      markDirty(key === "timeoutNext");
       renderCanvas();
       renderInspector();
       return;
@@ -4455,23 +4500,23 @@
     if (t.dataset.case != null && t.dataset.caseField === "next" && node.type === "switch") {
       const item = node.cases[Number(t.dataset.case)];
       if (item) item.next = t.value || null;
-      markDirty();
+      markDirty(true);
       renderCanvas();
       return;
     }
     if (t.dataset.field === "trueNext") {
       node.trueNext = t.value || null;
-      markDirty();
+      markDirty(true);
       renderCanvas();
       renderInspector();
     } else if (t.dataset.field === "falseNext") {
       node.falseNext = t.value || null;
-      markDirty();
+      markDirty(true);
       renderCanvas();
       renderInspector();
     } else if (t.dataset.field === "defaultNext") {
       node.defaultNext = t.value || null;
-      markDirty();
+      markDirty(true);
       renderCanvas();
       renderInspector();
     } else if (t.dataset.field === "status") {
@@ -4487,17 +4532,17 @@
         const branch = createNodeAt("branch_end", node.x + 300, node.y);
         node.next = branch.id;
         state.selectedNode = branch.id;
-        markDirty();
+        markDirty(true);
         renderAll();
       } else {
         node.next = t.value || null;
-        markDirty();
+        markDirty(true);
         renderCanvas();
         renderInspector();
       }
     } else if (t.dataset.field === "returnTo") {
       node.returnTo = t.value || null;
-      markDirty();
+      markDirty(true);
       renderCanvas();
       renderInspector();
     } else if (t.dataset.field === "next-cond-status") {
@@ -4817,16 +4862,12 @@
     observer.observe(screen);
     container.closest("dialog").addEventListener("close", () => observer.disconnect(), { once: true });
     choose("balance");
-    form.addEventListener("submit", (event) => {
+    form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const previous = P.meta.settings.wallet;
-      P.meta.settings.wallet = { ...common(), lines: structuredClone(lines) };
-      if (!saveProject()) {
-        P.meta.settings.wallet = previous;
-        reportStatus("保存未完成，请检查本地存储空间。");
+      if (!await saveProjectSetting("wallet", { ...common(), lines: structuredClone(lines) })) {
+        reportStatus("保存未完成，浏览器未能写入本地工程。");
         return;
       }
-      scheduleDbSave(0);
       activity.record("info", "更新金额样式");
       reportStatus("已保存金额设置。");
     });
@@ -5858,7 +5899,7 @@
       P.variables = P.variables || [];
       P.assets = P.assets || [];
       P.nodes = P.nodes || [];
-      saveProject();
+      if (!await saveProject()) return;
       closeModal();
       location.reload();
     });
@@ -5897,7 +5938,9 @@
   }
 
   function videoReferences(id) {
-    return P.nodes.filter((node) => node.clipId === id || node.qte?.paint?.backgroundId === id);
+    const nodes = P.nodes.filter((node) => node.clipId === id || node.qte?.paint?.backgroundId === id);
+    if (P.meta.settings.buttonLayout?.$menu?.backgroundId === id) nodes.push({ title: "主菜单背景" });
+    return nodes;
   }
 
   function confirmDeleteVideo(asset) {
@@ -5946,7 +5989,7 @@
         project.assets = project.assets.filter((item) => item.id !== asset.id);
         if (asset.file && asset.file.startsWith("blob:")) URL.revokeObjectURL(asset.file);
         if (state.selectedAsset === asset.id) state.selectedAsset = null;
-        if (saveProject() && !state.dbDirty) setSaveStatus("已同步到 Oracle", false);
+        if (await saveProject() && !state.dbDirty) setSaveStatus("已同步到 Oracle", false);
         closeModal();
         renderAll();
         activity.record(mediaRemoved ? "info" : "warn", "删除视频已同步到 Oracle", asset.id);
@@ -6274,16 +6317,20 @@
     });
   }
 
-  function openLocalDemo(startId) {
+  async function openLocalDemo(startId) {
     activity.record("info", "打开本地 Demo");
     const target = new URL("../?local=1&snapshot=1", document.baseURI);
     if (startId) {
       const node = getNode(startId);
       target.searchParams.set("playtestNode", node?.type === "qte" ? qteHost(node)?.id || startId : startId);
     }
-    if (!saveProject()) return;
+    const player = window.open("", "fmv-local-demo");
+    if (!await saveProject()) {
+      if (player?.location.href === "about:blank") player.close();
+      return;
+    }
     if (state.pendingSave || state.dbDirty) scheduleDbSave(0);
-    window.open(target.href, "fmv-local-demo");
+    if (player) player.location.href = target.href;
   }
 
   function openExportMenu() {
@@ -6841,7 +6888,7 @@
 
   // ------------------------------------------------------------- global events
 
-  function onGlobalClick(e) {
+  async function onGlobalClick(e) {
     const modalClose = e.target.closest("[data-modal-close]");
     if (modalClose) closeModal();
 
@@ -6863,16 +6910,11 @@
         $('[data-action="journal-collapse"]')?.focus();
       }
       else if (act === "button-layout") {
-        if (saveProject()) window.FMVLayoutEditor.open(P.meta.settings.buttonLayout || {}, (layout) => {
-          const previous = P.meta.settings.buttonLayout;
-          P.meta.settings.buttonLayout = layout;
-          if (!saveProject()) {
-            P.meta.settings.buttonLayout = previous;
-            return false;
-          }
-          scheduleDbSave(0);
-          return true;
-        }, mountWalletSettings);
+        if (await saveProject()) window.FMVLayoutEditor.open(window.FMVDemoBuild.coverButtonLayout(P), (layout) => saveProjectSetting("buttonLayout", layout), mountWalletSettings, {
+          list: () => P.assets.filter((asset) => asset.type === "video"),
+          fallback: () => P.nodes.map(getClip).find((asset) => asset?.type === "video"),
+          upload: async (file) => (await importVideos([file]))?.[0],
+        });
       }
       else if (act === "playtest") openPlaytest();
       else if (act === "db-save") saveToDatabase();

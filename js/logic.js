@@ -320,6 +320,7 @@
     compare: compare,
     evalCond: evalCond,
     applyEffects: applyEffects,
+    allNextTargets: allNextTargets,
     resolveNext: resolveNext,
     sortedLines: sortedLines,
     lineIndexAt: lineIndexAt,
