@@ -232,12 +232,13 @@
     try {
       const snapshot = serializeProject();
       if (state.pendingSave) snapshot.pendingSave = state.pendingSave;
-      await window.FMVDemoBuild.writeEditorSnapshot(snapshot);
-      setSaveStatus("已保存到本地", false);
+      const location = await window.FMVDemoBuild.writeEditorSnapshot(snapshot, getMediaBlob);
+      setSaveStatus(location === "disk" ? "已保存到本地磁盘" :
+        location === "both" ? "已保存并备份到磁盘" : "已保存到浏览器", false);
       return true;
     } catch (err) {
-      setSaveStatus("保存失败：浏览器存储不可用", true);
-      toast("保存失败：浏览器未能写入本地工程");
+      setSaveStatus("保存未完成，可导出工程包", true);
+      toast("保存未完成。当前编辑仍保留，请使用「导出工程包」备份。");
       return false;
     }
   }
@@ -339,15 +340,15 @@
   async function getMediaBlob(id) {
     try {
       const db = await openMediaDB();
-      return await new Promise((resolve, reject) => {
+      const blob = await new Promise((resolve, reject) => {
         const tx = db.transaction(MEDIA_STORE, "readonly");
         const req = tx.objectStore(MEDIA_STORE).get(id);
         req.onsuccess = () => resolve(req.result || null);
         req.onerror = () => reject(req.error);
       });
-    } catch (_) {
-      return null;
-    }
+      if (blob) return blob;
+    } catch (_) {}
+    return window.FMVDemoBuild.readSnapshotMedia(id).catch(() => null);
   }
 
   async function hydrateLocalAssets() {

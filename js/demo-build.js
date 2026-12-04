@@ -496,6 +496,9 @@
 
   const snapshotKey = "fmv.editor.project.v1";
   const snapshotPointer = "indexeddb";
+  const diskPointer = "disk";
+  const snapshotEndpoint = "/api/project/snapshot";
+  let diskUnavailableUntil = 0;
   let snapshotWrite;
 
   function editorSnapshotDB() {
@@ -507,39 +510,135 @@
     });
   }
 
-  async function editorSnapshotData(payload) {
+  async function editorSnapshotData(payload, key = snapshotKey) {
     const db = await editorSnapshotDB();
     try {
       return await new Promise((resolve, reject) => {
         const tx = db.transaction("projects", payload === undefined ? "readonly" : "readwrite");
         const store = tx.objectStore("projects");
-        const request = payload === undefined ? store.get(snapshotKey) : store.put(payload, snapshotKey);
+        const request = store.get(key);
+        if (payload !== undefined) request.onsuccess = () => {
+          if (request.result) store.put(request.result, snapshotKey + ".previous");
+          store.put(payload, snapshotKey);
+        };
         tx.oncomplete = () => resolve(request.result);
         tx.onabort = tx.onerror = () => reject(tx.error || request.error);
       });
     } finally { db.close(); }
   }
 
-  async function readEditorSnapshot() {
-    try {
-      const local = localStorage.getItem(snapshotKey);
-      if (local && local !== snapshotPointer) return JSON.parse(local);
-    } catch (_) { /* A blocked or unreadable browser cache can still use IndexedDB. */ }
-    try {
-      const data = await editorSnapshotData();
-      return data ? JSON.parse(data) : null;
-    } catch (_) { return null; }
+  function localSnapshotEndpoint() {
+    return ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) ? snapshotEndpoint : null;
   }
 
-  function writeEditorSnapshot(snapshot) {
+  function snapshotMediaUrl(id) {
+    const endpoint = localSnapshotEndpoint();
+    return endpoint && endpoint + "/media?" + new URLSearchParams({ id });
+  }
+
+  async function readSnapshotMedia(id) {
+    const url = snapshotMediaUrl(id);
+    if (!url) return null;
+    const result = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    return result.ok ? result.blob() : null;
+  }
+
+  function markSnapshotLocation(value) {
+    try { localStorage.setItem(snapshotKey, value); } catch (_) {}
+  }
+
+  async function readEditorSnapshot() {
+    let local;
+    let legacy;
+    try {
+      local = localStorage.getItem(snapshotKey);
+      if (local && local !== snapshotPointer && local !== diskPointer) legacy = JSON.parse(local);
+    } catch (_) {}
+    if (legacy) {
+      try {
+        await editorSnapshotData(JSON.stringify(legacy));
+        markSnapshotLocation(snapshotPointer);
+      } catch (_) {}
+      return legacy;
+    }
+    try {
+      let data = await editorSnapshotData();
+      try { if (data) JSON.parse(data); } catch (_) { data = await editorSnapshotData(undefined, snapshotKey + ".previous"); }
+      if (data && local !== diskPointer) return JSON.parse(data);
+      const endpoint = localSnapshotEndpoint();
+      if (endpoint) {
+        try {
+          const result = await fetch(endpoint, { signal: AbortSignal.timeout(1800) });
+          if (result.ok) return await result.json();
+        } catch (_) {}
+      }
+      return data ? JSON.parse(data) : null;
+    } catch (_) {
+      const endpoint = localSnapshotEndpoint();
+      if (!endpoint) return null;
+      try {
+        const result = await fetch(endpoint, { signal: AbortSignal.timeout(1800) });
+        return result.ok ? await result.json() : null;
+      } catch (_) { return null; }
+    }
+  }
+
+  async function backupEditorSnapshot(snapshot, payload, readMedia) {
+    const endpoint = localSnapshotEndpoint();
+    if (!endpoint || Date.now() < diskUnavailableUntil) throw new Error("LOCAL_BACKUP_UNAVAILABLE");
+    try {
+      for (const asset of snapshot.assets || []) {
+        if (!asset.local) continue;
+        const url = snapshotMediaUrl(asset.id);
+        const existing = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(2000) });
+        if (existing.ok) continue;
+        if (existing.status !== 404) throw new Error("LOCAL_BACKUP_UNAVAILABLE");
+        const blob = await readMedia?.(asset.id);
+        if (!blob?.size) throw new Error("LOCAL_MEDIA_UNAVAILABLE");
+        const upload = await fetch(url, { method: "PUT", body: blob,
+          headers: { "Content-Type": "application/octet-stream" }, signal: AbortSignal.timeout(180000) });
+        if (!upload.ok) throw new Error("LOCAL_MEDIA_BACKUP_FAILED");
+      }
+      const result = await fetch(endpoint, { method: "PUT", body: payload,
+        headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(30000) });
+      if (!result.ok) throw new Error("LOCAL_BACKUP_WRITE_FAILED");
+    } catch (error) {
+      diskUnavailableUntil = Date.now() + 10000;
+      throw error;
+    }
+  }
+
+  function writeEditorSnapshot(snapshot, readMedia) {
     const payload = JSON.stringify(snapshot);
     async function write() {
+      const size = new Blob([payload]).size;
+      let estimate;
+      try { estimate = await navigator.storage?.estimate?.(); } catch (_) {}
+      const { usage, quota } = estimate || {};
+      const ratio = quota > 0 ? (usage + size) / quota : 0;
+      const shouldBackup = ratio >= 0.75 || quota > 0 && quota - usage < size * 2;
+      let onDisk = false;
+      if (shouldBackup) {
+        try {
+          await backupEditorSnapshot(snapshot, payload, readMedia);
+          onDisk = true;
+          if (ratio >= 0.85) {
+            markSnapshotLocation(diskPointer);
+            return diskPointer;
+          }
+        } catch (_) {}
+      }
       try {
-        localStorage.setItem(snapshotKey, payload);
-        return;
-      } catch (_) { /* Keep the previous snapshot until IndexedDB commits. */ }
-      await editorSnapshotData(payload);
-      try { localStorage.setItem(snapshotKey, snapshotPointer); } catch (_) { /* IndexedDB remains readable. */ }
+        await editorSnapshotData(payload);
+        markSnapshotLocation(snapshotPointer);
+        return onDisk ? "both" : snapshotPointer;
+      } catch (error) {
+        if (!onDisk && !shouldBackup && localSnapshotEndpoint()) {
+          await backupEditorSnapshot(snapshot, payload, readMedia);
+        } else if (!onDisk) throw error;
+        markSnapshotLocation(diskPointer);
+        return diskPointer;
+      }
     }
     const task = snapshotWrite ? snapshotWrite.catch(() => {}).then(write) : write();
     snapshotWrite = task;
@@ -1093,6 +1192,7 @@
     interactionLayout,
     railBars,
     readEditorSnapshot,
+    readSnapshotMedia,
     writeEditorSnapshot,
     fitGameFrame,
     railGroupDelay,

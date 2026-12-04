@@ -83,7 +83,8 @@
     for (const asset of projectData.assets || []) {
       if (!asset.local) continue;
       try {
-        const blob = await readBlob(asset.id);
+        const blob = await readBlob(asset.id).catch(() => null) ||
+          await window.FMVDemoBuild.readSnapshotMedia(asset.id);
         if (!blob) continue;
         const url = URL.createObjectURL(blob);
         urls.set(asset.id, url);

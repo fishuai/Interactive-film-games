@@ -13,7 +13,10 @@ import { createReadStream, statSync, existsSync } from "node:fs";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
-import { writeFile, unlink } from "node:fs/promises";
+import { writeFile, unlink, mkdir, readFile, rename, copyFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { pipeline } from "node:stream/promises";
+import { createWriteStream } from "node:fs";
 import { createRequire } from "node:module";
 import oracledb from "oracledb";
 import { loadProject } from "./db-project.mjs";
@@ -24,6 +27,69 @@ const DEMO_BUILD = require("../js/demo-build.js");
 oracledb.fetchAsString = [oracledb.CLOB];
 
 const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const backupRoot = resolve(process.env.FMV_SNAPSHOT_BACKUP_DIR ||
+  join(process.env.LOCALAPPDATA || os.homedir(), "Interactive-film-games", "snapshots"));
+const backupProject = join(backupRoot, "current.json");
+let backupWrite = Promise.resolve();
+
+function canAccessSnapshotBackup(req) {
+  const loopback = ["127.0.0.1", "::1", "::ffff:127.0.0.1"];
+  const localHost = /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(req.headers.host || "");
+  return loopback.includes(req.socket.remoteAddress) && localHost &&
+    (!req.headers.origin || req.headers.origin === "http://" + req.headers.host) &&
+    !["cross-site", "same-site"].includes(req.headers["sec-fetch-site"]);
+}
+
+async function handleSnapshotBackup(req, res, pathname, url) {
+  if (!canAccessSnapshotBackup(req)) return sendJson(res, 403, { error: "LOCAL_BACKUP_ONLY" });
+  if (pathname.endsWith("/media")) {
+    const id = url.searchParams.get("id");
+    if (!id || id.length > 256) return sendJson(res, 400, { error: "INVALID_ASSET" });
+    const media = join(backupRoot, createHash("sha256").update(id).digest("hex") + ".media");
+    if (req.method === "HEAD") return send(res, existsSync(media) ? 200 : 404, { "Cache-Control": "no-store" });
+    if (req.method === "GET") {
+      if (!existsSync(media)) return sendJson(res, 404, { error: "MEDIA_NOT_FOUND" });
+      res.writeHead(200, { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" });
+      await pipeline(createReadStream(media), res);
+      return;
+    }
+    if (req.method !== "PUT" || req.headers["content-type"] !== "application/octet-stream") {
+      return sendJson(res, 405, { error: "INVALID_MEDIA_REQUEST" });
+    }
+    await mkdir(backupRoot, { recursive: true, mode: 0o700 });
+    const temp = media + "." + randomUUID() + ".tmp";
+    try {
+      await pipeline(req, createWriteStream(temp, { flags: "wx", mode: 0o600 }));
+      await rename(temp, media);
+      return sendJson(res, 200, { ok: true });
+    } finally { await unlink(temp).catch(() => {}); }
+  }
+  if (req.method === "GET") {
+    for (const path of [backupProject, join(backupRoot, "previous.json")]) {
+      try { return sendJson(res, 200, JSON.parse(await readFile(path, "utf8"))); } catch (_) {}
+    }
+    return sendJson(res, 404, { error: "NO_SNAPSHOT" });
+  }
+  if (req.method !== "PUT" || req.headers["content-type"] !== "application/json") {
+    return sendJson(res, 405, { error: "INVALID_SNAPSHOT_REQUEST" });
+  }
+  const payload = await readBody(req, 128 * 1024 * 1024);
+  const project = JSON.parse(payload);
+  if (!project?.meta || !Array.isArray(project.nodes)) return sendJson(res, 400, { error: "INVALID_PROJECT" });
+  const task = backupWrite.catch(() => {}).then(async () => {
+    await mkdir(backupRoot, { recursive: true, mode: 0o700 });
+    const temp = backupProject + "." + randomUUID() + ".tmp";
+    try {
+      await writeFile(temp, payload, { flag: "wx", mode: 0o600, flush: true });
+      if (await readFile(temp, "utf8") !== payload) throw new Error("SNAPSHOT_VERIFY_FAILED");
+      if (existsSync(backupProject)) await copyFile(backupProject, join(backupRoot, "previous.json"));
+      await rename(temp, backupProject);
+    } finally { await unlink(temp).catch(() => {}); }
+  });
+  backupWrite = task;
+  await task;
+  return sendJson(res, 200, { ok: true });
+}
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -86,9 +152,14 @@ const DB_CONFIG = {
   connectString: process.env.FMV_DB_CONNECT || "127.0.0.1:1521/FREEPDB1",
 };
 
-async function readBody(req) {
+async function readBody(req, limit = Infinity) {
   const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
+  let bytes = 0;
+  for await (const chunk of req) {
+    bytes += chunk.length;
+    if (bytes > limit) throw new Error("REQUEST_TOO_LARGE");
+    chunks.push(chunk);
+  }
   return Buffer.concat(chunks).toString("utf8");
 }
 
@@ -107,6 +178,10 @@ async function handleApi(req, res, pathname) {
     if (pathname === "/api/health") {
       const result = await withDb((c) => c.execute("SELECT 1 AS OK FROM dual"));
       return sendJson(res, 200, { ok: true, db: result.rows[0].OK });
+    }
+
+    if (pathname === "/api/project/snapshot" || pathname === "/api/project/snapshot/media") {
+      return await handleSnapshotBackup(req, res, pathname, url);
     }
 
     if (pathname === "/api/project" && req.method === "GET") {
@@ -299,6 +374,9 @@ const server = http.createServer(async (req, res) => {
   let filePath = normalize(join(ROOT, pathname));
   if (!filePath.startsWith(ROOT + sep) && filePath !== ROOT) {
     return send(res, 403, { "Content-Type": "text/plain; charset=utf-8" });
+  }
+  if (filePath === backupRoot || filePath.startsWith(backupRoot + sep)) {
+    return send(res, 403, { "Content-Type": "text/plain" });
   }
   if (!existsSync(filePath)) {
     return send(res, 404, { "Content-Type": "text/plain; charset=utf-8" });
