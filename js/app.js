@@ -1525,23 +1525,9 @@
     const idleLimit = bounded(settings.idleTimeout, 0, 0, 60);
     let inactivity = 0;
     let attempted = false;
-    let marker = null;
     let markerTime = bounded(settings.markerTime, 2, 0, 60);
-    if (markerTime && (settings.markerImage || settings.markerText?.trim())) {
-      marker = document.createElement("div");
-      marker.className = "qte-paint-marker";
-      marker.style.left = bounded(settings.markerX, 50, 0, 100) + "%";
-      marker.style.top = bounded(settings.markerY, 42, 0, 100) + "%";
-      marker.style.width = bounded(settings.markerSize, 20, 5, 60) + "%";
-      if (/^data:image\/(png|webp|jpeg);base64,/i.test(settings.markerImage || "")) {
-        const image = document.createElement("img");
-        image.src = settings.markerImage;
-        image.alt = "";
-        marker.appendChild(image);
-      }
-      marker.append(document.createTextNode(settings.markerText?.trim() || ""));
-      overlay.appendChild(marker);
-    }
+    let marker = markerTime ? window.FMVDemoBuild.paintPrompt(settings) : null;
+    if (marker) overlay.append(marker);
     const totalTime = bounded(config.timeout, 8, 1, 60);
     let remaining = totalTime;
     let last = performance.now();

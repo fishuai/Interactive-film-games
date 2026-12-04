@@ -2532,6 +2532,8 @@
     const mode = state.paintPreviewMode || "trial";
     const config = node.qte.paint ||= {};
     const drawingMask = mode === "range";
+    const prompt = window.FMVDemoBuild.paintPrompt(config);
+    if (prompt) canvas.after(prompt);
     if (!drawingMask) canvas.after(window.FMVDemoBuild.paintTimer(config).track);
     const surface = window.FMVDemoBuild.paintSurface(canvas, drawingMask
       ? { brush: config.rangeBrush ?? 14, variation: 0, opacity: 55, fade: 0, color: "#ff5284" } : config);
@@ -2592,10 +2594,13 @@
       nodeOptions(paint[key]).replace("（未连接）", "保留片尾走向") + '</select></label>';
     const color = (key, label, fallback) => '<label>' + label + ' <input type="color"' + attrs + key +
       '" value="' + esc(paint[key] || fallback) + '"></label>';
+    const select = (key, label, choices) => '<label>' + label + '<select class="select"' + attrs + key + '">' +
+      Object.entries(choices).map(([value, title]) => '<option value="' + value + '"' +
+        (paint[key] === value ? ' selected' : '') + '>' + title + '</option>').join("") + '</select></label>';
     return {
       timer: '<fieldset><legend>时间条</legend><div class="qte-editor-coordinates">' +
         number("timerWidth", "宽度 %", 70, 10, 100) + number("timerHeight", "高度 %", 1.2, 0.4, 8, 0.1) +
-        number("timerBottom", "距底部 %", 10, 0, 45, 0.1) + number("timerRadius", "圆角", 50, 0, 50) + '</div>' +
+        number("timerX", "横向 %", 50, 0, 100, 0.1) + number("timerBottom", "距底部 %", 10, 0, 92, 0.1) + number("timerRadius", "圆角", 50, 0, 50) + '</div>' +
         color("timerTrackColor", "底色", "#292536") + color("timerFillColor", "剩余时间颜色", "#ed9e16") +
         image("timerTrackImage", "底轨贴图") + image("timerFillImage", "填充贴图") + '</fieldset>',
       results: '<div class="qte-editor-coordinates">' + number("coverage", "成功覆盖率 %", 65, 1, 100) +
@@ -2604,9 +2609,23 @@
         exit("timeoutNext", "操作到时去向") + exit("idleNext", "无操作超时去向"),
       marker: '<fieldset><legend>提示标志</legend>' + text("markerText", "提示文字（留空隐藏）") +
         image("markerImage", "提示图片") + '<div class="qte-editor-coordinates">' +
-        number("markerX", "横向 %", 50, 0, 100) + number("markerY", "纵向 %", 42, 0, 100) +
+        number("markerX", "横向 %", 50, 0, 100, 0.1) + number("markerY", "纵向 %", 42, 0, 100, 0.1) +
         number("markerSize", "标志宽度 %", 20, 5, 60) +
-        number("markerTime", "显示秒数", 2, 0, 60, 0.1) + '</div></fieldset>',
+        number("markerTime", "显示秒数", 2, 0, 60, 0.1) + '</div>' +
+        '<fieldset><legend>文字样式</legend>' +
+        select("markerFont", "字体", { "": "默认", system: "系统黑体", serif: "衬线体", rounded: "微软雅黑", mono: "等宽体" }) +
+        color("markerTextColor", "文字颜色", "#ffffff") +
+        number("markerFontSize", "字号", 16, 8, 64) + number("markerSway", "左右摇摆幅度 ±°", 0, 0, 15, 0.5) +
+        select("markerTextFrame", "文字边框", { "": "无", solid: "实线", dashed: "虚线" }) +
+        color("markerTextFrameColor", "文字框颜色", "#ffffff") +
+        number("markerTextFrameStroke", "文字框线宽", 1, 1, 8) + number("markerTextFrameRadius", "文字框圆角", 6, 0, 40) +
+        '</fieldset><fieldset><legend>独立虚线提示框</legend><label><input type="checkbox"' + attrs + 'markerOutline"' +
+        (paint.markerOutline ? ' checked' : '') + '> 显示虚线提示框</label>' +
+        number("markerOutlineX", "虚线框横向 %", paint.markerX ?? 50, 0, 100, 0.1) +
+        number("markerOutlineY", "虚线框纵向 %", paint.markerY ?? 42, 0, 100, 0.1) +
+        color("markerOutlineColor", "虚线颜色", "#ffffff") + number("markerOutlineWidth", "宽度 %", 26, 5, 100) +
+        number("markerOutlineHeight", "高度（随画面缩放）", 60, 12, 1600) + number("markerOutlineStroke", "线宽", 2, 1, 12) +
+        number("markerOutlineRadius", "圆角", 10, 0, 60) + '</fieldset></fieldset>',
       appearance: '<details class="choice-style-box" data-qte-advanced="paint"' + qteAdvancedOpen("paint") +
         '><summary>泼溅与演出</summary><div class="qte-editor-coordinates">' +
         number("brush", "泼溅大小 %", 12, 2, 50) + number("variation", "大小浮动 %", 25, 0, 75) +
@@ -3371,20 +3390,24 @@
         dialog.querySelectorAll('[data-act="clear-paint-image"]').forEach((button) => { button.hidden = !draft.paint[button.dataset.key]; });
         preview.innerHTML = '<canvas aria-label="试绘区域"></canvas>';
         const canvas = preview.firstElementChild;
-        preview.append(shared.paintTimer(draft.paint).track);
-        const surface = shared.paintSurface(canvas, draft.paint);
-        const marker = document.createElement("span");
-        marker.className = "paint-preview-marker";
-        marker.style.cssText = "left:" + (draft.paint.markerX ?? 50) + "%;top:" + (draft.paint.markerY ?? 42) +
-          "%;width:" + (draft.paint.markerSize ?? 20) + "%";
-        if (draft.paint.markerImage) {
-          const image = document.createElement("img");
-          image.src = draft.paint.markerImage;
-          image.alt = "";
-          marker.append(image);
+        const timer = shared.paintTimer(draft.paint).track;
+        if (draft.paint.markerOutline) {
+          draft.paint.markerOutlineX ??= draft.paint.markerX ?? 50;
+          draft.paint.markerOutlineY ??= draft.paint.markerY ?? 42;
         }
-        marker.append(document.createTextNode(draft.paint.markerText?.trim() || ""));
-        if (marker.textContent || marker.children.length) preview.append(marker);
+        const prompt = shared.paintPrompt(draft.paint);
+        for (const [item, path] of [
+          [timer, "paint.timerX.timerBottom"],
+          [prompt?.querySelector("[data-paint-prompt-outline]"), "paint.markerOutlineX.markerOutlineY"],
+          [prompt?.querySelector("[data-paint-prompt-label]"), "paint.markerX.markerY"],
+        ]) {
+          if (!item) continue;
+          item.dataset.workbenchMove = path;
+          Object.assign(item.style, { pointerEvents: "auto", touchAction: "none", cursor: "grab" });
+        }
+        preview.append(timer);
+        if (prompt) preview.append(prompt);
+        const surface = shared.paintSurface(canvas, draft.paint);
         canvas.onpointerdown = (event) => {
           if (event.isPrimary && event.button === 0) surface.splash(surface.point(event));
         };
@@ -3428,16 +3451,22 @@
       const [group, x, y] = item.dataset.workbenchMove.split(".");
       const rect = preview.getBoundingClientRect();
       const startX = parseFloat(item.style.left);
-      const startY = parseFloat(item.style.top);
+      const bottom = group === "paint" && y === "timerBottom";
+      const vertical = bottom ? "bottom" : "top";
+      const startY = parseFloat(item.style[vertical]);
       const bound = (value) => Math.round(Math.max(0, Math.min(100, value)) * 10) / 10;
       item.setPointerCapture(event.pointerId);
       item.onpointermove = (move) => {
         if (Math.hypot(move.clientX - event.clientX, move.clientY - event.clientY) < 2) return;
-        groups[group][x] = bound(startX + 100 * (move.clientX - event.clientX) / rect.width);
-        groups[group][y] = bound(startY + 100 * (move.clientY - event.clientY) / rect.height);
-        item.style.left = groups[group][x] + "%";
-        item.style.top = groups[group][y] + "%";
-        for (const key of [x, y]) get('[data-workbench-field="' + group + "." + key + '"]').value = groups[group][key];
+        const values = group === "paint" ? draft.paint : groups[group];
+        values[x] = bound(startX + 100 * (move.clientX - event.clientX) / rect.width);
+        values[y] = Math.min(bottom ? 92 : 100, bound(startY + (bottom ? -100 : 100) * (move.clientY - event.clientY) / rect.height));
+        item.style.left = values[x] + "%";
+        item.style[vertical] = values[y] + "%";
+        for (const key of [x, y]) {
+          const field = group === "paint" ? get('[data-qte-paint="' + key + '"]') : get('[data-workbench-field="' + group + "." + key + '"]');
+          if (field) field.value = values[key];
+        }
       };
       item.onlostpointercapture = () => { item.onpointermove = null; };
     });
@@ -3568,10 +3597,7 @@
         QTE_GESTURES[qte.gesture] + "组件" + ' <span aria-hidden="true">↗</span></button>' : "") +
       '<div class="qte-editor-stage"><div class="qte-preview" data-qte-preview title="互动预览"' + interactionPreviewRatio(previewClip) + '>' +
       (host && previewClip?.file ? '<video src="' + esc(previewClip.file) + '" data-scene-start="' + (painting && paint.backgroundId ? 0 : Number(host.in) || 0) + '" preload="auto" muted playsinline' + (poster ? ' poster="' + esc(poster) + '"' : '') + '></video>' : poster ? '<img src="' + esc(poster) + '" alt="">' : '') +
-      (painting ? '<canvas data-paint-canvas aria-label="涂抹画布"></canvas>' +
-        ((paint.markerImage || paint.markerText?.trim()) ? '<span class="paint-preview-marker" data-paint-marker style="left:' + Number(paint.markerX ?? 50) + '%;top:' +
-        Number(paint.markerY ?? 42) + '%;width:' + Number(paint.markerSize ?? 20) + '%">' +
-        (paint.markerImage ? '<img src="' + esc(paint.markerImage) + '" alt="">' : '') + esc(paint.markerText?.trim() || "") + '</span>' : "") :
+      (painting ? '<canvas data-paint-canvas aria-label="涂抹画布"></canvas>' :
       tracked ? (qte.gesture === "rail" ? window.FMVDemoBuild.railBars(qte).map((bar) => {
         const geometry = window.FMVDemoBuild.interactionLayout({ ...bar, gesture: "rail" });
         return '<span class="interaction-track interaction-rail" style="' + geometry.trackStyle +

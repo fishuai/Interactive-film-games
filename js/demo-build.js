@@ -1141,6 +1141,71 @@
     };
   }
 
+  function paintPrompt(settings = {}) {
+    const text = settings.markerText?.trim() || "";
+    const hasImage = /^data:image\/(png|webp|jpeg);base64,/i.test(settings.markerImage || "");
+    if (!text && !hasImage && !settings.markerOutline) return null;
+    const number = (key, fallback, min, max) => {
+      const value = Number(settings[key] ?? fallback);
+      return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
+    };
+    const px = (value) => "calc(" + value + " * 100cqw / 390)";
+    const prompt = document.createElement("div");
+    prompt.style.display = "contents";
+    const root = document.createElement("div");
+    root.dataset.paintPromptLabel = "";
+    root.className = "qte-paint-marker paint-preview-marker";
+    root.style.cssText = "position:absolute;transform:translate(-50%,-50%);text-align:center;pointer-events:none;z-index:3;overflow:visible";
+    root.style.left = number("markerX", 50, 0, 100) + "%";
+    root.style.top = number("markerY", 42, 0, 100) + "%";
+    root.style.width = number("markerSize", 20, 5, 60) + "%";
+    if (settings.markerOutline) {
+      const outline = document.createElement("span");
+      outline.setAttribute("aria-hidden", "true");
+      outline.dataset.paintPromptOutline = "";
+      outline.style.cssText = "position:absolute;transform:translate(-50%,-50%);box-sizing:border-box;pointer-events:none;z-index:2";
+      outline.style.left = number("markerOutlineX", number("markerX", 50, 0, 100), 0, 100) + "%";
+      outline.style.top = number("markerOutlineY", number("markerY", 42, 0, 100), 0, 100) + "%";
+      outline.style.width = number("markerOutlineWidth", 26, 5, 100) + "cqw";
+      outline.style.height = "min(100%, " + px(number("markerOutlineHeight", 60, 12, 1600)) + ")";
+      outline.style.borderStyle = "dashed";
+      outline.style.borderWidth = px(number("markerOutlineStroke", 2, 1, 12));
+      outline.style.borderColor = settings.markerOutlineColor || "#ffffff";
+      outline.style.borderRadius = px(number("markerOutlineRadius", 10, 0, 60));
+      prompt.append(outline);
+    }
+    if (hasImage) {
+      const image = document.createElement("img");
+      image.src = settings.markerImage;
+      image.alt = "";
+      image.style.cssText = "position:relative;display:block;width:100%;height:auto";
+      root.append(image);
+    }
+    if (text) {
+      const label = document.createElement("span");
+      label.textContent = text;
+      label.style.cssText = "position:relative;display:inline-block;max-width:100%;overflow-wrap:anywhere;box-sizing:border-box";
+      label.style.fontSize = px(number("markerFontSize", 16, 8, 64));
+      label.style.color = settings.markerTextColor || "#ffffff";
+      label.style.fontFamily = { system: "system-ui, sans-serif", serif: "serif", rounded: '"Microsoft YaHei", sans-serif', mono: "monospace" }[settings.markerFont] || "";
+      if (["solid", "dashed"].includes(settings.markerTextFrame)) {
+        label.style.padding = px(5) + " " + px(8);
+        label.style.borderStyle = settings.markerTextFrame;
+        label.style.borderColor = settings.markerTextFrameColor || "#ffffff";
+        label.style.borderWidth = px(number("markerTextFrameStroke", 1, 1, 8));
+        label.style.borderRadius = px(number("markerTextFrameRadius", 6, 0, 40));
+      }
+      root.append(label);
+      const sway = number("markerSway", 0, 0, 15);
+      if (sway && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        label.animate([0, -sway, 0, sway, 0].map((angle) => ({ transform: "rotate(" + angle + "deg)" })),
+          { duration: 1600, iterations: Infinity, easing: "ease-in-out" });
+      }
+    }
+    if (hasImage || text) prompt.append(root);
+    return prompt;
+  }
+
   function paintTimer(settings = {}) {
     const bound = (value, fallback, min, max) => {
       const number = Number(value ?? fallback);
@@ -1151,7 +1216,8 @@
     track.setAttribute("role", "progressbar");
     track.setAttribute("aria-label", "涂抹剩余时间");
     track.style.cssText = "position:absolute;left:50%;transform:translateX(-50%);overflow:hidden;pointer-events:none;z-index:2";
-    track.style.bottom = bound(settings.timerBottom, 10, 0, 45) + "%";
+    track.style.left = bound(settings.timerX, 50, 0, 100) + "%";
+    track.style.bottom = bound(settings.timerBottom, 10, 0, 92) + "%";
     track.style.width = bound(settings.timerWidth, 70, 10, 100) + "%";
     track.style.height = bound(settings.timerHeight, 1.2, 0.4, 8) + "%";
     track.style.borderRadius = bound(settings.timerRadius, 50, 0, 50) + "px";
@@ -1177,6 +1243,7 @@
   }
 
   return {
+    paintPrompt,
     paintTimer,
     paintSurface,
     chargeMeter,
