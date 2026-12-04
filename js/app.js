@@ -1071,7 +1071,9 @@
     viewport.onpointerdown = (event) => {
       if (!event.isPrimary || event.button !== 0) return;
       suppressClick = false;
-      drag = { id: event.pointerId, startX: event.clientX, startY: event.clientY, x, y, moved: false };
+      const rect = viewport.getBoundingClientRect();
+      drag = { id: event.pointerId, startX: event.clientX, startY: event.clientY, x, y, moved: false,
+        scaleX: viewport.clientWidth / (rect.width || 1), scaleY: viewport.clientHeight / (rect.height || 1) };
     };
     viewport.onpointermove = (event) => {
       if (drag?.id !== event.pointerId) return;
@@ -1080,9 +1082,11 @@
       if (!drag.moved) viewport.setPointerCapture(event.pointerId);
       drag.moved = true;
       suppressClick = true;
-      move(drag.x + dx, drag.y + dy);
+      move(drag.x + dx * drag.scaleX, drag.y + dy * drag.scaleY);
     };
     viewport.onpointerup = viewport.onpointercancel = viewport.onlostpointercapture = (event) => {
+      // Moving capture from a touched card to the viewport must not end the gesture.
+      if (event.type === "lostpointercapture" && event.target !== viewport) return;
       if (drag?.id === event.pointerId) drag = null;
     };
     viewport.onclick = (event) => {
