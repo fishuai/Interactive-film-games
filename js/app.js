@@ -3278,6 +3278,16 @@
     });
 
     el.clickLayer.addEventListener("click", onStageClick);
+    el.app.addEventListener("pointerdown", (event) => {
+      el.app.classList.toggle("is-touch-input", event.pointerType === "touch");
+    }, true);
+    el.app.addEventListener("keydown", () => el.app.classList.remove("is-touch-input"), true);
+    for (const surface of [el.stage, el.menu]) {
+      surface.addEventListener("contextmenu", (event) => {
+        if (!event.target.closest("input, textarea, select, [contenteditable]") &&
+            (event.pointerType === "touch" || el.app.classList.contains("is-touch-input"))) event.preventDefault();
+      });
+    }
 
     document.addEventListener("click", (e) => {
       const returnBtn = e.target.closest("[data-deadend-return]");

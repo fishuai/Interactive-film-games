@@ -101,6 +101,21 @@ button:focus-visible,
 
 ::selection { background: var(--gold); color: #0a0f10; }
 
+:is(.stage, .screen-menu), :is(.stage, .screen-menu) * {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+:is(.stage, .screen-menu) :is(input, textarea, select, [contenteditable]) {
+  -webkit-user-select: auto;
+  user-select: auto;
+}
+.is-touch-input :is(.stage, .screen-menu) :is(button, a, [tabindex]):focus {
+  outline: none;
+}
+
+
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.03); }
 ::-webkit-scrollbar-thumb { background: rgba(201, 168, 106, 0.28); border-radius: 8px; }
