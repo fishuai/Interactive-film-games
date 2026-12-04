@@ -963,6 +963,16 @@ button:focus-visible,
 }
 
 /* loading / autoplay / toast */
+.loading-veil.is-holding-frame {
+  inset: auto 0 0;
+  padding: 12px 8px calc(12px + env(safe-area-inset-bottom));
+  gap: 4px;
+  background: linear-gradient(transparent, #030709c9);
+  backdrop-filter: none;
+  pointer-events: none;
+}
+.loading-veil.is-holding-frame .spinner { display: none; }
+
 .loading-veil {
   position: absolute;
   inset: 0;

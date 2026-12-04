@@ -182,6 +182,7 @@
       settings: () => settings,
       jump: (id) => engine && engine.playNode(id),
       snapshot: () => (engine ? engine.snapshot() : null),
+      playbackMetrics: () => playbackMetrics.map((sample) => ({ ...sample })),
     };
     setTimeout(() => {
       el.boot.classList.add("is-done");
@@ -290,6 +291,7 @@
   function bindEngine() {
     engine = new window.FMV.Engine(story, {
       video: el.video,
+      preloadMode: params.get("preload"),
       replaceVideo(video) {
         el.video.replaceWith(video);
         el.video = video;
@@ -305,6 +307,7 @@
 
   function setScreen(name) {
     currentScreen = name;
+    if (name !== "game") cancelPlaybackMeasurement();
     el.app.dataset.screen = name;
     $("[data-game-pause]").hidden = name !== "game";
     $('[data-action="journal"]').hidden = true;
@@ -420,6 +423,7 @@
   function onEngineEvent(type, data) {
     switch (type) {
       case "node":
+        cancelPlaybackMeasurement();
         activity.record("info", "进入节点", data.id);
         cancelStageReveal?.();
         if (data.node.video && !stageFrameHold) holdStageFrame();
@@ -475,23 +479,33 @@
         onTime(data);
         break;
       case "loading":
-        el.loadingVeil.hidden = Boolean(stageFrameHold);
+        startPlaybackMeasurement("scene", data.preload);
+        break;
+      case "interactionResume":
+        startPlaybackMeasurement("interaction");
+        watchPlaybackFrame();
         break;
       case "ready":
-        hideLoading();
         el.stageFallback.hidden = true;
-        if (data.mode === "video") revealAfterVideoFrame(true);
-        else releaseStageFrame(true);
+        if (data.mode === "video") {
+          watchPlaybackFrame();
+          revealAfterVideoFrame(true);
+        } else {
+          cancelPlaybackMeasurement();
+          releaseStageFrame(true);
+        }
         break;
       case "fallback":
         onFallback(data);
         break;
       case "videoerror":
+        cancelPlaybackMeasurement();
         activity.record("error", "视频无法播放", data.node?.id || engine?.state.nodeId);
         toast("视频无法播放，已切换为占位时间轴");
         onFallback({ node: data.node });
         break;
       case "autoplayBlocked":
+        cancelPlaybackMeasurement();
         el.autoplayVeil.hidden = false;
         break;
       case "toast":
@@ -675,6 +689,60 @@
     el.fallbackText.textContent = node && node.video
       ? "视频无法解码，正在用虚拟时间轴继续剧情"
       : "该节点没有视频，使用虚拟时间轴";
+  }
+
+  const playbackMetrics = [];
+  let playbackMeasurement;
+
+  function startPlaybackMeasurement(kind, preload) {
+    cancelPlaybackMeasurement();
+    const sample = { kind, preload, node: engine.state.nodeId, started: performance.now() };
+    playbackMeasurement = sample;
+    el.loadingVeil.classList.toggle("is-holding-frame", Boolean(stageFrameHold) || kind === "interaction");
+    el.loadingVeil.hidden = Boolean(stageFrameHold) || kind === "interaction";
+    sample.indicator = setTimeout(() => {
+      if (playbackMeasurement === sample && !engine.paused) el.loadingVeil.hidden = false;
+    }, 500);
+    sample.expiry = setTimeout(() => finishPlaybackMeasurement(sample, "unconfirmed"), 12000);
+  }
+
+  function watchPlaybackFrame() {
+    const sample = playbackMeasurement;
+    if (!sample || sample.detach) return;
+    const video = el.video;
+    sample.preparedMs = Math.round(performance.now() - sample.started);
+    function presented() {
+      if (playbackMeasurement === sample && el.video === video) finishPlaybackMeasurement(sample, "presented");
+    }
+    if (video.requestVideoFrameCallback) {
+      const callback = video.requestVideoFrameCallback(presented);
+      sample.detach = () => video.cancelVideoFrameCallback(callback);
+    } else {
+      const initialTime = video.currentTime;
+      const onTime = () => {
+        if (video.currentTime > initialTime) finishPlaybackMeasurement(sample, "timeupdate");
+      };
+      video.addEventListener("timeupdate", onTime);
+      sample.detach = () => video.removeEventListener("timeupdate", onTime);
+    }
+  }
+
+  function finishPlaybackMeasurement(sample, result) {
+    if (playbackMeasurement !== sample) return;
+    playbackMetrics.push({ kind: sample.kind, node: sample.node, preload: sample.preload,
+      preparedMs: sample.preparedMs, elapsedMs: Math.round(performance.now() - sample.started), result });
+    if (playbackMetrics.length > 120) playbackMetrics.shift();
+    cancelPlaybackMeasurement();
+  }
+
+  function cancelPlaybackMeasurement() {
+    const sample = playbackMeasurement;
+    if (!sample) return;
+    playbackMeasurement = null;
+    clearTimeout(sample.indicator);
+    clearTimeout(sample.expiry);
+    sample.detach?.();
+    hideLoading();
   }
 
   let stageFrameHold = null;
@@ -1481,6 +1549,7 @@
     const settle = (outcome) => {
       if (complete !== null) return;
       complete = outcome;
+      engine.prioritizeQteResult(outcome === "success", outcome);
       timer.track.hidden = true;
       background?.pause();
       activity.record("info", "涂抹结束", nodeId + " · " + outcome + " · " + Math.floor(progress()) + "%");
@@ -1577,6 +1646,7 @@
     const finish = (result, element) => {
       if (outcome) return;
       outcome = result;
+      engine.prioritizeQteResult(result === "success", result);
       if (!rail) engine.resumeSceneDuringFeedback();
       const hold = rail && result === "success" ? Number(config.rail?.successHold ?? 0.22) : 0.22;
       feedbackEnd = elapsed + Math.max(0, Math.min(60, Number.isFinite(hold) ? hold : 0.22)) * 1000;
@@ -1862,6 +1932,7 @@
       if (charge) {
         const state = window.FMVDemoBuild.chargeOutcome(charge, held);
         layer.dataset.chargeResult = state;
+        engine.prioritizeQteResult(state === "pass", state === "high" ? "overcharge" : undefined);
         const effect = window.FMVDemoBuild.playInteractionReward(layer, { button, meter }, config.charge?.rewards?.[state]);
         if (effect) {
           chargeReward = { effect, state, left: effect.duration };
@@ -3262,8 +3333,13 @@
     document.addEventListener("pointerdown", unlock);
     document.addEventListener("keydown", unlock);
 
+    el.stage.addEventListener("waiting", (event) => {
+      if (event.target === el.video && !el.video.paused && engine?.mode === "video") engine.suspendPreloading();
+    }, true);
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
+        engine?.suspendPreloading();
+        cancelPlaybackMeasurement();
         if (engine && engine.skip) engine.setSkip(false);
         if (engine && engine.auto) clearAutoTimer();
       }
