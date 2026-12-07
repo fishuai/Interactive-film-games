@@ -1273,6 +1273,54 @@
     }
   }
 
+  function chapterPlaybackTimes(nodes, entryId) {
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const playable = (node) => ["scene", "ending"].includes(node.type);
+    const length = (node) => playable(node) ? Math.max(0, Number(node.out) - Number(node.in) || 0) : 0;
+    const hosted = new Map();
+    for (const node of nodes) {
+      const host = node.qte?.hostSceneId;
+      if (node.type === "qte" && host) {
+        if (!hosted.has(host)) hosted.set(host, []);
+        hosted.get(host).push(node.id);
+      }
+    }
+    const memo = new Map();
+    const path = new Set();
+    function longest(id) {
+      if (path.has(id)) return { seconds: 0, cycle: true };
+      if (memo.has(id)) return memo.get(id);
+      const node = byId.get(id);
+      if (!node) return { seconds: 0, cycle: false };
+      path.add(id);
+      const targets = node.type === "ending" || node.type === "branch_end" ? [] : [
+        ...playtestNodeTargets(node), ...(hosted.get(id) || []),
+        ...(node.choice && (node.choice.timerEnabled ?? Number(node.choice.timeout) > 0) ? [node.choice.timeoutNext] : []),
+        node.qte?.timeoutNext, node.qte?.charge?.overNext, node.qte?.paint?.timeoutNext, node.qte?.paint?.idleNext,
+        ...(node.qte?.sources || []).map((source) => source.next),
+      ];
+      let tail = 0;
+      let cycle = false;
+      for (const target of new Set(targets.filter(Boolean))) {
+        const next = longest(target);
+        tail = Math.max(tail, next.seconds);
+        cycle ||= next.cycle;
+      }
+      path.delete(id);
+      const result = { seconds: length(node) + tail, cycle };
+      if (!cycle) memo.set(id, result);
+      return result;
+    }
+    const entry = nodes.find((node) => node.type === "scene" && node.id === entryId) ||
+      nodes.find((node) => node.type === "scene") || nodes.find(playable);
+    return { ...longest(entry?.id), total: nodes.reduce((sum, node) => sum + length(node), 0) };
+  }
+
+  function chapterTimeLabel(seconds) {
+    const whole = Math.max(0, Math.round(seconds));
+    return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
+  }
+
   function renderChapterFrames() {
     const layer = $("#chapter-layer");
     if (!layer) return;
@@ -1281,6 +1329,7 @@
     let bottom = null;
     layer.innerHTML = P.chapters.map((chapter, index) => {
       const nodes = P.nodes.filter((node) => node.chapter === chapter.id);
+      const times = chapterPlaybackTimes(nodes, P.meta.settings.entry);
       const top = nodes.length ? Math.min(...nodes.map((node) => node.y)) - 72 : (bottom ?? -70) + 32;
       const end = nodes.length ? Math.max(...nodes.map((node) => node.y)) + 220 : top + 190;
       bottom = end;
@@ -1289,7 +1338,10 @@
         'px;width:' + width + 'px;height:' + (end - top) + 'px;--chapter-color:' +
         ["#387cbb", "#9765ba", "#438f71", "#b78c43"][index % 4] + '">' +
         '<label class="chapter-frame-head"><input class="input" aria-label="章节名称" data-chapter-name="' + esc(chapter.id) +
-        '" value="' + esc(chapter.title) + '"><small>' + nodes.length + ' 节点</small></label></div>';
+        '" value="' + esc(chapter.title) + '"><small>' + nodes.length + ' 节点</small>' +
+        '<small title="只计算本章内的媒体时长；循环节点只计一次">最长路线 ' + chapterTimeLabel(times.seconds) +
+        (times.cycle ? '（不重复计循环）' : '') + '</small><small title="本章各场景与结局片段各计一次">全支线合计 ' +
+        chapterTimeLabel(times.total) + '</small></label></div>';
     }).join("");
   }
 
