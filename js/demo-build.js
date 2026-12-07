@@ -23,7 +23,7 @@
   }
 
   function mediaPath(asset) {
-    return "assets/videos/" + asset.id + "." + extOf(asset);
+    return asset.releaseVideoPath || "assets/videos/" + asset.id + "." + extOf(asset);
   }
 
   function parseExpr(expr) {
@@ -391,6 +391,10 @@
         if (choice.timeoutNext != null && !out.timeoutNext) out.timerEnabled = false;
         out.timerTrack = choice.timerTrack || "";
         out.timerFill = choice.timerFill || "";
+        out.zoom = Math.max(100, Math.min(200, Number(choice.zoom ?? 112) || 112));
+        out.music = choice.music;
+        out.musicVolume = choice.musicVolume;
+        for (const key of ["timerX", "timerY", "timerWidth", "timerHeight", "fadeIn", "fadeOut"]) out[key] = choice[key];
         out.sound = choice.sound || "";
         if (!asset) {
           out.duration = 0;
@@ -752,7 +756,7 @@
 
   const rewardEffects = {
     pulse: "光晕", ring: "扩散环", sparks: "星屑", flash: "闪光", shape: "自定义形状",
-    shake: "剧烈抖动", wave: "波浪纹",
+    shake: "剧烈抖动", wave: "波浪纹", godot: "Godot 透明动效",
   };
 
   function rewardShapePath(points) {
@@ -761,6 +765,18 @@
     return valid.length < 3 ? "polygon(50% 0%,100% 50%,50% 100%,0% 50%)" :
       "polygon(" + valid.map((point) => [point.x, point.y].map((value) =>
         Math.max(0, Math.min(100, value)) + "%").join(" ")).join(",") + ")";
+  }
+
+  function godotEffectPack(pack) {
+    const { format, image, columns, rows, frames, fps } = pack || {};
+    if (format !== "fmv.godot-atlas.v1" ||
+        typeof image !== "string" || image.length > 2_800_000 ||
+        !/^data:image\/png;base64,[a-z0-9+/=]+$/i.test(image) ||
+        ![columns, rows, frames].every(Number.isInteger) ||
+        columns < 1 || columns > 16 || rows < 1 || rows > 16 ||
+        frames < 1 || frames > Math.min(96, columns * rows) ||
+        !Number.isFinite(fps) || fps < 1 || fps > 60) return null;
+    return { format, image, columns, rows, frames, fps };
   }
 
   function playInteractionReward(container, anchors, steps) {
@@ -782,6 +798,8 @@
     const bounded = (value, fallback, min, max) => Math.max(min, Math.min(max, Number(value ?? fallback) || 0));
     for (const step of steps.slice(0, 12)) {
       if (!step || !Object.hasOwn(rewardEffects, step.type)) continue;
+      const atlas = step.type === "godot" ? godotEffectPack(step.atlas) : null;
+      if (step.type === "godot" && !atlas) continue;
       const length = bounded(step.duration, .35, .1, 3) * 1000;
       const delay = (step.together ? previousStart : duration) + bounded(step.delay, 0, 0, 3) * 1000;
       previousStart = delay;
@@ -826,6 +844,29 @@
           }
         }
         overlay.append(element);
+        if (atlas) {
+          element.style.borderRadius = "0";
+          element.style.width = element.style.height = size + "px";
+          element.style.backgroundImage = 'url("' + atlas.image + '")';
+          element.style.backgroundRepeat = "no-repeat";
+          element.style.backgroundSize = (atlas.columns * 100) + "% " + (atlas.rows * 100) + "%";
+          const positions = Array.from({ length: atlas.frames }, (_, frame) => ({
+            backgroundPosition: (atlas.columns === 1 ? 0 : (frame % atlas.columns) * 100 / (atlas.columns - 1)) +
+              "% " + (atlas.rows === 1 ? 0 : Math.floor(frame / atlas.columns) * 100 / (atlas.rows - 1)) + "%",
+            offset: frame / atlas.frames, easing: "steps(1,end)",
+          }));
+          const sprite = reduced ? [positions[Math.floor(atlas.frames / 2)], positions[Math.floor(atlas.frames / 2)]]
+            .map(({ backgroundPosition }) => ({ backgroundPosition })) : [...positions, { ...positions.at(-1), offset: 1 }];
+          animations.push(element.animate(sprite, { duration: length, delay }));
+          const transform = "translate(-50%, -50%)";
+          const visible = element.animate([{ opacity: 0, transform }, { opacity, transform, offset: .12 },
+            { opacity, transform, offset: .75 }, { opacity: 0, transform }], { duration: length, delay });
+          animations.push(visible);
+          if (/^data:audio\/(mpeg|wav|ogg|mp4|aac|webm|x-wav);base64,/i.test(step.sound || "")) {
+            sounds.push({ animation: visible, delay, audio: new view.Audio(step.sound), started: false });
+          }
+          continue;
+        }
         const angle = index * 2 * Math.PI / count;
         const dx = Math.cos(angle) * size;
         const dy = Math.sin(angle) * height;
@@ -1254,6 +1295,7 @@
     paintChargeAppearance,
     paintChargeShake,
     rewardEffects,
+    godotEffectPack,
     rewardShapePath,
     playInteractionReward,
     interactionLayout,

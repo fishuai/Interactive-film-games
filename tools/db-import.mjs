@@ -348,11 +348,16 @@ async function main() {
       );
 
       const interaction = node.type === "qte" ? { qte: node.qte || {} } : node.choice ? {
+        choiceSettings: node.choice,
         timerEnabled: node.choice.timerEnabled,
         timeoutNext: node.choice.timeoutNext,
         timerTrack: node.choice.timerTrack,
         timerFill: node.choice.timerFill,
         sound: node.choice.sound,
+        music: node.choice.music,
+        musicVolume: node.choice.musicVolume,
+        zoom: node.choice.zoom,
+        ...Object.fromEntries(["timerX", "timerY", "timerWidth", "timerHeight", "fadeIn", "fadeOut"].map((key) => [key, node.choice[key]])),
         optionTreeTitles: node.choice.options?.map((option) => option.treeTitle || null),
         optionPositions: node.choice.options?.map((option) => option.position || null),
         defaultOptionIndex: (node.choice.options || []).findIndex((option) =>

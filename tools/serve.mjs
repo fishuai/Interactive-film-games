@@ -195,10 +195,14 @@ async function handleApi(req, res, pathname) {
       if (!project.meta || !Array.isArray(project.nodes)) {
         return sendJson(res, 400, { error: "INVALID_PROJECT" });
       }
-      const temp = join(ROOT, "db", "_api-import.json");
-      await writeFile(temp, JSON.stringify(project), "utf8");
-      const result = spawnSync(process.execPath, ["tools/db-import.mjs", temp], { cwd: ROOT, encoding: "utf8" });
-      await unlink(temp).catch(() => {});
+      const temp = join(os.tmpdir(), "fmv-api-import-" + randomUUID() + ".json");
+      let result;
+      try {
+        await writeFile(temp, JSON.stringify(project), { encoding: "utf8", flag: "wx", mode: 0o600 });
+        result = spawnSync(process.execPath, ["tools/db-import.mjs", temp], { cwd: ROOT, encoding: "utf8" });
+      } finally {
+        await unlink(temp).catch(() => {});
+      }
       if (result.status !== 0) {
         return sendJson(res, 500, { error: (result.stderr || result.stdout || "IMPORT_FAILED").trim() });
       }

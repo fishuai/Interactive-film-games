@@ -1039,6 +1039,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   font-size: 9px;
 }
 
+.asset-folder { margin: 8px 0 8px 12px; }
+.asset-folder > summary { cursor: pointer; padding: 7px 4px; }
+.asset-folder > .asset-grid { margin: 5px 0 10px 14px; }
 .asset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 11px; }
 
 .asset-card {
@@ -1991,3 +1994,7 @@ button:focus:not(:focus-visible), video:focus, .pt-transport button:focus { outl
 .choice-position-preview iframe { pointer-events:none; }
 .choice-position-preview [data-choice-preview-handle] { position:absolute; transform:translate(-50%,-50%); background:transparent; border:0; padding:0; cursor:grab; touch-action:none; }
 .choice-position-preview [data-choice-preview-handle]:hover { outline:1px dashed #8dc8ff; }
+
+.clip-picker.is-text-only .asset-grid { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.clip-picker.is-text-only [data-pick-clip] > span:first-child { display: none; }
+.clip-picker.is-text-only .asset-card-body { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

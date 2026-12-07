@@ -88,10 +88,6 @@ mkdirSync(join(outDir, "assets", "videos"), { recursive: true });
 
 const release = DemoBuild.releaseProject(project);
 if (!release.meta.settings.entry) throw new Error("工程没有可打包的正式章节场景");
-const story = DemoBuild.buildStory(release);
-writeFileSync(join(outDir, "data", "story.js"), DemoBuild.storyScript(story), "utf8");
-const demoIndex = DemoBuild.customizeHtml(readFileSync(join(ROOT, "index.html"), "utf8"), story);
-writeFileSync(join(outDir, "index.html"), demoIndex, "utf8");
 
 // 工程媒体
 let copied = 0;
@@ -104,7 +100,8 @@ for (const asset of release.assets) {
     continue;
   }
   const ext = (key.split(".").pop() || "mp4").toLowerCase();
-  const target = join(outDir, "assets", "videos", asset.id + "." + ext);
+  let outputExt = compress && ffmpegPath ? "mp4" : ext;
+  let target = join(outDir, "assets", "videos", asset.id + "." + outputExt);
   const data = Buffer.from(files[key]);
   if (compress && ffmpegPath) {
     const temp = join(outDir, "assets", "videos", "_source_" + asset.id + "." + ext);
@@ -119,13 +116,17 @@ for (const asset of release.assets) {
         "-i",
         temp,
         "-vf",
-        "scale=1280:-2",
+        "scale=w='trunc(iw*min(1,min(if(gte(iw,ih),1280,720)/iw,if(gte(iw,ih),720,1280)/ih))/2)*2':h='trunc(ih*min(1,min(if(gte(iw,ih),1280,720)/iw,if(gte(iw,ih),720,1280)/ih))/2)*2',setsar=1",
         "-c:v",
         "libx264",
         "-preset",
         "veryfast",
         "-crf",
-        "27",
+        "25",
+        "-maxrate", "2500k",
+        "-bufsize", "5000k",
+        "-pix_fmt", "yuv420p",
+        "-force_key_frames", "expr:gte(t,n_forced*2)",
         "-c:a",
         "aac",
         "-b:a",
@@ -138,14 +139,26 @@ for (const asset of release.assets) {
     );
     rmSync(temp, { force: true });
     if (result.status !== 0) {
+      rmSync(target, { force: true });
+      outputExt = ext;
+      target = join(outDir, "assets", "videos", asset.id + "." + outputExt);
       writeFileSync(target, data);
       console.warn("  压缩失败，保留原视频: " + asset.id);
     }
   } else {
     writeFileSync(target, data);
   }
+  asset.releaseVideoPath = "assets/videos/" + asset.id + "." + outputExt;
+  if (compress && statSync(target).size > 10_000_000) {
+    console.warn("  发布视频超过 10 MB: " + (asset.name || asset.id));
+  }
   copied += 1;
 }
+
+const story = DemoBuild.buildStory(release);
+writeFileSync(join(outDir, "data", "story.js"), DemoBuild.storyScript(story), "utf8");
+const demoIndex = DemoBuild.customizeHtml(readFileSync(join(ROOT, "index.html"), "utf8"), story);
+writeFileSync(join(outDir, "index.html"), demoIndex, "utf8");
 
 writeFileSync(
   join(outDir, "README.txt"),

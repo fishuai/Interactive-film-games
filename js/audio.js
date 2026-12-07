@@ -21,7 +21,7 @@
 
     apply(settings) {
       this.settings = settings;
-      const target = (settings.master || 0) * (settings.bgm || 0);
+      const target = (settings.master || 0) * (settings.bgm || 0) * (this.gain ?? 1);
       if (!this.fading) this.slots[this.active].volume = target;
       this.target = target;
     }
@@ -29,13 +29,16 @@
     play(src, opts) {
       if (!src) return;
       opts = opts || {};
-      if (this.current === src && !this.slots[this.active].paused) return;
+      if (this.current === src && (this.pending || !this.slots[this.active].paused)) return;
       this.current = src;
       this.pending = true;
-      this._crossFade(src, opts.fade == null ? 900 : opts.fade);
+      this.gain = opts.volume ?? 1;
+      this.fadeDuration = opts.fade ?? 900;
+      this._crossFade(src, this.fadeDuration);
     }
 
     async _crossFade(src, ms) {
+      ms = Math.max(1, ms);
       const token = ++this.fadeToken;
       const from = this.slots[this.active];
       const toIndex = 1 - this.active;
@@ -48,8 +51,10 @@
       to.volume = 0;
       try {
         await to.play();
+        if (token !== this.fadeToken) return;
         this.pending = false;
       } catch (_) {
+        if (token !== this.fadeToken) return;
         this.pending = true;
         this.fading = false;
         return;
@@ -65,7 +70,7 @@
         const k = Math.min(1, (now - start) / ms);
         const ease = k * k * (3 - 2 * k);
         const target = this.settings ? this.settings.master * this.settings.bgm : 0.4;
-        to.volume = target * ease;
+        to.volume = target * ease * (this.gain ?? 1);
         from.volume = fromVol * (1 - ease);
         if (k < 1) {
           requestAnimationFrame(step);
@@ -84,9 +89,13 @@
       const startVol = audio.volume;
       const start = performance.now();
       this.current = null;
+      this.pending = false;
+      const inactive = this.slots[1 - this.active];
+      inactive.pause();
+      inactive.removeAttribute("src");
       const step = (now) => {
         if (token !== this.fadeToken) return;
-        const k = Math.min(1, (now - start) / (ms || 600));
+        const k = Math.min(1, (now - start) / Math.max(1, ms ?? 600));
         audio.volume = startVol * (1 - k);
         if (k < 1) requestAnimationFrame(step);
         else {
@@ -99,9 +108,7 @@
 
     retry() {
       if (this.pending && this.current) {
-        const src = this.current;
-        this.current = null;
-        this.play(src);
+        this._crossFade(this.current, this.fadeDuration ?? 900);
       }
     }
   }

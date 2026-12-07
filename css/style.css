@@ -776,6 +776,14 @@ button:focus-visible,
 .qte-target span { display: block; overflow-wrap: anywhere; }
 .qte-target i { position: absolute; inset: 0; border: 2px solid #7af2d2; border-radius: 50%; pointer-events: none; }
 
+.choice-timer.is-custom {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  margin: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+.choice-timer.is-custom .choice-timer-track { height: 100%; }
 .choice-timer-track {
   flex: 1;
   height: 8px;
@@ -940,7 +948,7 @@ button:focus-visible,
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
 }
-.player-controls[hidden] { display: none; }
+.player-controls[hidden], .player-controls .pc-btn[hidden] { display: none; }
 
 .pc-btn {
   width: 38px;
@@ -962,6 +970,7 @@ button:focus-visible,
   border-color: rgba(201, 168, 106, 0.28);
   background: rgba(201, 168, 106, 0.08);
 }
+#pc-pause, #pc-play { opacity: 0.8; }
 .pc-btn:disabled { opacity: 0.28; cursor: default; }
 .pc-btn.is-active {
   color: var(--gold-bright);

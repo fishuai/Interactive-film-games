@@ -326,6 +326,9 @@
         return;
       }
 
+      this.choiceMusicHandoff = this.pendingChoiceFade != null;
+      this.videoFadeMs = this.pendingChoiceFade ?? 0;
+      this.pendingChoiceFade = null;
       this._preloadAttempts.clear();
       this._feedbackTarget = null;
       const token = ++this._playToken;
@@ -393,6 +396,7 @@
       this._branchHops = 0;
 
       const seen = this.storage.isNodeSeen(id);
+      this.replayingNode = seen;
       if (this.skip && !seen && !this.settings.skipUnread) {
         this.setSkip(false);
         this.emit("toast", { text: "未读内容，已停止跳过" });
@@ -403,8 +407,9 @@
 
       if (node.bgm && node.bgm !== this.bgm) {
         this.bgm = node.bgm;
-        this.audio.play(node.bgm);
-      } else if (!node.bgm && this.bgm) {
+        this.audio.play(node.bgm, { fade: this.choiceMusicHandoff ? this.videoFadeMs : 900 });
+      } else if (!node.bgm && this.bgm && !this.choiceMusicHandoff && !(node.type === "choice" && node.music) &&
+          !(node.type === "qte" && node.qte?.music)) {
         this.bgm = null;
         this.audio.stop(900);
       }
@@ -466,6 +471,7 @@
       }
 
       this.mode = "video";
+      this.videoFadeStarted = performance.now();
       this.video.muted = this.skip;
       this.video.playbackRate = 1;
       this.setVolume();
@@ -512,6 +518,23 @@
       return Math.max(0, Math.min(this.duration, this.fallbackElapsed));
     }
 
+    canFastForward() {
+      return this.replayingNode && this.node && this.mode === "video" && !this.choiceOpen && !this.finishedNode;
+    }
+
+    fastForward() {
+      if (!this.canFastForward()) return false;
+      const current = this.localTime();
+      const interaction = this.node.interactions?.find((item) => !this.qteCompleted.has(item.id));
+      const nextInteraction = interaction ? this.nodeStart + Number(interaction.at) : Infinity;
+      const nextChoice = this.node.type === "choice" && Number.isFinite(this.node.choiceAt)
+        ? this.nodeStart + this.node.choiceAt : Infinity;
+      const target = Math.min(current + 5, nextInteraction, nextChoice);
+      if (target <= current) return false;
+      this._seekAbs(target);
+      return true;
+    }
+
     _seekAbs(absTime) {
       const abs = Math.max(this.nodeStart, Math.min(this.nodeStart + this.endLocal, absTime));
       if (this.mode === "video") {
@@ -553,11 +576,13 @@
       if (this._isPlaying() && !this.paused) this.state.playtime += dt;
 
       const t = this.localTime();
+      if (this.mode === "video" && this.node.type === "scene") this.setVolume(this.interactionVideoGain(t) * this.entryVideoGain());
       if (this.railGroup && !this.paused) {
         const elapsed = this.railGroupTime();
         this.applySceneAffection(this.railGroup.start - this.nodeStart + elapsed);
       }
       if (!this.paused && !this.choiceOpen && !this.finishedNode && ["video", "fallback"].includes(this.mode)) {
+        if (this.node.type === "scene") this.cueUpcomingChoiceMusic(t);
         if (this.openSceneQte(t - this.nodeStart)) return;
         if (this._isPlaying()) this.applySceneAffection(t - this.nodeStart);
       }
@@ -794,6 +819,12 @@
         timerEnabled: this.node.timerEnabled ?? Number(this.node.timeout) > 0,
         timerTrack: this.node.timerTrack,
         timerFill: this.node.timerFill,
+        timerX: this.node.timerX, timerY: this.node.timerY,
+        timerWidth: this.node.timerWidth, timerHeight: this.node.timerHeight,
+        fadeIn: this.node.fadeIn, fadeOut: this.node.fadeOut,
+        zoom: this.node.zoom,
+        music: this.node.music,
+        musicVolume: this.node.musicVolume,
         choiceStyle: this.node.choiceStyle || null,
       });
     }
@@ -1055,11 +1086,45 @@
       } catch (_) {}
     }
 
-    setVolume() {
+    upcomingInteractionMusic() {
+      const interaction = this.node.interactions?.find((entry) => !this.qteCompleted.has(entry.id));
+      if (interaction) return { config: this.story.nodes[interaction.id]?.qte, at: this.nodeStart + Number(interaction.at) };
+      const next = this.story.nodes[this.sceneQteNext || L.resolveNext(this.node.next, this.state.flags)];
+      return { config: next?.type === "choice" ? next : next?.qte, at: this.nodeStart + this.endLocal };
+    }
+
+    cueUpcomingChoiceMusic(time) {
+      const { config: next, at } = this.upcomingInteractionMusic();
+      if (!next?.music) return;
+      const duration = Math.max(0, Math.min(10, Number(next.fadeIn ?? 0.5)));
+      const remaining = at - time;
+      if (duration > 0 && remaining <= duration) {
+        this.audio.play(next.music, {
+          fade: Math.max(0, remaining * 1000),
+          volume: Math.max(0, Math.min(100, Number(next.musicVolume ?? 70))) / 100,
+        });
+      }
+    }
+
+    interactionVideoGain(time) {
+      if (this.choiceOpen && this.activeSceneQte) {
+        const config = this.story.nodes[this.activeSceneQte.id]?.qte;
+        return config?.music && !this.scenePlayingDuringFeedback ? 0 : 1;
+      }
+      const { config, at } = this.upcomingInteractionMusic();
+      const fade = Math.max(0, Math.min(10, Number(config?.fadeIn ?? 0.5)));
+      return config?.music && fade ? Math.max(0, Math.min(1, (at - time) / fade)) : 1;
+    }
+
+    entryVideoGain() {
+      return this.videoFadeMs > 0 ? Math.min(1, (performance.now() - this.videoFadeStarted) / this.videoFadeMs) : 1;
+    }
+
+    setVolume(gain = this.entryVideoGain()) {
       const s = this.settings || {};
-      const v = Math.max(0, Math.min(1, (s.master || 0) * (s.voice || 0)));
+      const v = Math.max(0, Math.min(1, (s.master || 0) * (s.voice || 0) * gain));
       try {
-        this.video.volume = v;
+        if (this.video.volume !== v) this.video.volume = v;
       } catch (_) {}
     }
 

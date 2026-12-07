@@ -566,6 +566,14 @@
       importVideos(files);
     });
 
+    const folderUpload = $("#video-folder-upload");
+    folderUpload.addEventListener("change", () => {
+      const files = Array.from(folderUpload.files || []);
+      folderUpload.value = "";
+      const entries = files.filter(isVideoFile).map((file) => ({ file, path: file.webkitRelativePath }));
+      if (files.length) refreshVideoFolder(files[0].webkitRelativePath.split("/")[0], entries);
+    });
+
     const projectUpload = $("#project-upload");
     projectUpload.addEventListener("change", () => {
       const file = projectUpload.files && projectUpload.files[0];
@@ -1133,7 +1141,7 @@
         )
         .join("") +
       "</div>" +
-      '<div class="side-note"><b>原型说明</b><br>视频、封面、字体、UI 都只存路径和元数据；真实编辑器里只缓存缩略图和波形，不把视频复制进数据库。</div>' +
+      '<div class="side-note"><b>原型说明</b><br>导入视频会复制到当前浏览器；Oracle 保存素材记录。</div>' +
       '<div class="side-stats"><div><span>视频</span><b>' + counts.video + "</b></div><div><span>图片</span><b>" +
       counts.image + "</b></div><div><span>其他</span><b>" + (counts.font + counts.audio + counts.ui) + "</b></div></div>";
   }
@@ -2881,6 +2889,8 @@
         (effect.anchor === "custom" ? '<div class="charge-field-grid">' +
           field("x", "横向 %", 0, 100, .1, effect.x ?? 50) + field("y", "纵向 %", 0, 100, .1, effect.y ?? 50) +
           '</div><button type="button" data-reward-pick>在画面取点</button>' : "") +
+        (effect.type === "godot" ? '<label>导入 Godot 动效包<input type="file" accept=".fmvfx,.json" data-reward-godot></label>' +
+          (effect.atlas ? '<small>' + effect.atlas.frames + ' 帧 · ' + effect.atlas.fps + ' FPS</small>' : '') : "") +
         shapeEditor(effect) + '<label>音效<input type="file" accept="audio/*" data-reward-sound>' + soundPickerButton() + '</label>' +
         '<div class="field-row"><button type="button" data-reward-audition' + (effect.sound ? '' : ' disabled') +
         '>试听</button><button type="button" data-reward-clear-sound' + (effect.sound ? '' : ' disabled') + '>移除音效</button></div>' +
@@ -2966,6 +2976,23 @@
     });
     rewardList.addEventListener("change", async (event) => {
       const field = event.target;
+      if (field.matches("[data-reward-godot]")) {
+        const file = field.files[0];
+        const steps = rewardSteps();
+        const effect = steps[Number(field.closest("[data-reward-step]").dataset.rewardStep)];
+        if (!file || !effect) return;
+        try {
+          if (file.size > 3_000_000) throw new Error("too large");
+          const pack = shared.godotEffectPack(JSON.parse(await file.text()));
+          if (!pack) throw new Error("invalid pack");
+          if (dialog.open && steps.includes(effect)) {
+            effect.atlas = pack;
+            effect.duration = Math.max(.1, Math.min(3, pack.frames / pack.fps));
+            renderRewards();
+          }
+        } catch (_) { toast("无法导入 Godot 动效包，请检查格式和文件大小"); }
+        return;
+      }
       if (field.matches("[data-reward-image], [data-reward-sound]")) {
         const file = field.files[0];
         if (!file) return;
@@ -3556,6 +3583,7 @@
         for (const key of ["x", "y", "visual", "sound"]) draft[key] = first[key];
         draft.rail = { ...first.rail, successHold: draft.rail?.successHold };
       }
+      for (const key of ["music", "musicName", "musicVolume", "fadeIn", "fadeOut"]) draft[key] = node.qte?.[key];
       node.qte = draft; markDirty(); renderInspector(); dialog.close();
     };
     dialog.addEventListener("close", () => { stopTest(); cancelAnimationFrame(frame); dialog.remove(); }, { once: true });
@@ -3630,11 +3658,21 @@
           '<div class="qte-editor-coordinates">' + input("x", "横向 %") + input("y", "纵向 %") + '</div>' +
           '<select class="select" aria-label="目标完成后跳转"' + attrs + 'next">' + nodeOptions(source.next) + '</select></div>';
       }).join("") + '<button class="mini-btn" data-act="add-qte-source">＋ 添加目标</button></fieldset>' : '') +
-      (charge ? chargeSettingsSection(node, nodeOptions) : "") + '<fieldset><legend>' + (charge ? "触发与等待" : "触发结果") + '</legend>' + (paintFields?.results || "") + (painting || (tap && !qte.timeout) ? "" : number("timeout", tap ? "整组等待上限（旧配置）" : "等待秒数（0 为不限时）", 0, 60)) +
+      interactionMusicFields(qte) + (charge ? chargeSettingsSection(node, nodeOptions) : "") + '<fieldset><legend>' + (charge ? "触发与等待" : "触发结果") + '</legend>' + (paintFields?.results || "") + (painting || (tap && !qte.timeout) ? "" : number("timeout", tap ? "整组等待上限（旧配置）" : "等待秒数（0 为不限时）", 0, 60)) +
       (painting || tracked ? '' : '<label class="qte-editor-checkbox"><input type="checkbox" data-qte="failOnMiss"' + ((qte.failOnMiss ?? tap) ? ' checked' : '') + '> 操作错误时失败</label>') +
       ((tap || tracked) && interactionHasTimeout(qte) ? '<label>超时后的片尾去向<select class="select" data-interaction-timeout>' + nodeOptions(qte.timeoutNext).replace("（未连接）", "沿用失败去向") + '</select></label>' : "") +
       (charge || painting || tracked || tap ? "" : interactionSound(qte)) + (sources || charge ? '' : '<div class="field"><label for="qte-success">成功后的片尾去向</label><select id="qte-success" class="select" data-field="trueNext">' + nodeOptions(node.trueNext).replace("（未连接）", "保留片尾走向") + '</select></div>') +
       (charge ? '' : '<div class="field"><label for="qte-failure">失败后的片尾去向</label><select id="qte-failure" class="select" data-field="falseNext">' + nodeOptions(node.falseNext).replace("（未连接）", "保留片尾走向") + '</select></div>') + '</fieldset>' + '</details>';
+  }
+
+  function interactionMusicFields(config) {
+    return '<fieldset><legend>互动背景音乐</legend><label>上传音乐 <input type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.opus,.flac,.webm" data-interaction-music="file"></label>' +
+      '<label>音量 % <input type="number" min="0" max="100" value="' + Number(config.musicVolume ?? 70) +
+      '" data-interaction-music="volume"></label>' + (config.music ?
+        '<small>已选音频：' + esc(config.musicName || "已保存") + '</small><label><input type="checkbox" data-interaction-music="remove"> 移除音乐</label>' : "") +
+      [["fadeIn", "进入时交叉淡化", 0.5], ["fadeOut", "离开时交叉淡化", 0.35]].map(([key, label, fallback]) =>
+        '<label>' + label + '（秒）<input type="number" min="0" max="10" step="0.05" data-interaction-music="' +
+        key + '" value="' + Number(config[key] ?? fallback) + '"></label>').join("") + '</fieldset>';
   }
 
   function choiceTimerSection(node) {
@@ -3647,9 +3685,15 @@
       '<option value="">请选择场景</option>' + P.nodes.filter((target) => target.type === "scene").map((target) =>
         '<option value="' + esc(target.id) + '"' + ((choice.timeoutNext ?? choice.options?.find((option) => option.id === choice.defaultOptionId)?.target) === target.id ? ' selected' : '') +
         '>' + esc(target.title?.trim() || "未命名场景") + '</option>').join("") +
-      '</select><small>选择场景后启用倒计时</small></div>' + [["timerTrack", "进度条底图"], ["timerFill", "进度填充图"]].map(([key, label]) =>
+      '</select><small>选择场景后启用倒计时</small></div><label>最终画面缩放 %<input type="number" min="100" max="200" step="1" data-choice-timer="zoom" value="' +
+      Number(choice.zoom ?? 112) + '"></label>' + [
+        ["timerX", "时间条横向 %", 50, 0, 100], ["timerY", "时间条纵向 %", 86, 0, 100],
+        ["timerWidth", "时间条宽度 %", 70, 10, 100], ["timerHeight", "时间条高度 %", 1.2, 0.4, 8],
+      ].map(([key, label, fallback, min, max]) => '<label>' + label + '<input type="number" step="0.1" min="' + min +
+        '" max="' + max + '" data-choice-timer="' + key + '" value="' + Number(choice[key] ?? fallback) + '"></label>').join("") +
+      [["timerTrack", "进度条底图"], ["timerFill", "进度填充图"]].map(([key, label]) =>
         '<div class="field"><label>' + label + '</label><input type="file" accept="image/png,image/webp,image/jpeg" data-choice-timer="' + key + '">' +
-        (choice[key] ? '<label><input type="checkbox" data-choice-timer="clear-' + key + '"> 移除图片</label>' : '') + '</div>').join("") : '') + '</div>';
+        (choice[key] ? '<label><input type="checkbox" data-choice-timer="clear-' + key + '"> 移除图片</label>' : '') + '</div>').join("") : '') + '</div>' + interactionMusicFields(choice);
   }
 
   function choicePositionPreview(node, options) {
@@ -3688,7 +3732,8 @@
       position: draftPosition?.index === index ? draftPosition.position : option.position }));
     const boxes = render({ options, prompt: choice.prompt === "选择……" ? "" : choice.prompt,
       choiceStyle: choiceStyle(node), timerEnabled: choice.timerEnabled ?? Number(choice.timeout) > 0,
-      timeout: choice.timeout, timerTrack: choice.timerTrack, timerFill: choice.timerFill },
+      timeout: choice.timeout, timerTrack: choice.timerTrack, timerFill: choice.timerFill, timerX: choice.timerX,
+      timerY: choice.timerY, timerWidth: choice.timerWidth, timerHeight: choice.timerHeight },
       { portrait: isPortraitMedia(clip), poster: clip?.poster, src: clip?.file && new URL(clip.file, document.baseURI).href,
         time: Math.max(0, (Number(from?.out) || Number(clip?.duration) || 0) - .025) });
     if (draftPosition) return;
@@ -4283,10 +4328,74 @@
     }
   }
 
+  const musicMimeByExtension = {
+    mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", opus: "audio/ogg",
+    m4a: "audio/mp4", aac: "audio/aac", flac: "audio/flac", webm: "audio/webm",
+  };
+  const musicUploads = new WeakMap();
+
+  async function saveInteractionMusic(node, owner, field) {
+    const action = field.dataset.interactionMusic;
+    const token = {};
+    musicUploads.set(owner, token);
+    const previous = { music: owner.music, musicName: owner.musicName };
+    if (action === "remove") {
+      delete owner.music;
+      delete owner.musicName;
+    } else {
+      const file = field.files?.[0];
+      if (!file) return;
+      const mime = musicMimeByExtension[file.name.split(".").at(-1).toLowerCase()] || file.type;
+      if (!/^audio\/[a-z0-9.+-]+$/i.test(mime || "") || !file.size || file.size > 8 * 1024 * 1024) {
+        toast("请选择不超过 8 MB 的受支持音频文件");
+        return;
+      }
+      let data;
+      try {
+        data = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = reader.onabort = reject;
+          reader.readAsDataURL(file.slice(0, file.size, mime));
+        });
+      } catch (_) { toast("读取音频失败，请重新选择文件"); return; }
+      if (musicUploads.get(owner) !== token || getNode(node.id) !== node ||
+          owner !== (node.type === "choice" ? node.choice : node.qte)) return;
+      owner.music = data;
+      owner.musicName = file.name;
+    }
+
+    const priorPending = state.pendingSave;
+    const pending = state.pendingSave = String(Date.now()) + ":" + Math.random();
+    if (await saveProject()) {
+      scheduleDbSave(0);
+      if (selectedNode() === node) renderInspector();
+      toast(action === "remove" ? "背景音乐已移除" : "背景音乐已保存到本地");
+    } else if (state.pendingSave === pending) {
+      Object.assign(owner, previous);
+      state.pendingSave = priorPending;
+      if (selectedNode() === node) renderInspector();
+    }
+  }
+
   async function onInspectorChange(e) {
     const t = e.target;
     const node = selectedNode();
     if (!node) return;
+    if (t.dataset.interactionMusic) {
+      const owner = node.type === "choice" ? node.choice : node.qte;
+      if (!owner) return;
+      if (["file", "remove"].includes(t.dataset.interactionMusic)) {
+        await saveInteractionMusic(node, owner, t);
+        return;
+      }
+      if (["fadeIn", "fadeOut"].includes(t.dataset.interactionMusic)) {
+        owner[t.dataset.interactionMusic] = Math.max(0, Math.min(10, Number(t.value) || 0));
+      } else if (t.dataset.interactionMusic === "volume") owner.musicVolume = Math.max(0, Math.min(100, Number(t.value) || 0));
+      markDirty(true);
+      renderInspector();
+      return;
+    }
     if (t.hasAttribute("data-node-chapter") && P.chapters.some((chapter) => chapter.id === t.value)) {
       node.chapter = t.value;
       const peers = P.nodes.filter((item) => item !== node && item.chapter === node.chapter);
@@ -4475,6 +4584,11 @@
         if (t.checked && node.choice.timeoutNext == null && !node.choice.defaultOptionId) node.choice.timeoutNext = "";
       } else if (key === "timeout") {
         node.choice.timeout = Math.min(60, Math.max(0, Number(t.value) || 0));
+      } else if (["timerX", "timerY", "timerWidth", "timerHeight"].includes(key)) {
+        if (t.value === "") delete node.choice[key];
+        else node.choice[key] = Math.max(Number(t.min), Math.min(Number(t.max), Number(t.value)));
+      } else if (key === "zoom") {
+        node.choice.zoom = Math.max(100, Math.min(200, Number(t.value) || 112));
       } else if (key === "timeoutNext") {
         node.choice.timeoutNext = t.value || "";
         delete node.choice.defaultOptionId;
@@ -5457,23 +5571,30 @@
 
   function openClipPicker(node) {
     const videos = P.assets.filter((a) => a.type === "video");
+    const showThumbnails = state.clipThumbnails !== false;
+    const renderVideo = (asset) =>
+      '<button class="asset-card' + (node.clipId === asset.id ? " is-selected" : "") + '" data-pick-clip="' + esc(asset.id) + '"' +
+      ' aria-pressed="' + (node.clipId === asset.id) + '">' +
+      '<span' + assetThumbnailAttrs(asset, asset.poster) + '>' +
+      '<span class="asset-type">VIDEO</span></span>' +
+      '<div class="asset-card-body"><div class="asset-name">' + esc(asset.name) + '</div>' +
+      '<div class="asset-meta"><span>' + fmt(asset.duration) + ' 秒</span><span>' + esc(asset.resolution || "") + '</span></div></div></button>';
     showModal({
       kicker: "ASSIGN CLIP",
       title: "选择视频素材",
       sub: videos.length ? "从素材库选择，或继续导入本地视频。" : "素材库还没有视频，先导入一个本地视频。",
       wide: true,
       body:
+        '<div class="clip-picker' + (showThumbnails ? "" : " is-text-only") + '" data-clip-picker>' +
         '<div class="clip-picker-actions"><button class="build-btn" data-upload-clip>＋ 导入本地视频</button>' +
-        '<span class="setting-hint">支持 mp4 / mov / webm；导入后自动读取时长和封面。</span></div>' +
-        (videos.length
-          ? '<div class="asset-grid">' + videos.map((a) =>
-              '<button class="asset-card' + (node.clipId === a.id ? " is-selected" : "") + '" data-pick-clip="' + esc(a.id) + '">' +
-              '<span' + assetThumbnailAttrs(a, a.poster) + '>' +
-              '<span class="asset-type">VIDEO</span><span class="asset-duration">' + fmt(a.duration) + "s</span></span>" +
-              '<div class="asset-card-body"><div class="asset-name">' + esc(a.name) + "</div>" +
-              '<div class="asset-meta"><span>' + esc(a.resolution) + "</span><span>" + esc(a.version) + "</span></div></div></button>"
-            ).join("") + "</div>"
-          : '<div class="empty-hint" style="padding:26px">还没有视频素材<br><button class="mini-btn" data-upload-clip>导入本地视频</button></div>'),
+        '<label><input type="checkbox" data-clip-thumbnails' + (showThumbnails ? " checked" : "") + '> 显示缩略图</label></div>' +
+        (videos.length ? assetFolderTree(videos, new Set(), renderVideo) :
+          '<div class="empty-hint">还没有视频素材</div>') + '</div>',
+    });
+    const picker = $("[data-clip-picker]");
+    picker.querySelector("[data-clip-thumbnails]").addEventListener("change", (event) => {
+      state.clipThumbnails = event.target.checked;
+      picker.classList.toggle("is-text-only", !state.clipThumbnails);
     });
     $$("[data-upload-clip]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -5485,12 +5606,11 @@
     $$("[data-pick-clip]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const asset = getAsset(btn.dataset.pickClip);
-        node.clipId = btn.dataset.pickClip;
-        if (asset) {
-          node.in = 0;
-          node.out = Number(asset.duration) || Number(node.out) || 8;
-        }
-        markDirty();
+        if (!asset || getNode(node.id) !== node) return;
+        node.clipId = asset.id;
+        node.in = 0;
+        node.out = Number(asset.duration) || Number(node.out) || 8;
+        markDirty(true);
         closeModal();
         renderAll();
         toast("已绑定视频，默认使用完整时长");
@@ -5545,6 +5665,102 @@
     });
   }
 
+  let folderRefreshing = false;
+
+  function isVideoFile(file) {
+    return file.type?.startsWith("video/") || /\.(mp4|mov|webm|m4v|avi|mkv)$/i.test(file.name);
+  }
+
+  async function bindVideoFolder(refresh = false) {
+    if (folderRefreshing) return;
+    if (!window.showDirectoryPicker) {
+      $("#video-folder-upload").click();
+      return;
+    }
+    const key = "video-directory:" + P.meta.id;
+    try {
+      let directory = refresh ? await getMediaBlob(key) : null;
+      if (directory?.kind !== "directory") directory = await window.showDirectoryPicker({ mode: "read" });
+      else if (await directory.requestPermission({ mode: "read" }) !== "granted") return;
+      await putMediaBlob(key, directory);
+      const entries = [];
+      async function scan(folder, relativePath) {
+        for await (const [name, item] of folder.entries()) {
+          const path = relativePath + "/" + name;
+          if (item.kind === "directory") await scan(item, path);
+          else {
+            const file = await item.getFile();
+            if (isVideoFile(file)) entries.push({ file, path });
+          }
+        }
+      }
+      await scan(directory, directory.name);
+      await refreshVideoFolder(directory.name, entries);
+    } catch (error) {
+      if (error.name !== "AbortError") toast("读取素材目录失败，请重新选择文件夹");
+    }
+  }
+
+  async function refreshVideoFolder(root, entries) {
+    if (folderRefreshing || !root) return;
+    folderRefreshing = true;
+    let updated = 0;
+    let added = 0;
+    let failed = 0;
+    let missing = 0;
+    const present = new Set(entries.map(({ path }) => path));
+    const known = new Map(P.assets.filter(({ type, fileName }) =>
+      type === "video" && fileName?.startsWith(root + "/")).map((asset) => [asset.fileName, asset]));
+    try {
+      for (const { file, path } of entries) {
+        if (Array.from(path).length > 300) { failed++; continue; }
+        let asset = known.get(path);
+        const old = asset && await getMediaBlob(asset.id);
+        if (old instanceof File && old.size === file.size && old.lastModified === file.lastModified) {
+          delete asset.sourceMissing;
+          continue;
+        }
+
+        const meta = await readVideoMeta(file);
+        if (!meta.duration || !meta.width) { URL.revokeObjectURL(meta.url); failed++; continue; }
+        const id = asset?.id || nextClipId();
+        if (!await putMediaBlob(id, file)) { URL.revokeObjectURL(meta.url); failed++; continue; }
+        if (asset) {
+          const previousDuration = Number(asset.duration) || 0;
+          const previousUrl = asset.file;
+          for (const node of P.nodes) {
+            if (node.type !== "scene" || node.clipId !== id) continue;
+            const end = Number(node.out) || previousDuration;
+            node.in = Math.min(Number(node.in) || 0, Math.max(0, meta.duration - .1));
+            node.out = Math.abs(end - previousDuration) < .05 ? meta.duration :
+              Math.max(node.in + Math.min(.1, meta.duration), Math.min(end, meta.duration));
+          }
+          if (previousUrl?.startsWith("blob:")) URL.revokeObjectURL(previousUrl);
+          updated++;
+        } else {
+          asset = { id, type: "video", name: file.name.replace(/\.[^.]+$/, ""), tags: ["本地导入"], status: "draft" };
+          P.assets.unshift(asset);
+          added++;
+        }
+        Object.assign(asset, { ...meta, file: meta.url, fileName: path, local: true,
+          size: file.size, resolution: meta.width + " × " + meta.height });
+        delete asset.url;
+        delete asset.missing;
+        delete asset.sourceMissing;
+      }
+      for (const [path, asset] of known) {
+        if (present.has(path)) continue;
+        asset.sourceMissing = true;
+        missing++;
+      }
+      if (updated || added) markDirty(true);
+      renderAll();
+      toast("目录刷新完成：新增 " + added + "，更新 " + updated + "，源文件缺失 " + missing + "，失败 " + failed);
+    } finally {
+      folderRefreshing = false;
+    }
+  }
+
   async function importVideos(files) {
     const videos = files.filter(
       (file) =>
@@ -5575,7 +5791,7 @@
         tags: ["本地导入"],
         note: "本地文件：" + file.name + "（已保存到浏览器本地）",
         local: true,
-        fileName: file.name,
+        fileName: file.webkitRelativePath && Array.from(file.webkitRelativePath).length <= 300 ? file.webkitRelativePath : file.name,
       };
       await putMediaBlob(asset.id, file);
       P.assets.unshift(asset);
@@ -5700,27 +5916,18 @@
         files.push({ name, data: new Uint8Array(await res.arrayBuffer()) });
       }
 
-      const story = window.FMVDemoBuild.buildStory(release);
-      const indexHtml = window.FMVDemoBuild.customizeHtml(
-        new TextDecoder().decode(files.find((file) => file.name === "index.html").data),
-        story
-      );
-      files.find((file) => file.name === "index.html").data = new TextEncoder().encode(indexHtml);
-      files.push({ name: "data/story.js", data: window.FMVDemoBuild.storyScript(story) });
-
       let mediaCount = 0;
       let totalMediaBytes = 0;
+      const oversizedVideos = [];
       const missingVideos = [];
       for (const asset of release.assets) {
         if (asset.type !== "video") continue;
         let blob = null;
-        if (asset.file && asset.file.indexOf("blob:") === 0) {
-          try {
-            blob = await fetch(asset.file).then((r) => r.blob());
-          } catch (_) {}
+        if (asset.file?.startsWith("blob:")) {
+          try { blob = await fetch(asset.file).then((r) => r.blob()); } catch (_) {}
         }
         if (!blob) blob = await getMediaBlob(asset.id);
-        if (!blob && asset.file && asset.file.indexOf("blob:") !== 0) {
+        if (!blob && asset.file && !asset.file.startsWith("blob:")) {
           try {
             const res = await fetch(new URL(asset.file, document.baseURI));
             if (res.ok) blob = await res.blob();
@@ -5731,23 +5938,37 @@
           continue;
         }
         const ext = videoFileExtension(asset);
-        files.push({
-          name: "assets/videos/" + asset.id + "." + ext,
-          data: new Uint8Array(await blob.arrayBuffer()),
-        });
-        mediaCount += 1;
-        totalMediaBytes += blob.size || 0;
+        const data = new Uint8Array(await blob.arrayBuffer());
+        const digest = netlify && window.crypto?.subtle
+          ? Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", data)).slice(0, 16),
+            (byte) => byte.toString(16).padStart(2, "0")).join("") : "";
+        asset.releaseVideoPath = digest ? "assets/videos-versioned/" + digest + "." + ext
+          : "assets/videos/" + asset.id + "." + ext;
+        if (!files.some((file) => file.name === asset.releaseVideoPath)) {
+          files.push({ name: asset.releaseVideoPath, data });
+          mediaCount++;
+          totalMediaBytes += data.byteLength;
+          if (data.byteLength > 10_000_000) oversizedVideos.push(asset.name || asset.id);
+        }
       }
       if (missingVideos.length) {
         showMissingMediaModal(missingVideos);
         return;
       }
 
+      const story = window.FMVDemoBuild.buildStory(release);
+      const indexHtml = window.FMVDemoBuild.customizeHtml(
+        new TextDecoder().decode(files.find((file) => file.name === "index.html").data),
+        story
+      );
+      files.find((file) => file.name === "index.html").data = new TextEncoder().encode(indexHtml);
+      files.push({ name: "data/story.js", data: window.FMVDemoBuild.storyScript(story) });
+
       files.push({
         name: "_headers",
         data:
-          "/assets/videos/*\n  Cache-Control: public, max-age=31536000, immutable\n" +
-          "/assets/posters/*\n  Cache-Control: public, max-age=31536000, immutable\n" +
+          "/assets/videos-versioned/*\n  Cache-Control: public, max-age=31536000, immutable\n" +
+          "/assets/videos/*\n  Cache-Control: public, max-age=0, must-revalidate\n" +
           "/data/*\n  Cache-Control: public, max-age=0, must-revalidate\n" +
           "/index.html\n  Cache-Control: public, max-age=0, must-revalidate\n",
       });
@@ -5760,7 +5981,8 @@
           "Netlify 会自动解压 index.html、css、js、data、assets。\n" +
           "只打包实际被节点引用的视频；未引用视频不会进入 zip。\n" +
           "视频建议 H.264 / AAC，720p，2–4 Mbps；4K 或高码率会明显拖慢首播。\n" +
-          "zip 内已附带 _headers，视频使用长期缓存。\n" +
+          "带内容版本号的视频使用长期缓存。\n" +
+          (oversizedVideos.length ? "超过 10 MB 的视频：" + oversizedVideos.join("、") + "\n" : "") +
           "不要只上传 index.html，也不要双击本地 index.html。\n\n" +
           "项目：" + (P.meta.title || "未命名") + "\n" +
           "视频：" + mediaCount + "\n",
@@ -5773,7 +5995,7 @@
       const mediaMb = (totalMediaBytes / 1024 / 1024).toFixed(1);
       activity.record("info", netlify ? "导出 Netlify 包" : "导出试玩包", "视频 " + mediaCount + " 个");
       toast((netlify ? "Netlify 压缩包已生成：" : "Demo 已导出：") + mb + " MB · 视频 " + mediaMb + " MB" +
-        (totalMediaBytes > 50 * 1024 * 1024 ? "，视频较大，建议压缩后再上传" : ""));
+        (netlify && oversizedVideos.length ? "，" + oversizedVideos.length + " 个视频超过 10 MB" : ""));
     } catch (err) {
       toast("Demo 构建失败：" + (err.message || "需要与 Demo 同站部署"));
     }
@@ -5885,7 +6107,7 @@
       const key = Object.keys(files).find((name) => name.indexOf(prefix) === 0);
       if (key) {
         asset.local = true;
-        asset.fileName = key.split("/").pop();
+        asset.fileName ||= key.split("/").pop();
         delete asset.file;
         pendingMedia.push({ asset, bytes: files[key] });
       } else if (asset.local) {
@@ -5932,28 +6154,52 @@
     });
   }
 
+  function assetFolderTree(assets, closed, renderAsset = assetCard) {
+    const tree = new Map();
+    for (const asset of assets) {
+      const path = String(asset.fileName || "").split(/[\\/]/).slice(0, -1).filter(Boolean);
+      let level = tree;
+      let folder;
+      for (const name of path.length ? path : ["未分组"]) {
+        if (!level.has(name)) level.set(name, { folders: new Map(), assets: [] });
+        folder = level.get(name);
+        level = folder.folders;
+      }
+      folder.assets.push(asset);
+    }
+    function render(level, path) {
+      return [...level].sort(([a], [b]) => a.localeCompare(b, "zh-CN")).map(([name, folder]) => {
+        const key = JSON.stringify([...path, name]);
+        return '<details class="asset-folder" data-asset-folder="' + esc(key) + '"' + (closed.has(key) ? "" : " open") +
+          '><summary>' + esc(name) + '</summary>' +
+          (folder.assets.length ? '<div class="asset-grid">' + folder.assets.map((asset) => (asset.sourceMissing ? '<div title="源文件已移除，保留上次导入的视频">' + renderAsset(asset) + '<small>源文件缺失</small></div>' : renderAsset(asset))).join("") + '</div>' : "") +
+          render(folder.folders, [...path, name]) + '</details>';
+      }).join("");
+    }
+    return render(tree, []);
+  }
+
   function renderAssets() {
     const root = $("#view-assets");
     const q = state.assetQuery.trim().toLowerCase();
+    const closed = new Set([...root.querySelectorAll("details[data-asset-folder]:not([open])")].map((item) => item.dataset.assetFolder));
     const assets = P.assets.filter((a) => {
       if (state.assetType !== "all" && a.type !== state.assetType) return false;
       if (!q) return true;
-      return (a.name + " " + a.id + " " + (a.tags || []).join(" ")).toLowerCase().includes(q);
+      return (a.name + " " + a.id + " " + (a.fileName || "") + " " + (a.tags || []).join(" ")).toLowerCase().includes(q);
     });
     const totalSize = P.assets.filter((a) => a.type === "video").length;
     root.innerHTML =
-      '<div class="view-head"><div><h1>素材库</h1><p>视频、图片、字体、音频、UI 组件都在这里登记。导入的视频只保留本次会话的本地引用。</p></div>' +
+      '<div class="view-head"><div><h1>素材库</h1><p>视频、图片、字体、音频、UI 组件都在这里登记。导入文件夹可保留目录层级。视频保存在当前浏览器。</p></div>' +
       '<div class="head-stat">' + P.assets.length + " 个资产<br>" + totalSize + " 个视频 · 本地路径<br>" +
-      '<button class="btn primary" data-action="import-video" style="margin-top:8px">导入视频</button></div></div>' +
+      '<button class="btn primary" data-action="import-video" style="margin-top:8px">导入视频</button> <button class="btn" data-action="import-video-folder">绑定文件夹</button> <button class="btn" data-action="refresh-video-folder">刷新文件夹</button></div></div>' +
       '<div class="asset-toolbar">' +
       [["all", "全部"], ["video", "视频"], ["image", "图片"], ["font", "字体"], ["audio", "音频"], ["ui", "UI"]]
         .map(([id, label]) => '<button class="filter-chip' + (state.assetType === id ? " is-active" : "") +
           '" data-asset-type="' + id + '">' + label + "</button>").join("") +
       '<input class="asset-search" id="asset-search" placeholder="搜索素材 / 标签" value="' + esc(state.assetQuery) + '">' +
       "</div>" +
-      '<div class="asset-grid">' +
-      (assets.length ? assets.map(assetCard).join("") : '<div class="asset-empty">没有符合条件的素材</div>') +
-      "</div>";
+      (assets.length ? assetFolderTree(assets, closed) : '<div class="asset-empty">没有符合条件的素材</div>');
 
     $$("#view-assets [data-asset]").forEach((card) => {
       card.addEventListener("click", () => {
@@ -6949,6 +7195,8 @@
       else if (act === "export") openExportMenu();
       else if (act === "build") openBuildModal();
       else if (act === "package-netlify") exportDemo("netlify");
+      else if (act === "import-video-folder") bindVideoFolder();
+      else if (act === "refresh-video-folder") bindVideoFolder(true);
       else if (act === "import-video") {
         const input = $("#video-upload");
         if (input) input.click();

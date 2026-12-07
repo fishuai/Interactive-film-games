@@ -168,6 +168,7 @@ export async function loadProject(projectId) {
     const nodeMap = new Map();
     const defaultOptionIndexes = new Map();
     const optionPositions = new Map();
+    const choiceSettings = new Map();
     const optionTreeTitles = new Map();
     for (const node of nodeRows) {
       const interaction = node.INTERACTION_JSON ? JSON.parse(node.INTERACTION_JSON) : {};
@@ -203,6 +204,9 @@ export async function loadProject(projectId) {
       if (node.NODE_TYPE === "choice") {
         defaultOptionIndexes.set(node.NODE_ID, interaction.defaultOptionIndex);
         optionPositions.set(node.NODE_ID, interaction.optionPositions);
+        if (interaction.choiceSettings && typeof interaction.choiceSettings === "object") {
+          choiceSettings.set(node.NODE_ID, interaction.choiceSettings);
+        }
         optionTreeTitles.set(node.NODE_ID, interaction.optionTreeTitles);
         current.choice = {
           prompt: node.PROMPT_TEXT || "",
@@ -212,6 +216,11 @@ export async function loadProject(projectId) {
           ...(interaction.timerTrack ? { timerTrack: interaction.timerTrack } : {}),
           ...(interaction.timerFill ? { timerFill: interaction.timerFill } : {}),
           ...(interaction.sound ? { sound: interaction.sound } : {}),
+          ...(typeof interaction.music === "string" ? { music: interaction.music } : {}),
+          ...(Number.isFinite(interaction.musicVolume) ? { musicVolume: interaction.musicVolume } : {}),
+          ...(Number.isFinite(interaction.zoom) ? { zoom: interaction.zoom } : {}),
+          ...Object.fromEntries(["timerX", "timerY", "timerWidth", "timerHeight", "fadeIn", "fadeOut"]
+            .filter((key) => Number.isFinite(interaction[key])).map((key) => [key, interaction[key]])),
           options: [],
           style: {
             layout: ["bottom", "top", "center", "custom"].includes(node.LAYOUT_MODE) ? node.LAYOUT_MODE : "bottom",
@@ -282,6 +291,8 @@ export async function loadProject(projectId) {
       if (!node.choice) continue;
       const defaultOption = node.choice.options[defaultOptionIndexes.get(node.id)];
       if (defaultOption) node.choice.defaultOptionId = defaultOption.id;
+      const saved = choiceSettings.get(node.id);
+      if (saved) node.choice = { ...node.choice, ...saved, options: Array.isArray(saved.options) ? saved.options : node.choice.options };
     }
 
     return {

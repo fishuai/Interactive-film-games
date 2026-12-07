@@ -279,6 +279,7 @@
     el.pcPause = $("#pc-pause");
     el.pcPlay = $("#pc-play");
     el.pcSkip = $("#pc-skip");
+    el.pcForward = $("#pc-forward");
     el.loadingVeil = $("#loading-veil");
     el.autoplayVeil = $("#autoplay-veil");
     el.toast = $("#toast");
@@ -436,6 +437,7 @@
         onLine(data);
         break;
       case "choice":
+        startInteractionMusic(data);
         onChoice(data);
         break;
       case "interactionSeeking":
@@ -451,6 +453,12 @@
       case "choiceClosed": {
         const backdrop = visibleInteractionVideo();
         if (data.videoHandoff && (!data.resumeVideo || backdrop)) holdStageFrame();
+        if (interactionMusic && data.resumeVideo) {
+          finishInteractionMusic(true);
+        } else if (interactionMusic && data.videoHandoff) {
+          engine.pendingChoiceFade = fadeMilliseconds(interactionMusic.fadeOut, 350);
+          interactionMusic = null;
+        }
         hideChoice();
         if (data.resumeVideo && stageFrameHold) revealAfterVideoFrame(false);
         break;
@@ -482,10 +490,14 @@
         startPlaybackMeasurement("scene", data.preload);
         break;
       case "interactionResume":
+        finishInteractionMusic(true);
         startPlaybackMeasurement("interaction");
         watchPlaybackFrame();
         break;
       case "ready":
+        if (engine.choiceMusicHandoff && !engine.node?.bgm && !(engine.node?.type === "choice" && engine.node.music)) {
+          audio.stop(engine.videoFadeMs);
+        }
         el.stageFallback.hidden = true;
         if (data.mode === "video") {
           watchPlaybackFrame();
@@ -877,24 +889,32 @@
 
   function storySceneGraphFor() {
     const cards = new Map();
-    const visitedExits = new Set();
     const offers = new Map();
+    const visitedExits = new Set();
+    const edges = new Map();
     let branch;
     let current;
+
+    function addEdge(from, to, state) {
+      if (from == null || from === to) return;
+      const key = JSON.stringify([from, to]);
+      if (!edges.has(key) || state === "current") edges.set(key, { from, to, state });
+    }
+
     function addRoute(path, active) {
       let parent;
-      let links = [];
+      let depth = 0;
       let exits = [];
       for (const [index, entry] of path.entries()) {
         const node = story.nodes[entry.id];
         if (!node) break;
         if (node.type !== "scene") {
-          links.push([entry.id, entry.selected ?? null]);
           if (parent && node.type === "choice" && entry.options?.length) {
             if (active && entry.options.length > 1) branch = parent.key;
             for (const option of entry.options) {
-              const key = JSON.stringify([parent.key, entry.id, option.id ?? option.index]);
-              if (!offers.has(key)) offers.set(key, { key, parent: parent.key, depth: parent.depth + 1, order: option.index, label: option.treeTitle || option.text, locked: true });
+              const key = JSON.stringify([parent.key, entry.id, option.index]);
+              if (!offers.has(key)) offers.set(key, { key, parent: parent.key, depth, order: option.index,
+                label: option.treeTitle || option.text, locked: true });
               if (option.index === entry.selected) exits.push({ key, order: option.index });
             }
           } else if (active && parent && ["qte", "branch"].includes(node.type) && new Set(storyNodeTargets(node)).size > 1) {
@@ -904,24 +924,25 @@
         }
         if (active && parent && story.nodes[parent.id].interactions?.some(({ id }) =>
           story.nodes[id] && new Set(storyNodeTargets(story.nodes[id])).size > 1)) branch = parent.key;
-        const signature = JSON.stringify([parent?.key, links, entry.id]);
-        let card = cards.get(signature);
+        let card = cards.get(entry.id);
         if (!card) {
-          card = { key: cards.size, parent: parent?.key, depth: parent ? parent.depth + 1 : 0, order: exits[0]?.order ?? 0, id: entry.id,
+          card = { key: entry.id, parent: parent?.key, depth, order: exits[0]?.order ?? 0, id: entry.id,
             label: node.treeTitle || (node.sceneTitle || "").replace(/^(?:【选项】|【场景】|【互动】)\s*/u, "") || "剧情节点" };
-          cards.set(signature, card);
+          cards.set(entry.id, card);
         }
-        if (active) { card.index = index; current = card.key; }
+        if (active) { card.index = index; card.depth = depth; current = card.key; }
+        addEdge(parent?.key, card.key, active ? "current" : "history");
         for (const exit of exits) visitedExits.add(exit.key);
         parent = card;
-        links = [];
+        depth++;
         exits = [];
       }
     }
     addRoute(engine.state.effectivePath || [], true);
     if (!previewPage) for (const route of storage.getMeta().storyRoutes || []) addRoute(route, false);
-    const nodes = [...cards.values(), ...[...offers.values()].filter((offer) => !visitedExits.has(offer.key))];
-    return { nodes, branch, current };
+    const locked = [...offers.values()].filter((offer) => !visitedExits.has(offer.key));
+    for (const offer of locked) addEdge(offer.parent, offer.key, "locked");
+    return { nodes: [...cards.values(), ...locked], edges: [...edges.values()], branch, current };
   }
 
   let storyTreeTimer;
@@ -945,14 +966,25 @@
   }
 
   function renderStoryTree() {
-    const { nodes, branch, current } = storySceneGraphFor();
+    const { nodes, edges, branch, current } = storySceneGraphFor();
     const byKey = new Map(nodes.map((node) => [node.key, node]));
-    const isUnderBranch = (node) => {
-      for (let at = node; at; at = byKey.get(at.parent)) if (at.key === branch) return true;
-      return false;
-    };
+    const descendants = new Set();
+    if (branch != null) {
+      const byParent = new Map();
+      for (const edge of edges) {
+        if (!byParent.has(edge.from)) byParent.set(edge.from, []);
+        byParent.get(edge.from).push(edge.to);
+      }
+      const pending = [branch];
+      while (pending.length) {
+        const key = pending.pop();
+        if (descendants.has(key)) continue;
+        descendants.add(key);
+        pending.push(...(byParent.get(key) || []));
+      }
+    }
     const cutoff = Math.max(0, (byKey.get(current)?.depth || 0) - 2);
-    const visible = nodes.filter((node) => ui.storyTreeExpanded || (branch != null ? isUnderBranch(node) : node.index != null && node.depth >= cutoff));
+    const visible = nodes.filter((node) => ui.storyTreeExpanded || (branch != null ? descendants.has(node.key) : node.index != null && node.depth >= cutoff));
     const more = !ui.storyTreeExpanded && visible.length < nodes.length
       ? '<button class="story-tree-more" type="button" data-story-expand>显示全部</button>' : "";
     const ending = ui.storyTreeEnding ? '<button class="story-tree-more" type="button" data-story-ending-title>回到标题</button>' : "";
@@ -969,7 +1001,7 @@
       '<div class="story-tree-actions">' + more + ending + "</div></section>";
     el.deadendRoot.before(toggle);
     setStoryTreeVisible(true);
-    layoutStoryTree(visible, branch, current);
+    layoutStoryTree(visible, branch, current, edges);
     storyTreeResize?.disconnect();
     const viewport = el.deadendRoot.querySelector(".story-tree-viewport");
     let width = viewport.clientWidth, height = viewport.clientHeight;
@@ -977,12 +1009,12 @@
       if (!viewport.clientWidth || (width === viewport.clientWidth && height === viewport.clientHeight)) return;
       width = viewport.clientWidth;
       height = viewport.clientHeight;
-      layoutStoryTree(visible, branch, current);
+      layoutStoryTree(visible, branch, current, edges);
     });
     storyTreeResize.observe(viewport);
   }
 
-  function layoutStoryTree(nodes, branch, current) {
+  function layoutStoryTree(nodes, branch, current, edges) {
     const viewport = el.deadendRoot.querySelector(".story-tree-viewport");
     const canvas = viewport.firstElementChild;
     const svg = canvas.firstElementChild;
@@ -992,38 +1024,43 @@
     const columns = new Map();
     const positions = new Map();
     const authored = new Map(nodes.map((node) => [node.key, story.nodes[node.id]?.canvasPosition]));
-    const laneValues = [];
-    for (const y of [...authored.values()].filter(Boolean).map((point) => point.y).sort((a, b) => a - b)) {
-      if (!laneValues.length || y - laneValues.at(-1) > 36) laneValues.push(y);
+    const axisValues = (key, threshold) => {
+      const values = [];
+      for (const value of [...authored.values()].filter(Boolean).map((point) => point[key]).sort((a, b) => a - b)) {
+        if (!values.length || value - values.at(-1) > threshold) values.push(value);
+      }
+      return values;
+    };
+    const authoredColumns = axisValues("x", 48);
+    const authoredRows = axisValues("y", 36);
+    const columnOf = (x) => authoredColumns.findLastIndex((value) => value <= x);
+    const rowOf = (y) => authoredRows.findLastIndex((value) => value <= y) * 78;
+    const estimates = new Map();
+    for (const node of nodes) {
+      const point = authored.get(node.key);
+      const parent = estimates.get(node.parent);
+      estimates.set(node.key, point ? { column: columnOf(point.x), center: rowOf(point.y) } :
+        { column: parent ? parent.column + 1 : node.depth,
+          center: parent ? parent.center + (node.order + (node.locked ? 1 : 0)) * 70 : 0 });
     }
-    const laneOf = (y) => laneValues.findLastIndex((value) => value <= y) * 78;
     nodes.forEach((node, index) => {
       const element = elements[index];
       element.style.width = width + "px";
-      if (!columns.has(node.depth)) columns.set(node.depth, []);
-      columns.get(node.depth).push({ node, element, height: element.offsetHeight });
+      const { column, center } = estimates.get(node.key);
+      if (!columns.has(column)) columns.set(column, []);
+      columns.get(column).push({ node, element, center, height: element.offsetHeight });
     });
+
     let left = padding;
     let minTop = Infinity;
     let maxBottom = -Infinity;
-    for (const [index, [, items]] of [...columns].sort(([a], [b]) => a - b).entries()) {
-      if (index) {
-        const distances = items.map(({ node }) => {
-          const from = authored.get(node.parent), to = authored.get(node.key);
-          return from && to ? to.x - from.x : 0;
-        }).filter((delta) => delta > 0).sort((a, b) => a - b);
-        const typical = distances[Math.floor(distances.length / 2)] || 0;
-        left += width + 20 + Math.min(44, Math.max(0, (typical - 236) * .06));
+    let previousColumn;
+    for (const [column, items] of [...columns].sort(([a], [b]) => a - b)) {
+      if (previousColumn != null) {
+        const distance = authoredColumns[column] - authoredColumns[previousColumn];
+        left += width + 20 + (Number.isFinite(distance) ? Math.min(38, Math.max(0, (distance - 220) * .06)) : 0);
       }
-      for (const item of items) {
-        const point = authored.get(item.node.key);
-        const parent = positions.get(item.node.parent);
-        const siblings = items.filter(({ node }) => node.parent === item.node.parent);
-        const anchor = siblings.find(({ node }) => !node.locked);
-        const anchorPoint = authored.get(anchor?.node.key);
-        const fallback = anchorPoint ? laneOf(anchorPoint.y) : parent ? parent.y + parent.h / 2 : 0;
-        item.center = point ? laneOf(point.y) : fallback + (item.node.order - (anchor?.node.order ?? 0)) * 70;
-      }
+      previousColumn = column;
       items.sort((a, b) => a.center - b.center || a.node.order - b.node.order);
       let nextTop = -Infinity;
       for (const { node, element, height: h, center } of items) {
@@ -1045,14 +1082,16 @@
     canvas.style.height = height + "px";
     svg.setAttribute("width", graphWidth);
     svg.setAttribute("height", height);
-    svg.innerHTML = nodes.map((node) => {
-      const from = positions.get(node.parent);
-      const to = positions.get(node.key);
+    svg.innerHTML = edges.map((edge) => {
+      const from = positions.get(edge.from);
+      const to = positions.get(edge.to);
       if (!from || !to) return "";
-      const x = from.x + width, y = from.y + from.h / 2, endY = to.y + to.h / 2;
-      const mid = (x + to.x) / 2;
-      const state = node.locked ? " is-locked" : node.index == null ? " is-history" : "";
-      return '<path class="story-edge' + state + '" d="M ' + x + " " + y + " C " + mid + " " + y + ", " + mid + " " + endY + ", " + to.x + " " + endY + '"></path>';
+      const forward = to.x >= from.x;
+      const x = from.x + (forward ? width : 0), y = from.y + from.h / 2;
+      const endX = to.x + (forward && to.x !== from.x ? 0 : width), endY = to.y + to.h / 2;
+      const mid = from.x === to.x ? x + 10 : (x + endX) / 2;
+      const state = edge.state === "current" ? "" : " is-" + edge.state;
+      return '<path class="story-edge' + state + '" d="M ' + x + " " + y + " C " + mid + " " + y + ", " + mid + " " + endY + ", " + endX + " " + endY + '"></path>';
     }).join("");
     const focus = positions.get(current);
     const fork = positions.get(branch);
@@ -1063,8 +1102,8 @@
       y = height <= h ? (h - height) / 2 : Math.min(0, Math.max(h - height, nextY));
       canvas.style.transform = "translate(" + x + "px," + y + "px)";
     }
-    const fitsFork = focus && fork && focus.x + width - fork.x + padding * 2 <= viewport.clientWidth;
-    move(fitsFork ? padding - fork.x : viewport.clientWidth - (focus?.x ?? 0) - width - padding,
+    const fitsFork = focus && fork && Math.abs(focus.x - fork.x) + width + padding * 2 <= viewport.clientWidth;
+    move(fitsFork ? padding - Math.min(fork.x, focus.x) : viewport.clientWidth - (focus?.x ?? 0) - width - padding,
       viewport.clientHeight / 2 - (focus ? focus.y + focus.h / 2 : height / 2));
     let drag = null;
     let suppressClick = false;
@@ -1308,6 +1347,31 @@
   }
 
   let choiceBackdrop = null;
+  let choiceStill = null;
+  let cacheButton;
+
+  let interactionMusic = null;
+  function fadeMilliseconds(seconds, fallback) {
+    return Number.isFinite(Number(seconds)) && seconds != null ? Math.max(0, Math.min(10000, Number(seconds) * 1000)) : fallback;
+  }
+  function startInteractionMusic(config) {
+    if (!/^data:audio\/[a-z0-9.+-]+;base64,/i.test(config?.music || "")) return;
+    interactionMusic = config;
+    audio.play(config.music, { fade: fadeMilliseconds(config.fadeIn, 500), volume: Math.max(0, Math.min(100, Number(config.musicVolume ?? 70))) / 100 });
+  }
+
+  function finishInteractionMusic(resumeScene = false) {
+    if (!interactionMusic) return;
+    const fade = fadeMilliseconds(interactionMusic.fadeOut, 350);
+    interactionMusic = null;
+    if (resumeScene && engine.mode === "video") {
+      engine.videoFadeMs = fade;
+      engine.videoFadeStarted = performance.now();
+      engine.setVolume();
+    }
+    if (currentScreen === "game" && engine?.bgm) audio.play(engine.bgm, { fade });
+    else audio.stop(fade);
+  }
 
   function syncChoiceBackdrop() {
     const clip = choiceBackdrop;
@@ -1372,6 +1436,53 @@
     el.stage.insertBefore(video, el.stage.querySelector(".stage-vignette"));
   }
 
+  function choiceSourceScene() {
+    const path = engine.state.effectivePath || [];
+    const previous = path.slice(0, -1).reverse().map(({ id }) => story.nodes[id])
+      .find((node) => node?.type === "scene" && node.video);
+    if (previous) return previous;
+    const pending = [engine.state.nodeId];
+    const seen = new Set(pending);
+    while (pending.length) {
+      const target = pending.shift();
+      for (const [id, node] of Object.entries(story.nodes)) {
+        if (seen.has(id) || !storyNodeTargets(node).includes(target)) continue;
+        if (node.type === "scene" && node.video) return node;
+        seen.add(id);
+        pending.push(id);
+      }
+    }
+    return null;
+  }
+
+  async function prepareChoiceStill(finalZoom) {
+    const source = choiceSourceScene();
+    if (!source) return;
+    const controller = new AbortController();
+    const still = { controller, zoom: Math.max(1, Math.min(2, Number(finalZoom || 112) / 100)) };
+    choiceStill = still;
+    const video = document.createElement("video");
+    video.preload = "auto";
+    video.muted = true;
+    video.playsInline = true;
+    const target = Math.max(Number(source.start) || 0, (Number(source.duration) || 0) - 0.045);
+    try {
+      const ready = await window.FMVDemoBuild.prepareVideoFrame(video, source.video, target, controller.signal);
+      if (!ready || choiceStill !== still || !video.videoWidth) return;
+      const canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.className = "stage-frame-hold" + (source.portrait ? " is-portrait" : "");
+      canvas.setAttribute("aria-hidden", "true");
+      canvas.getContext("2d").drawImage(video, 0, 0);
+      el.stage.insertBefore(canvas, el.stage.querySelector(".stage-vignette"));
+      still.canvas = canvas;
+    } finally {
+      video.removeAttribute("src");
+      video.load();
+    }
+  }
+
   function onChoice(data) {
     hideSubtitle();
     hidePlayerControls();
@@ -1382,11 +1493,13 @@
     el.choicePrompt.textContent = (data.prompt || "").trim();
     el.choicePrompt.hidden = !el.choicePrompt.textContent;
     el.choiceList.innerHTML = "";
+    el.choiceLayer.querySelector(".choice-panel").append(el.choiceTimer);
     const options = data.options || [];
     const positioned = options.some((option) => option.position);
     el.choiceLayer.classList.toggle("has-positioned-options", positioned);
     el.choiceList.classList.toggle("is-positioned", positioned);
-    if (!previewPage && engine?.node?.type === "choice") showChoiceBackdrop(data.timerEnabled ? data.timeout : 0);
+    const needsTail = !previewPage && engine?.node?.type === "choice" && data.timerEnabled;
+    if (!previewPage && engine?.node?.type === "choice" && !needsTail) showChoiceBackdrop(0);
     if (positioned) el.choiceLayer.appendChild(el.choiceList);
     else el.choiceTimer.parentElement.insertBefore(el.choiceList, el.choiceTimer);
     options.forEach((option, index) => {
@@ -1418,6 +1531,17 @@
     });
 
     const track = el.timerFill.parentElement;
+    const customTimer = [data.timerX, data.timerY, data.timerWidth, data.timerHeight].some(Number.isFinite);
+    el.choiceTimer.classList.toggle("is-custom", customTimer);
+    if (!customTimer) for (const key of ["left", "top", "width", "height"]) el.choiceTimer.style[key] = "";
+    if (customTimer) {
+      const percent = (value, fallback, min, max) => Math.max(min, Math.min(max, Number.isFinite(value) ? value : fallback)) + "%";
+      el.choiceLayer.append(el.choiceTimer);
+      el.choiceTimer.style.left = percent(data.timerX, 50, 0, 100);
+      el.choiceTimer.style.top = percent(data.timerY, 86, 0, 100);
+      el.choiceTimer.style.width = percent(data.timerWidth, 70, 10, 100);
+      el.choiceTimer.style.height = percent(data.timerHeight, 1.2, .4, 8);
+    }
     track.style.backgroundImage = data.timerTrack ? 'url("' + data.timerTrack + '")' : "";
     el.timerFill.style.backgroundImage = data.timerFill ? 'url("' + data.timerFill + '")' : "";
     const timed = Boolean(data.timerEnabled);
@@ -1426,7 +1550,17 @@
     if (timed) {
       el.timerFill.style.clipPath = "inset(0)";
       el.timerNum.textContent = String(Math.ceil(data.timeout));
-      if (!previewPage && engine?.choiceOpen) startChoiceTimer(data.timeout);
+      if (!previewPage && engine?.choiceOpen) {
+        if (needsTail) {
+          const entry = engine.state.effectivePath?.at(-1);
+          const choiceNode = engine.node;
+          prepareChoiceStill(data.zoom).catch(() => {}).then(() => {
+            if (engine.choiceOpen && engine.node === choiceNode && engine.state.effectivePath?.at(-1) === entry) {
+              startChoiceTimer(data.timeout);
+            }
+          });
+        } else startChoiceTimer(data.timeout);
+      }
     }
 
     scheduleAutosave();
@@ -1444,6 +1578,7 @@
       if (!engine.paused && !modalStack.length && !document.hidden) left = Math.max(0, left - (now - last));
       last = now;
       const clip = choiceBackdrop;
+      if (choiceStill?.canvas) choiceStill.canvas.style.transform = "scale(" + (1 + (choiceStill.zoom - 1) * (total ? 1 - left / total : 1)) + ")";
       if (clip?.ready && clip.scrub && total && !clip.video.seeking && !engine.paused && !modalStack.length && !document.hidden) {
         const target = clip.start + (clip.end - clip.start) * (1 - left / total);
         if (target - clip.video.currentTime >= 0.04) clip.video.currentTime = target;
@@ -1807,6 +1942,7 @@
 
   function onQte(config, railClock) {
     hideChoice();
+    startInteractionMusic(config);
     if (config.gesture === "paint") {
       onPaintQte(config);
       return;
@@ -2018,6 +2154,10 @@
   }
 
   function hideChoice() {
+    choiceStill?.controller.abort();
+    choiceStill?.canvas?.remove();
+    choiceStill = null;
+    finishInteractionMusic();
     disposeChargeReward?.();
     disposeChargeReward = null;
     disposePaintQte?.();
@@ -2189,8 +2329,9 @@
     if (!el.playerControls) return;
     const paused = Boolean(engine && engine.paused);
     const skip = Boolean(engine && engine.skip);
-    if (el.pcPause) el.pcPause.disabled = paused;
-    if (el.pcPlay) el.pcPlay.disabled = !paused;
+    el.pcPause.hidden = paused;
+    el.pcPlay.hidden = !paused;
+    el.pcForward.hidden = !engine?.canFastForward();
     if (el.pcSkip) {
       el.pcSkip.classList.toggle("is-active", skip);
       el.pcSkip.setAttribute("aria-pressed", skip ? "true" : "false");
@@ -2633,6 +2774,14 @@
   // =============================================================== settings
 
   function openSettings() {
+    if (currentScreen === "menu") {
+      return openModal({
+        title: "设置",
+        sub: "完整视频保存在当前浏览器。缓存无固定有效期，但清理网站数据或设备存储不足时可能被删除。",
+        body: '<div data-video-cache-settings></div>',
+        onMount(body) { body.querySelector("[data-video-cache-settings]").append(cacheButton); },
+      });
+    }
     if (pauseGameForModal()) ui.resumeAfterModal = true;
     const modal = openModal({
       kicker: "SETTINGS",
@@ -3265,7 +3414,70 @@
 
   // ================================================================ binding
 
+  async function downloadStoryVideos(button, restoreOnly = false) {
+    if (button.disabled) return;
+    if (!("caches" in window)) {
+      if (restoreOnly) return;
+      toast("当前浏览器无法保存完整视频，请使用 HTTPS 或本机地址");
+      return;
+    }
+    button.disabled = true;
+    const clips = new Map();
+    const add = (owner, key) => {
+      const source = owner?.[key];
+      if (!source || source.startsWith("blob:")) return;
+      const url = new URL(source, document.baseURI);
+      if (url.origin !== location.origin || !/^https?:$/.test(url.protocol)) return;
+      const targets = clips.get(url.href) || [];
+      targets.push({ owner, key });
+      clips.set(url.href, targets);
+    };
+    for (const node of Object.values(story.nodes)) {
+      add(node, "video");
+      add(node.qte?.paint, "background");
+    }
+    const created = new Map();
+    try {
+      if (restoreOnly && localStorage.getItem("fmv-full-videos:" + story.id) !== JSON.stringify([...clips.keys()])) {
+        button.disabled = false;
+        return;
+      }
+      const cache = await caches.open("fmv-full-videos:" + story.id);
+      let count = 0;
+      for (const url of clips.keys()) {
+        let response = await cache.match(url);
+        if (!restoreOnly && (!response || !new URL(url).pathname.includes("/assets/videos-versioned/"))) {
+          const fresh = await fetch(url).catch(() => null);
+          if (fresh?.status === 200 && /^video\//i.test(fresh.headers.get("Content-Type") || "")) {
+            await cache.put(url, fresh);
+            response = await cache.match(url);
+          }
+        }
+        if (!response || response.status !== 200) throw new Error("未取得完整视频：" + new URL(url).pathname.split("/").at(-1));
+        const blob = await response.blob();
+        if (!blob.size) throw new Error("视频文件为空");
+        created.set(url, URL.createObjectURL(blob));
+        button.textContent = "缓存视频 " + (++count) + " / " + clips.size;
+      }
+      for (const [url, targets] of clips) for (const { owner, key } of targets) owner[key] = created.get(url);
+      button.textContent = "视频已缓存";
+      try { localStorage.setItem("fmv-full-videos:" + story.id, JSON.stringify([...clips.keys()])); } catch (_) {}
+      if (!restoreOnly) toast("本次播放将直接读取已缓存的视频");
+    } catch (error) {
+      for (const url of created.values()) URL.revokeObjectURL(url);
+      button.disabled = false;
+      button.textContent = "完整缓存视频";
+      if (!restoreOnly) toast("视频缓存未完成：" + error.message);
+    }
+  }
+
   function bindGeneralEvents() {
+    cacheButton = document.createElement("button");
+    cacheButton.type = "button";
+    cacheButton.className = "ghost-btn";
+    cacheButton.textContent = "完整缓存视频";
+    cacheButton.addEventListener("click", () => downloadStoryVideos(cacheButton));
+    if (!previewPage && !playtestNode) downloadStoryVideos(cacheButton, true);
     document.addEventListener("click", (e) => {
       const actionEl = e.target.closest("[data-action]");
       if (actionEl && !actionEl.disabled) {
@@ -3307,6 +3519,12 @@
       el.pcPause.addEventListener("click", pauseFromControls);
       el.pcPlay.addEventListener("click", resumeFromControls);
       el.pcSkip.addEventListener("click", skipFromControls);
+      el.pcForward.addEventListener("click", () => {
+        if (engine?.fastForward()) {
+          showPlayerControls(!engine.paused);
+          sfx.click();
+        }
+      });
       el.playerControls.addEventListener("click", (e) => e.stopPropagation());
       el.playerControls.addEventListener("pointerenter", () => {
         clearTimeout(ui.controlsTimer);
