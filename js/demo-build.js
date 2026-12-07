@@ -436,6 +436,7 @@
       version: meta.version || "0.1.0",
       start,
       ...(settings.wallet ? { wallet: settings.wallet } : {}),
+      ...(settings.gameplayDemo ? { gameplayDemo: settings.gameplayDemo } : {}),
       ...(settings.journalAppearance ? { journalAppearance: settings.journalAppearance } : {}),
       ...(Object.keys(buttonLayout).length ? { buttonLayout } : {}),
       menu: {
@@ -928,6 +929,194 @@
     };
   }
 
+  function gameplayChargeConfig(input = {}) {
+    const limit = (key, fallback, min, max) => Math.max(min, Math.min(max,
+      Number.isFinite(Number(input[key] ?? fallback)) ? Number(input[key] ?? fallback) : fallback));
+    const low = limit("low", 35, 1, 98);
+    return { curve: ["linear", "ease-in", "ease-out"].includes(input.curve) ? input.curve : "linear",
+      speed: limit("speed", 25, 0, 300), acceleration: limit("acceleration", 25, 0, 300),
+      low, high: limit("high", 72, low + 1, 99),
+      secondEnabled: input.secondEnabled === true || input.secondEnabled === "on",
+      secondSpeed: limit("secondSpeed", 45, 0, 300),
+      secondAcceleration: limit("secondAcceleration", 40, 0, 300),
+      secondLow: limit("secondLow", 35, 1, 98),
+      secondHigh: limit("secondHigh", 72, limit("secondLow", 35, 1, 98) + 1, 99),
+      vertical: Boolean(input.vertical), reverse: Boolean(input.reverse),
+      meterX: limit("meterX", 50, 0, 100), meterY: limit("meterY", 42, 0, 100),
+      meterWidth: limit("meterWidth", 72, 5, 100), meterHeight: limit("meterHeight", 16, 4, 80),
+      buttonX: limit("buttonX", 50, 0, 100), buttonY: limit("buttonY", 68, 0, 100),
+      buttonSize: limit("buttonSize", 76, 24, 200),
+      trackColor: /^#[0-9a-f]{6}$/i.test(input.trackColor) ? input.trackColor : "#64748b",
+      buttonColor: /^#[0-9a-f]{6}$/i.test(input.buttonColor) ? input.buttonColor : "#20364f",
+      needleColor: /^#[0-9a-f]{6}$/i.test(input.needleColor) ? input.needleColor : "#ffffff",
+      lowColor: /^#[0-9a-f]{6}$/i.test(input.lowColor) ? input.lowColor : "#dcb149",
+      passColor: /^#[0-9a-f]{6}$/i.test(input.passColor) ? input.passColor : "#56bd78",
+      highColor: /^#[0-9a-f]{6}$/i.test(input.highColor) ? input.highColor : "#dd6457" };
+  }
+
+  function mountGameplayCharge(container, readConfig, edit = {}) {
+    container.innerHTML = '<div role="meter" aria-label="蓄力" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" ' +
+      'style="height:16px;border:1px solid #64748b;border-radius:12px;position:relative;overflow:hidden;width:min(80%,380px)">' +
+      '<span style="position:absolute;inset:0"></span><b style="position:absolute;inset:0"></b><i style="position:absolute;inset:0 auto 0 0;width:3px;background:#fff"></i></div>' +
+      '<button type="button" aria-label="按住蓄力，松手判定" style="touch-action:none;user-select:none;width:76px;height:76px;' +
+      'border:2px solid #c5d8e4;border-radius:50%;background:#20364f;color:#fff;font:inherit">按住</button>';
+    Object.assign(container.style, { position: "relative", width: "min(100%, 390px)", aspectRatio: "9 / 16",
+      margin: "auto", overflow: "hidden", containerType: "inline-size" });
+    const [meter, button] = container.children;
+    const [bar, fill, cursor] = meter.children;
+    let hold;
+    let frame;
+    const place = (element, x, y) => Object.assign(element.style, {
+      position: "absolute", left: x + "%", top: y + "%", transform: "translate(-50%, -50%)",
+    });
+    function paint(config, progress) {
+      const scaled = (number) => "calc(" + number + " * 100cqw / 390)";
+      place(meter, config.meterX, config.meterY);
+      meter.style.width = config.vertical ? scaled(config.meterHeight) : config.meterWidth + "%";
+      meter.style.height = config.vertical ? config.meterWidth + "%" : scaled(config.meterHeight);
+      meter.style.borderColor = config.trackColor;
+      place(button, config.buttonX, config.buttonY);
+      button.style.width = button.style.height = scaled(config.buttonSize);
+      button.style.background = config.buttonColor;
+      cursor.style.background = config.needleColor;
+      const direction = config.vertical ? (config.reverse ? "to bottom" : "to top") : "to right";
+      bar.style.background = "linear-gradient(" + direction + "," + config.lowColor + " " + config.low + "%," + config.passColor + " " + config.low +
+        "% " + config.high + "%," + config.highColor + " " + config.high + "%)";
+      bar.style.filter = "brightness(.48)";
+      const position = config.reverse ? 100 - progress : progress;
+      fill.style.background = bar.style.background;
+      fill.style.clipPath = config.vertical ? "inset(" + (100 - position) + "% 0 0 0)" : "inset(0 " + (100 - position) + "% 0 0)";
+      Object.assign(cursor.style, config.vertical ? {
+        inset: "auto 0 min(calc(100% - 3px), " + position + "%) 0", width: "100%", height: "3px",
+      } : { inset: "0 auto 0 min(calc(100% - 3px), " + position + "%)", width: "3px", height: "auto" });
+      meter.setAttribute("aria-valuenow", String(Math.round(progress)));
+    }
+    const update = () => { if (!hold) paint(gameplayChargeConfig(readConfig()), 0); };
+    function tick(now) {
+      if (!button.isConnected || !hold) return;
+      const state = edit.runtime.update(now);
+      paint(gameplayChargeConfig(readConfig(state.stageIndex)), state.progress);
+      if (state.held) frame = requestAnimationFrame(tick);
+      else button.textContent = "按住";
+    }
+    function begin(id) {
+      if (hold) return;
+      hold = { id };
+      edit.runtime.input("press", performance.now());
+      button.textContent = "松手";
+      frame = requestAnimationFrame(tick);
+    }
+    function end(id, cancelled = false) {
+      if (hold?.id !== id) return;
+      cancelAnimationFrame(frame);
+      const state = edit.runtime.input(cancelled ? "cancel" : "release", performance.now());
+      hold = null;
+      paint(gameplayChargeConfig(readConfig(state.stageIndex)), state.progress);
+      button.textContent = "按住";
+    }
+    let drag;
+    for (const [element, key] of [[meter, "meter"], [button, "button"]]) {
+      element.style.touchAction = "none";
+      element.addEventListener("pointerdown", (event) => {
+        if (!edit.active?.() || !event.isPrimary || event.button !== 0) return;
+        event.stopImmediatePropagation();
+        const config = gameplayChargeConfig(readConfig());
+        const rect = container.getBoundingClientRect();
+        drag = { id: event.pointerId, key, rect, x: config[key + "X"], y: config[key + "Y"],
+          startX: event.clientX, startY: event.clientY };
+        element.setPointerCapture(event.pointerId);
+        edit.select(key);
+      }, true);
+      element.addEventListener("pointermove", (event) => {
+        if (drag?.id !== event.pointerId) return;
+        edit.move(drag.key, drag.x + (event.clientX - drag.startX) * 100 / drag.rect.width,
+          drag.y + (event.clientY - drag.startY) * 100 / drag.rect.height);
+        update();
+      });
+      element.addEventListener("lostpointercapture", () => { drag = null; });
+    }
+    button.onpointerdown = (event) => {
+      if (!event.isPrimary || event.button !== 0) return;
+      button.setPointerCapture(event.pointerId);
+      begin(event.pointerId);
+    };
+    button.onpointerup = (event) => end(event.pointerId);
+    button.onpointercancel = button.onlostpointercapture = (event) => end(event.pointerId, true);
+    button.onkeydown = (event) => {
+      if (![" ", "Enter"].includes(event.key)) return;
+      event.preventDefault();
+      if (!event.repeat) begin("key");
+    };
+    button.onkeyup = (event) => {
+      if (![" ", "Enter"].includes(event.key)) return;
+      event.preventDefault();
+      end("key");
+    };
+    button.onblur = () => { if (hold?.id === "key") end("key", true); };
+    update();
+    update.clearInput = () => {
+      cancelAnimationFrame(frame);
+      hold = null;
+      button.textContent = "按住";
+    };
+    return update;
+  }
+
+  function gameplaySamples(settings = {}) {
+    const saved = Array.isArray(settings.samples) ? settings.samples.filter((sample) =>
+      typeof sample?.id === "string" && typeof sample.name === "string" && sample.config?.version === 2) : [];
+    if (saved.length || settings.v2?.version !== 2) return JSON.parse(JSON.stringify(saved));
+    return [{ id: "existing-charge", name: "已有蓄力样例", config: JSON.parse(JSON.stringify(settings.v2)) }];
+  }
+
+  function storeGameplaySample(settings, sample) {
+    const samples = gameplaySamples(settings);
+    const copy = JSON.parse(JSON.stringify(sample));
+    const index = samples.findIndex(({ id }) => id === copy.id);
+    if (index === -1) samples.push(copy);
+    else samples[index] = copy;
+    return { ...settings, activeSampleId: copy.id, samples };
+  }
+
+  function mountSingleCharge(stage, readConfig, layout = {}) {
+    const api = globalThis.FMVGameplayCharge;
+    let config = readConfig();
+    let run = api.createRun(config, performance.now(), layout.sampleId);
+    const redraw = (stageIndex = layout.stageIndex?.() || 0) => api.viewOf(config, stageIndex);
+    const notify = (state) => {
+      if (state.result) {
+        const result = state.result;
+        outcome.textContent = result.reason === "cancelled" ? "操作中止" :
+          ({ low: "未达到", pass: "刚好", high: "超过" }[result.grade] + " · " + result.progress.toFixed(1) + "%");
+      }
+      return state;
+    };
+    const runtime = {
+      update: (time) => notify(run.update(time)),
+      input(type, time) {
+        if (type === "press") {
+          config = readConfig();
+          run = api.createRun(config, time, layout.sampleId);
+          outcome.textContent = "";
+        }
+        return notify(run.input(type, time));
+      },
+    };
+    const wrapper = stage.ownerDocument.createElement("div");
+    const outcome = stage.ownerDocument.createElement("output");
+    outcome.className = "gameplay-charge-result";
+    outcome.setAttribute("aria-live", "polite");
+    stage.replaceChildren(wrapper, outcome);
+    const repaint = mountGameplayCharge(wrapper, redraw, { ...layout, runtime });
+    return { repaint, reset() {
+      repaint.clearInput();
+      config = readConfig();
+      run = api.createRun(config, performance.now(), layout.sampleId);
+      outcome.textContent = "";
+      repaint();
+    }, data: () => run.data() };
+  }
+
   function chargeOutcome(model, heldSeconds) {
     return heldSeconds < model.yellow ? "low" : heldSeconds < model.red ? "pass" : "high";
   }
@@ -1290,6 +1479,9 @@
     chargeMeter,
     prepareVideoFrame,
     chargeTailBackgroundEnabled: false,
+    gameplaySamples,
+    storeGameplaySample,
+    mountSingleCharge,
     chargeOutcome,
     chargeLayers,
     paintChargeAppearance,

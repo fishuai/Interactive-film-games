@@ -85,6 +85,19 @@
 
   document.addEventListener("DOMContentLoaded", init);
 
+  const EDITOR_FONT_SCALE_KEY = "fmv.editor.font-scale";
+
+  function editorFontScale() {
+    try {
+      const value = Number(localStorage.getItem(EDITOR_FONT_SCALE_KEY) || 100);
+      return Number.isFinite(value) ? Math.max(85, Math.min(150, value)) : 100;
+    } catch (_) { return 100; }
+  }
+
+  function applyEditorFontScale(percent) {
+    document.documentElement.style.setProperty("--editor-font-scale", percent / 100);
+  }
+
   const EDITOR_BACKGROUND_KEY = "fmv.editor.background";
 
   function editorBackground() {
@@ -101,6 +114,7 @@
 
   async function init() {
     applyEditorBackground(editorBackground());
+    applyEditorFontScale(editorFontScale());
     let loaded = null;
     let fromDatabase = false;
     try {
@@ -141,6 +155,9 @@
     $("#project-title").textContent = P.meta.title;
     document.title = P.meta.title + " · 影游编辑器";
     bindGlobal();
+    getMediaBlob("video-directory:" + P.meta.id).then((directory) => {
+      if (directory?.kind === "directory" && !boundVideoFolder) watchVideoFolder(directory);
+    });
     switchView("story", true);
     if (cached) setSaveStatus(fromDatabase ? "已从 Oracle 加载" : "已保存到本地", false);
     requestAnimationFrame(() => {
@@ -1136,7 +1153,7 @@
         .map(
           ([id, label]) =>
             '<button class="cat-item' + (state.assetType === id ? " is-active" : "") +
-            '" data-asset-type="' + id + '"><span style="font-family:var(--ui);font-size:11px">' + label + "</span><span>" +
+            '" data-asset-type="' + id + '"><span style="font-family:var(--ui);font-size: calc(11px * var(--editor-font-scale, 1))">' + label + "</span><span>" +
             (counts[id] || 0) + "</span></button>"
         )
         .join("") +
@@ -1151,9 +1168,9 @@
     sidebar.innerHTML =
       '<div class="side-head"><div><h2>打包</h2><span class="sub">Netlify 静态站</span></div></div>' +
       '<div class="cat-list">' +
-      '<button class="cat-item is-active"><span style="font-family:var(--ui);font-size:11px">打包概览</span><span>' + issues.length + "</span></button>" +
-      '<button class="cat-item"><span style="font-family:var(--ui);font-size:11px">目标</span><span>Netlify</span></button>' +
-      '<button class="cat-item"><span style="font-family:var(--ui);font-size:11px">历史</span><span>' + state.builds.length + "</span></button>" +
+      '<button class="cat-item is-active"><span style="font-family:var(--ui);font-size: calc(11px * var(--editor-font-scale, 1))">打包概览</span><span>' + issues.length + "</span></button>" +
+      '<button class="cat-item"><span style="font-family:var(--ui);font-size: calc(11px * var(--editor-font-scale, 1))">目标</span><span>Netlify</span></button>' +
+      '<button class="cat-item"><span style="font-family:var(--ui);font-size: calc(11px * var(--editor-font-scale, 1))">历史</span><span>' + state.builds.length + "</span></button>" +
       "</div>" +
       '<div class="side-note"><b>拖拽发布</b><br>点击“打包”会在本地生成 zip，可直接拖到 https://app.netlify.com/drop。</div>' +
       '<div class="side-stats"><div><span>版本</span><b>0.1.0</b></div><div><span>节点</span><b>' + P.nodes.length +
@@ -5062,7 +5079,10 @@
       body:
         '<div class="settings-block"><div class="section-head"><h3>编辑器外观</h3></div>' +
         '<div class="field"><label for="editor-background">背景颜色</label><input id="editor-background" type="color" value="' +
-        editorBackground() + '"></div></div>' +
+        editorBackground() + '"></div>' +
+        '<label for="editor-font-scale">界面字号</label><input id="editor-font-scale" type="range" min="85" max="150" step="5" value="' +
+        editorFontScale() + '"> <output id="editor-font-value" for="editor-font-scale">' + editorFontScale() +
+        '%</output> <button class="mini-btn" id="editor-font-default" type="button">恢复默认</button></div>' +
         '<div class="settings-block"><div class="section-head"><h3>基本信息</h3></div>' +
         '<div class="field"><label>项目标题</label><input class="input" data-project-field="title" value="' + esc(P.meta.title) + '"></div>' +
         '<div class="field"><label>副标题</label><input class="input" data-project-field="subtitle" value="' + esc(P.meta.subtitle || "") + '"></div>' +
@@ -5087,6 +5107,18 @@
         '<p class="setting-hint">新建空白会覆盖当前本地工程。</p></div>',
     });
     bindProjectSettings();
+    const fontScale = $("#editor-font-scale");
+    function updateFontScale() {
+      const value = Number(fontScale.value);
+      applyEditorFontScale(value);
+      $("#editor-font-value").textContent = value + "%";
+      try { localStorage.setItem(EDITOR_FONT_SCALE_KEY, String(value)); } catch (_) {}
+    }
+    fontScale.addEventListener("input", updateFontScale);
+    $("#editor-font-default").onclick = () => {
+      fontScale.value = "100";
+      updateFontScale();
+    };
     $("#editor-background").addEventListener("input", (event) => {
       const color = event.target.value;
       applyEditorBackground(color);
@@ -5215,7 +5247,7 @@
       sub: "当前工程会被覆盖；建议先确认已经不需要。",
       narrow: true,
       body:
-        '<p class="confirm-body" style="font-size:11px;line-height:1.8;color:var(--muted)">' +
+        '<p class="confirm-body" style="font-size: calc(11px * var(--editor-font-scale, 1));line-height:1.8;color:var(--muted)">' +
         "会清空节点、章节、素材记录和结局，只保留一个空章节。" +
         "</p>",
       footer:
@@ -5534,7 +5566,7 @@
       kicker: "DELETE NODE",
       title: "删除节点？",
       sub: "原型中会同时移除指向它的连接。真实版本还会检查存档兼容。",
-      body: '<p style="font-size:11px;line-height:1.8;color:var(--muted)">节点：<b style="color:var(--text)">' +
+      body: '<p style="font-size: calc(11px * var(--editor-font-scale, 1));line-height:1.8;color:var(--muted)">节点：<b style="color:var(--text)">' +
         esc(node.code || node.id) + " · " + esc(node.id) + "</b><br>删除后，引用它的选项和下一节点会变成空值。</p>",
       footer: '<button class="ghost-btn" data-modal-close>取消</button><button class="build-btn" id="confirm-delete" style="flex:0 0 auto">删除</button>',
     });
@@ -5666,6 +5698,55 @@
   }
 
   let folderRefreshing = false;
+  let boundVideoFolder;
+  let folderScanTimer;
+
+  function watchVideoFolder(directory) {
+    boundVideoFolder = directory;
+    clearTimeout(folderScanTimer);
+    const check = async () => {
+      if (boundVideoFolder !== directory) return;
+      try {
+        if (!document.hidden && !folderRefreshing && await directory.queryPermission({ mode: "read" }) === "granted") {
+          await scanVideoFolder(directory, true);
+        }
+      } catch (_) {
+        // A busy or disconnected drive is retried on the next scan.
+      } finally {
+        if (boundVideoFolder === directory) folderScanTimer = setTimeout(check, 2000);
+      }
+    };
+    folderScanTimer = setTimeout(check, 2000);
+  }
+
+  async function scanVideoFolder(directory, quiet = false) {
+    const entries = [];
+    async function scan(folder, relativePath) {
+      for await (const [name, item] of folder.entries()) {
+        const path = relativePath + "/" + name;
+        if (item.kind === "directory") await scan(item, path);
+        else {
+          const file = await item.getFile();
+          if (isVideoFile(file)) entries.push({ file, path });
+        }
+      }
+    }
+    await scan(directory, directory.name);
+    await refreshVideoFolder(directory.name, entries, quiet);
+  }
+
+  async function sameVideoBytes(old, file) {
+    if (old?.size !== file.size) return false;
+    const chunk = 1024 * 1024;
+    for (let start = 0; start < file.size; start += chunk) {
+      const [before, after] = await Promise.all([
+        old.slice(start, start + chunk).arrayBuffer(), file.slice(start, start + chunk).arrayBuffer(),
+      ]);
+      const next = new Uint8Array(after);
+      if (new Uint8Array(before).some((value, index) => value !== next[index])) return false;
+    }
+    return true;
+  }
 
   function isVideoFile(file) {
     return file.type?.startsWith("video/") || /\.(mp4|mov|webm|m4v|avi|mkv)$/i.test(file.name);
@@ -5683,31 +5764,21 @@
       if (directory?.kind !== "directory") directory = await window.showDirectoryPicker({ mode: "read" });
       else if (await directory.requestPermission({ mode: "read" }) !== "granted") return;
       await putMediaBlob(key, directory);
-      const entries = [];
-      async function scan(folder, relativePath) {
-        for await (const [name, item] of folder.entries()) {
-          const path = relativePath + "/" + name;
-          if (item.kind === "directory") await scan(item, path);
-          else {
-            const file = await item.getFile();
-            if (isVideoFile(file)) entries.push({ file, path });
-          }
-        }
-      }
-      await scan(directory, directory.name);
-      await refreshVideoFolder(directory.name, entries);
+      watchVideoFolder(directory);
+      await scanVideoFolder(directory);
     } catch (error) {
       if (error.name !== "AbortError") toast("读取素材目录失败，请重新选择文件夹");
     }
   }
 
-  async function refreshVideoFolder(root, entries) {
+  async function refreshVideoFolder(root, entries, quiet = false) {
     if (folderRefreshing || !root) return;
     folderRefreshing = true;
     let updated = 0;
     let added = 0;
     let failed = 0;
     let missing = 0;
+    let availabilityChanged = false;
     const present = new Set(entries.map(({ path }) => path));
     const known = new Map(P.assets.filter(({ type, fileName }) =>
       type === "video" && fileName?.startsWith(root + "/")).map((asset) => [asset.fileName, asset]));
@@ -5715,8 +5786,23 @@
       for (const { file, path } of entries) {
         if (Array.from(path).length > 300) { failed++; continue; }
         let asset = known.get(path);
+        if (!asset) {
+          const matches = [];
+          for (const [oldPath, candidate] of known) {
+            if (!present.has(oldPath) && await sameVideoBytes(await getMediaBlob(candidate.id), file)) matches.push([oldPath, candidate]);
+          }
+          if (matches.length === 1) {
+            const [oldPath, match] = matches[0];
+            known.delete(oldPath);
+            match.fileName = path;
+            match.name = file.name.replace(/\.[^.]+$/, "");
+            asset = match;
+            updated++;
+          }
+        }
         const old = asset && await getMediaBlob(asset.id);
         if (old instanceof File && old.size === file.size && old.lastModified === file.lastModified) {
+          availabilityChanged ||= Boolean(asset.sourceMissing);
           delete asset.sourceMissing;
           continue;
         }
@@ -5750,12 +5836,13 @@
       }
       for (const [path, asset] of known) {
         if (present.has(path)) continue;
+        availabilityChanged ||= !asset.sourceMissing;
         asset.sourceMissing = true;
         missing++;
       }
       if (updated || added) markDirty(true);
-      renderAll();
-      toast("目录刷新完成：新增 " + added + "，更新 " + updated + "，源文件缺失 " + missing + "，失败 " + failed);
+      if (updated || added || availabilityChanged || !quiet) renderAll();
+      if (!quiet) toast("目录刷新完成：新增 " + added + "，更新 " + updated + "，源文件缺失 " + missing + "，失败 " + failed);
     } finally {
       folderRefreshing = false;
     }
@@ -5905,6 +5992,7 @@
         "js/audio.js",
         "js/engine.js",
         "js/demo-build.js",
+        "js/gameplay-charge.js",
         "js/local-project.js",
         "js/logic.js",
         "js/storage.js",
@@ -6322,7 +6410,7 @@
       : asset.type === "image" && asset.file
       ? '<img src="' + esc(asset.file) + '" alt="' + esc(asset.name) + '">'
       : asset.type === "font"
-      ? '<div class="preview-fallback" style="font-family:\'' + esc(asset.family || "serif") + "',serif;font-size:38px;color:var(--text)\">Aa 港风</div>"
+      ? '<div class="preview-fallback" style="font-family:\'' + esc(asset.family || "serif") + "',serif;font-size: calc(38px * var(--editor-font-scale, 1));color:var(--text)\">Aa 港风</div>"
       : asset.type === "audio"
       ? '<div class="preview-fallback"><span class="audio-wave">' + Array.from({ length: 28 }, (_, i) =>
           '<i style="height:' + (8 + ((i * 53 + 17) % 42)) + 'px"></i>').join("") + "</span></div>"
@@ -6362,7 +6450,7 @@
       "</div>" +
       '<div class="section"><div class="section-head"><h3>标签</h3></div><div class="tag-list">' +
       (asset.tags || []).map((t) => '<span class="tag">' + esc(t) + "</span>").join("") + "</div></div>" +
-      (asset.note ? '<div class="section"><div class="section-head"><h3>备注</h3></div><p style="font-size:9px;line-height:1.8;color:var(--muted);margin:0">' + esc(asset.note) + "</p></div>" : "") +
+      (asset.note ? '<div class="section"><div class="section-head"><h3>备注</h3></div><p style="font-size: calc(9px * var(--editor-font-scale, 1));line-height:1.8;color:var(--muted);margin:0">' + esc(asset.note) + "</p></div>" : "") +
       '<div class="section"><div class="section-head"><h3>操作</h3></div><div style="display:flex;gap:6px;flex-wrap:wrap">' +
       '<button class="ghost-btn" data-act="locate-asset">在剧情中定位</button>' +
       '<button class="ghost-btn" data-act="replace-version">上传新版本</button></div></div>' +
@@ -6398,7 +6486,7 @@
       '<div class="style-choice ' + (state.choiceState !== "normal" ? stateClass : "") + '">选项 A<span class="mini-arrow">→</span></div>' +
       '<div class="style-choice is-locked" style="opacity:.55">选项 B<span class="mini-arrow">×</span></div>' +
       "</div></div>" +
-      '<p class="save-hint" style="margin-top:10px;color:var(--faint);font-size:8px;line-height:1.7">选项状态：' +
+      '<p class="save-hint" style="margin-top:10px;color:var(--faint);font-size: calc(8px * var(--editor-font-scale, 1));line-height:1.7">选项状态：' +
       state.choiceState + "</p></div>" +
       '<div class="style-side">' +
       '<div class="style-block"><h3>选项状态</h3><div class="state-grid">' +
@@ -6412,7 +6500,7 @@
       "</div>" +
       '<div class="style-block"><h3>字体</h3>' +
       '<div class="font-sample"><b>' + esc(P.meta.title) + '</b><span>' + esc(theme.fontTitle) + " · 400</span><p>正文预览</p></div>" +
-      '<div class="font-sample"><b style="font-family:var(--ui);font-size:16px;letter-spacing:.02em">界面文字预览</b><span>' + esc(theme.fontBody) + " · 400</span><p style=\"font-size:8px\">字幕 / 选项 / 系统提示</p></div>" +
+      '<div class="font-sample"><b style="font-family:var(--ui);font-size: calc(16px * var(--editor-font-scale, 1));letter-spacing:.02em">界面文字预览</b><span>' + esc(theme.fontBody) + " · 400</span><p style=\"font-size:8px\">字幕 / 选项 / 系统提示</p></div>" +
       "</div></div></div>";
   }
 
@@ -6496,7 +6584,7 @@
       "</div>" +
       '<div class="build-actions"><button class="build-btn" data-action="package-netlify">生成 Netlify 压缩包</button>' +
       '<button class="ghost-btn" data-action="validate">查看问题</button></div></div>' +
-      '<div class="build-side"><h2 style="font-size:14px;margin:0 0 8px">打包目标</h2>' +
+      '<div class="build-side"><h2 style="font-size: calc(14px * var(--editor-font-scale, 1));margin:0 0 8px">打包目标</h2>' +
       '<div class="check-row ok"><i>✓</i><span>Netlify Drop</span><em>zip</em></div>' +
       '<div class="check-row"><i>·</i><span>Cloudflare Pages</span><em>兼容</em></div>' +
       '<div class="check-row"><i>·</i><span>Nginx</span><em>兼容</em></div>' +
@@ -6606,6 +6694,335 @@
     if (player) player.location.href = target.href;
   }
 
+  function openSingleChargeMaker(selection) {
+    const api = window.FMVGameplayCharge;
+    const shared = window.FMVDemoBuild;
+    const settings = P.meta.settings.gameplayDemo;
+    const samples = shared.gameplaySamples(settings);
+    const selectedId = selection == null ? settings?.activeSampleId || samples[0]?.id : selection;
+    const original = samples.find(({ id }) => id === selectedId);
+    let sampleId = original?.id || crypto.randomUUID();
+    let sampleName = original?.name || "新蓄力样例";
+    const config = original ? structuredClone(original.config) : api.fresh();
+    let saved = original ? JSON.stringify(config) : null;
+    let pendingSwitch = null;
+    let saving = false;
+    const preset = api.presetOf(config);
+    let stageIndex = 0;
+    let stage = api.stageOf(config);
+    const item = config.challenge.items[0];
+    const bind = { meter: config.objects[item.meterId], button: config.objects[item.buttonId] };
+    const field = (name, label, min, max, step = .01) => '<label>' + label + '<input name="' + name +
+      '" type="number" min="' + min + '" max="' + max + '" step="' + step + '"></label>';
+    const colors = (prefix, values) => values.map(([key, title]) => '<label>' + title +
+      '<input type="color" name="' + prefix + "." + key + '"></label>').join("");
+    showModal({ title: "游戏性 Demo · 蓄力", wide: true, body:
+      '<form data-single-charge><div class="field-row">' +
+      '<label>样例 <select data-charge-sample><option value="">新建草稿</option>' +
+      samples.map(({ id, name }) => '<option value="' + esc(id) + '">' + esc(name) + '</option>').join("") +
+      '</select></label><button class="mini-btn" type="button" data-sample-new>新建</button>' +
+      '<button class="mini-btn" type="button" data-sample-copy>另存为</button>' +
+      '<button class="mini-btn" type="button" data-sample-rename>重命名</button> <output data-sample-status aria-live="polite"></output></div>' +
+      '<div class="field-row" data-sample-guard hidden><span>当前样例有未保存的修改。</span>' +
+      '<button class="mini-btn" type="button" data-sample-continue>保存后继续</button>' +
+      '<button class="mini-btn" type="button" data-sample-discard>放弃修改</button>' +
+      '<button class="mini-btn" type="button" data-sample-cancel>取消</button></div><div class="gameplay-workbench"><aside>' +
+      '<label for="gameplay-mode-editor">玩法<select id="gameplay-mode-editor" name="gameplayMode"><option value="charge">蓄力</option></select></label>' +
+      '<nav aria-label="属性分组">' +
+      [["zones", "三区判定"], ["curve", "速度曲线"], ["meter", "蓄力条"], ["button", "按钮"]].map(([id, title]) =>
+        '<button class="mini-btn" type="button" data-part="' + id + '">' + title + '</button>').join("") +
+      '</nav><label><input type="checkbox" data-reverse> 启用反向第二轮</label>' +
+      '<label data-stage-picker hidden>编辑阶段<select data-phase><option value="0">第一轮</option><option value="1">反向第二轮</option></select></label>' +
+      '</aside><section><label><input type="checkbox" data-place> 布局编辑</label>' +
+      '<div data-stage></div><button class="mini-btn" type="button" data-reset>重置试玩</button></section>' +
+      '<aside><fieldset data-panel="zones"><legend>三区判定</legend>' +
+      field("low", "刚好起点 %", 1, 98) + field("high", "超过起点 %", 2, 99) +
+      colors("meter", [["lowColor", "未达到颜色"], ["passColor", "刚好颜色"], ["highColor", "超过颜色"]]) +
+      '</fieldset><fieldset data-panel="meter"><legend>蓄力条</legend>' +
+      field("meter.x", "横向 %", 0, 100) + field("meter.y", "纵向 %", 0, 100) +
+      field("meter.width", "宽度 %", 5, 100) + field("meter.height", "高度", 4, 80) +
+      colors("meter", [["trackColor", "边框"], ["needleColor", "游标"]]) +
+      '</fieldset><fieldset data-panel="button"><legend>蓄力按钮</legend>' +
+      field("button.x", "横向 %", 0, 100) + field("button.y", "纵向 %", 0, 100) +
+      field("button.size", "直径", 24, 200) + colors("button", [["color", "按钮底色"]]) +
+      '</fieldset><fieldset data-panel="curve"><legend>时间 / 速度</legend>' +
+      '<div class="field-row"><button class="mini-btn" type="button" data-custom>转为自定义</button>' +
+      '<button class="mini-btn" type="button" data-param>重新生成参数曲线</button></div>' +
+      '<div data-parameters>' + field("initial", "初速度 %/秒", 0, 300) + field("acceleration", "加速度", 0, 300) + '</div>' +
+      field("axisTime", "横轴范围（秒）", .25, 30) + field("axisSpeed", "纵轴范围（%/秒）", 1, 2000) +
+      '<svg data-charge-curve viewBox="0 0 320 180" style="touch-action:none" aria-label="速度曲线">' +
+      '<path d="M38 12V150H310" stroke="#8493a5" fill="none"/><text x="3" y="10" fill="#ced8e5" font-size="9">%/秒</text>' +
+      '<text x="295" y="170" fill="#ced8e5" font-size="9">秒</text><g data-plot></g></svg>' +
+      '<label>时间游标<input name="previewTime" type="range" min="0" step="0.01"></label><output data-preview-value></output>' +
+      '<div data-key-properties><button class="mini-btn" type="button" data-add-key>在时间游标添加点</button> ' +
+      '<button class="mini-btn" type="button" data-remove-key>删除选中点</button>' +
+      field("t", "关键点时间", 0, 1000, "any") + field("v", "速度 %/秒", 0, 300000, "any") +
+      field("inSlope", "入切线", -300000, 300000, "any") + field("outSlope", "出切线", -300000, 300000, "any") +
+      '</div></fieldset></aside></div><button class="btn primary" type="submit">保存蓄力样例</button></form>' });
+    const form = $("[data-single-charge]");
+    const get = (selector) => form.querySelector(selector);
+    const graph = get("[data-charge-curve]");
+    const samplePicker = get("[data-charge-sample]");
+    samplePicker.value = original?.id || "";
+    const guard = get("[data-sample-guard]");
+    const dirty = () => saved !== JSON.stringify(config);
+    const showStatus = () => { get("[data-sample-status]").textContent = dirty() ? "未保存" : "已保存"; };
+    async function persist(id, name, body = config) {
+      if (saving) return false;
+      const value = structuredClone(body);
+      if (value.presets) for (const preset of Object.values(value.presets)) {
+        for (const phase of preset.stages) phase.curve = api.normalizeCurve(phase.curve);
+      }
+      saving = true;
+      form.inert = true;
+      try {
+        const settings = shared.storeGameplaySample(P.meta.settings.gameplayDemo, { id, name, config: value });
+        if (!await saveProjectSetting("gameplayDemo", settings)) return false;
+        if (body === config) saved = JSON.stringify(config);
+        showStatus();
+        toast("已保存「" + name + "」");
+        return true;
+      } finally { form.inert = false; saving = false; }
+    }
+    function requestSwitch(id) {
+      if (saving) return;
+      if (!dirty()) { openSingleChargeMaker(id); return; }
+      pendingSwitch = id;
+      samplePicker.value = original?.id || "";
+      guard.hidden = false;
+    }
+    samplePicker.onchange = () => requestSwitch(samplePicker.value);
+    get("[data-sample-new]").onclick = () => requestSwitch("");
+    get("[data-sample-cancel]").onclick = () => { pendingSwitch = null; guard.hidden = true; };
+    get("[data-sample-discard]").onclick = () => { if (pendingSwitch !== null && !saving) openSingleChargeMaker(pendingSwitch); };
+    const validate = () => {
+      if (preset.stages.some(({ low, high }) => !(high > low))) { toast("每一轮的超过起点必须大于刚好起点"); return false; }
+      return form.reportValidity();
+    };
+    get("[data-sample-continue]").onclick = async () => {
+      const target = pendingSwitch;
+      if (target !== null && validate() && await persist(sampleId, sampleName)) openSingleChargeMaker(target);
+    };
+    get("[data-sample-copy]").onclick = async () => {
+      if (!validate() || saving) return;
+      const name = window.prompt("新样例名称", sampleName + " 副本")?.trim().slice(0, 80);
+      const id = crypto.randomUUID();
+      if (name && await persist(id, name)) openSingleChargeMaker(id);
+    };
+    get("[data-sample-rename]").onclick = async () => {
+      if (saving) return;
+      const name = window.prompt("样例名称", sampleName)?.trim().slice(0, 80);
+      if (!name) return;
+      const prior = shared.gameplaySamples(P.meta.settings.gameplayDemo).find(({ id }) => id === sampleId);
+      if (!prior || await persist(sampleId, name, prior.config)) {
+        sampleName = name;
+        const option = [...samplePicker.options].find(({ value }) => value === sampleId);
+        if (option) option.textContent = name;
+        else samplePicker.options[0].textContent = name;
+      }
+    };
+    const set = (key, value) => { form.elements.namedItem(key).value = value; };
+    const getNumber = (key) => Number(form.elements.namedItem(key).value);
+    const selectPart = (part) => {
+      for (const panel of form.querySelectorAll("[data-panel]")) panel.hidden = panel.dataset.panel !== part;
+      for (const button of form.querySelectorAll("[data-part]")) button.setAttribute("aria-pressed", String(button.dataset.part === part));
+    };
+    for (const button of form.querySelectorAll("[data-part]")) button.onclick = () => selectPart(button.dataset.part);
+    for (const [kind, values] of Object.entries(bind)) {
+      for (const [key, value] of Object.entries(values)) set(kind + "." + key, value);
+    }
+    set("low", stage.low); set("high", stage.high);
+    set("axisTime", 4); set("axisSpeed", 150); set("previewTime", 0);
+    let selected = 0;
+    let drag;
+    const axes = () => ({ time: Math.max(.25, getNumber("axisTime")), speed: Math.max(1, getNumber("axisSpeed")) });
+    function showKeys() {
+      const custom = stage.curve.mode === "custom";
+      get("[data-parameters]").hidden = custom;
+      get("[data-key-properties]").hidden = !custom;
+      get("[data-custom]").hidden = custom;
+      get("[data-param]").hidden = !custom;
+      if (custom) {
+        for (const [key, value] of Object.entries(stage.curve.keys[selected])) set(key, value);
+        form.elements.t.disabled = selected === 0;
+        get("[data-remove-key]").disabled = selected === 0;
+      } else {
+        set("initial", stage.curve.initial);
+        set("acceleration", stage.curve.acceleration);
+      }
+    }
+    function plot() {
+      const { time, speed } = axes();
+      const x = (t) => 38 + t / time * 272;
+      const y = (v) => 150 - v / speed * 138;
+      const curve = stage.curve;
+      const commands = Array.from({ length: 121 }, (_, i) => {
+        const t = time * i / 120;
+        return (i ? "L" : "M") + x(t) + " " + y(api.sample(curve, t).speed);
+      }).join(" ");
+      let markers = "";
+      if (curve.mode === "custom") {
+        markers = curve.keys.map((key, i) => '<circle data-key="' + i + '" cx="' + x(key.t) +
+          '" cy="' + y(key.v) + '" r="5" fill="' + (i === selected ? "#ed9e16" : "#a7d6ff") + '"/>').join("");
+        const key = curve.keys[selected];
+        for (const [side, sign] of [["outSlope", 1], ["inSlope", -1]]) {
+          if (!selected && sign < 0) continue;
+          const dt = sign * time * .1;
+          markers += '<line x1="' + x(key.t) + '" y1="' + y(key.v) + '" x2="' + x(key.t + dt) + '" y2="' +
+            y(key.v + key[side] * dt) + '" stroke="#eba952"/><circle data-tangent="' + side + '" cx="' + x(key.t + dt) +
+            '" cy="' + y(key.v + key[side] * dt) + '" r="4" fill="#eba952"/>';
+        }
+      }
+      form.elements.previewTime.max = String(time);
+      const cursor = getNumber("previewTime");
+      const value = api.sample(curve, cursor);
+      const progress = Math.min(100, value.progress);
+      get("[data-preview-value]").textContent = cursor.toFixed(2) + " 秒 · " + value.speed.toFixed(2) +
+        "%/秒 · " + progress.toFixed(2) + "% · " + (progress < stage.low ? "未达到" : progress < stage.high ? "刚好" : "超过");
+      get("[data-plot]").innerHTML = '<path d="' + commands + '" fill="none" stroke="#80c9ff" stroke-width="2"/>' +
+        '<line x1="' + x(cursor) + '" x2="' + x(cursor) + '" y1="12" y2="150" stroke="#c7a978"/>' + markers +
+        '<text x="8" y="23" font-size="9" fill="#ced8e5">' + speed + '</text>' +
+        '<text x="272" y="166" font-size="9" fill="#ced8e5">' + time + '</text>';
+    }
+    let trial = window.FMVDemoBuild.mountSingleCharge(get("[data-stage]"), () => config, {
+      active: () => get("[data-place]").checked, select: selectPart, stageIndex: () => stageIndex, sampleId,
+      move(key, x, y) {
+        bind[key].x = Math.round(Math.max(0, Math.min(100, x)) * 100) / 100;
+        bind[key].y = Math.round(Math.max(0, Math.min(100, y)) * 100) / 100;
+        set(key + ".x", bind[key].x); set(key + ".y", bind[key].y);
+        showStatus();
+      },
+    });
+    const reset = () => { trial.reset(); showStatus(); };
+    const reverse = get("[data-reverse]");
+    const phase = get("[data-phase]");
+    reverse.checked = Boolean(preset.reverseEnabled);
+    get("[data-stage-picker]").hidden = !reverse.checked;
+    const switchStage = () => {
+      stageIndex = preset.reverseEnabled ? Number(phase.value) : 0;
+      stage = api.stageOf(config, stageIndex);
+      selected = 0;
+      set("low", stage.low);
+      set("high", stage.high);
+      form.elements.high.setCustomValidity("");
+      changed();
+    };
+    reverse.onchange = () => {
+      preset.reverseEnabled = reverse.checked;
+      if (reverse.checked && !preset.stages[1]) preset.stages.push(api.reverseStage());
+      if (!reverse.checked) phase.value = "0";
+      get("[data-stage-picker]").hidden = !reverse.checked;
+      switchStage();
+    };
+    phase.onchange = switchStage;
+    const changed = () => { showKeys(); plot(); reset(); };
+    get("[data-reset]").onclick = reset;
+    get("[data-custom]").onclick = () => {
+      stage.curve = api.toCustom(stage.curve, axes().time);
+      selected = 0;
+      changed();
+    };
+    get("[data-param]").onclick = () => {
+      if (!window.confirm("重新生成会替换当前手绘曲线，是否继续？")) return;
+      stage.curve = api.normalizeCurve({ initial: stage.curve.keys[0].v });
+      changed();
+    };
+    get("[data-add-key]").onclick = () => {
+      const t = getNumber("previewTime");
+      if (stage.curve.keys.some((key) => Math.abs(key.t - t) < .001)) return;
+      const v = api.sample(stage.curve, t).speed;
+      stage.curve.keys.push({ t, v, inSlope: 0, outSlope: 0 });
+      stage.curve.keys.sort((a, b) => a.t - b.t);
+      selected = stage.curve.keys.findIndex((key) => key.t === t);
+      changed();
+    };
+    get("[data-remove-key]").onclick = () => {
+      if (!selected) return;
+      stage.curve.keys.splice(selected, 1);
+      selected--;
+      changed();
+    };
+    function moveKey(t, v) {
+      const keys = stage.curve.keys;
+      keys[selected].t = selected ? Math.max(keys[selected - 1].t + .001,
+        Math.min(keys[selected + 1] ? keys[selected + 1].t - .001 : 1000, t)) : 0;
+      keys[selected].v = Math.max(0, v);
+    }
+    graph.onpointerdown = (event) => {
+      if (!event.isPrimary || event.button !== 0) return;
+      if (stage.curve.mode !== "custom" && event.target.matches("[data-plot] path")) {
+        const matrix = graph.getScreenCTM();
+        if (!matrix) return;
+        const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+        const previous = stage.curve;
+        const t = Math.max(.001, Math.min(axes().time - .001, (point.x - 38) / 272 * axes().time));
+        get("[data-custom]").click();
+        stage.curve.keys.splice(1, 0, { t, v: api.sample(previous, t).speed,
+          inSlope: previous.acceleration, outSlope: previous.acceleration });
+        selected = 1;
+        drag = { id: event.pointerId };
+        graph.setPointerCapture(event.pointerId);
+        changed();
+        return;
+      }
+      if (stage.curve.mode !== "custom") return;
+      const { key, tangent } = event.target.dataset;
+      if (key != null) selected = Number(key);
+      if (key != null || tangent) {
+        drag = { id: event.pointerId, tangent };
+        graph.setPointerCapture(event.pointerId);
+        showKeys();
+        plot();
+      }
+    };
+    graph.onpointermove = (event) => {
+      if (drag?.id !== event.pointerId) return;
+      const matrix = graph.getScreenCTM();
+      if (!matrix) return;
+      const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+      const { time, speed } = axes();
+      const t = Math.max(0, (point.x - 38) / 272 * time);
+      const v = Math.max(0, (150 - point.y) / 138 * speed);
+      if (drag.tangent) {
+        const key = stage.curve.keys[selected];
+        const dt = t - key.t;
+        if (Math.abs(dt) > .001) key[drag.tangent] = Math.max(-300000, Math.min(300000, (v - key.v) / dt));
+      } else moveKey(t, v);
+      changed();
+    };
+    graph.onlostpointercapture = () => { drag = null; };
+    form.oninput = (event) => {
+      const field = event.target;
+      const name = field.name;
+      if (name === "high") field.setCustomValidity("");
+      if (!name || field.value === "" || !field.validity.valid) return;
+      if (["axisTime", "axisSpeed", "previewTime"].includes(name)) { plot(); return; }
+      if (name.includes(".")) {
+        const [object, key] = name.split(".");
+        bind[object][key] = field.type === "color" ? field.value : Number(field.value);
+      } else if (name === "low" || name === "high") {
+        stage[name] = Number(field.value);
+        form.elements.high.setCustomValidity(stage.high > stage.low ? "" : "超过起点必须大于刚好起点");
+      } else if (stage.curve.mode === "parameters") stage.curve[name] = Number(field.value);
+      else if (["t", "v"].includes(name)) moveKey(getNumber("t"), getNumber("v"));
+      else stage.curve.keys[selected][name] = Number(field.value);
+      plot();
+      reset();
+    };
+    form.addEventListener("invalid", (event) => {
+      const panel = event.target.closest("[data-panel]");
+      if (panel) selectPart(panel.dataset.panel);
+    }, true);
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      if (validate() && await persist(sampleId, sampleName) && !original) openSingleChargeMaker(sampleId);
+    };
+    selectPart("curve");
+    showKeys();
+    plot();
+    showStatus();
+  }
+
   function openExportMenu() {
     showModal({
       kicker: "EXPORT",
@@ -6645,7 +7062,7 @@
         "<div><span>错误</span><b>" + errors + "</b></div>" +
         "<div><span>输出</span><b>dist/site.zip</b></div></div>" +
         '<div class="build-progress"><i id="build-fill"></i></div>' +
-        '<p id="build-status" class="save-hint" style="color:var(--faint);font-size:9px;line-height:1.8">' +
+        '<p id="build-status" class="save-hint" style="color:var(--faint);font-size: calc(9px * var(--editor-font-scale, 1));line-height:1.8">' +
         (errors ? "仍有 " + errors + " 个错误；真实构建会阻断，原型可继续演示。" : "准备就绪。") + "</p>" +
         '<div class="modal-actions"><button class="ghost-btn" data-modal-close>取消</button>' +
         '<button class="build-btn" id="start-build" style="flex:0 0 auto">开始构建</button></div>',
@@ -7042,7 +7459,7 @@
         : '<span class="setting-hint">项目还没有条件字段</span>') +
       '<button class="pt-action" data-pt-reset>重置试玩</button>' +
       '<button class="pt-action" data-pt-close>退出试玩</button></div>' +
-      '<p style="margin:12px 0 0;font-size:8px;line-height:1.8;color:var(--faint)">条件标注：' +
+      '<p style="margin:12px 0 0;font-size: calc(8px * var(--editor-font-scale, 1));line-height:1.8;color:var(--faint)">条件标注：' +
       esc(options.map((o) => (o.require ? o.require.label : "无")).join(" / ") || "无") +
       "</p></aside></div></div>";
 
@@ -7194,6 +7611,7 @@
       else if (act === "local-demo") openLocalDemo();
       else if (act === "export") openExportMenu();
       else if (act === "build") openBuildModal();
+      else if (act === "gameplay-demo") openSingleChargeMaker();
       else if (act === "package-netlify") exportDemo("netlify");
       else if (act === "import-video-folder") bindVideoFolder();
       else if (act === "refresh-video-folder") bindVideoFolder(true);

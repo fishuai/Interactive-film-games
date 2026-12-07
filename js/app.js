@@ -2773,13 +2773,41 @@
 
   // =============================================================== settings
 
+  function openGameplayDemo() {
+    openModal({
+      title: "蓄力",
+      bodyClass: "gameplay-trial-body",
+      body: '<label for="gameplay-mode-trial">玩法 <select id="gameplay-mode-trial" class="select"><option value="charge">蓄力</option></select></label>' +
+        '<label data-trial-sample-label hidden>样例 <select class="select" data-trial-sample></select></label><div data-gameplay-charge></div><button class="ghost-btn" type="button" data-gameplay-reset>重置试玩</button>',
+      onMount(body) {
+        const shared = window.FMVDemoBuild;
+        const samples = shared.gameplaySamples(story.gameplayDemo);
+        const picker = body.querySelector("[data-trial-sample]");
+        for (const { id, name } of samples) picker.add(new Option(name, id));
+        body.querySelector("[data-trial-sample-label]").hidden = !samples.length;
+        if (samples.some(({ id }) => id === story.gameplayDemo?.activeSampleId)) picker.value = story.gameplayDemo.activeSampleId;
+        const mount = () => {
+          const sample = samples.find(({ id }) => id === picker.value);
+          const config = sample?.config || window.FMVGameplayCharge.fresh();
+          const trial = shared.mountSingleCharge(body.querySelector("[data-gameplay-charge]"), () => config, { sampleId: sample?.id });
+          body.querySelector("[data-gameplay-reset]").onclick = trial.reset;
+        };
+        picker.onchange = mount;
+        mount();
+      },
+    });
+  }
+
   function openSettings() {
     if (currentScreen === "menu") {
       return openModal({
         title: "设置",
         sub: "完整视频保存在当前浏览器。缓存无固定有效期，但清理网站数据或设备存储不足时可能被删除。",
-        body: '<div data-video-cache-settings></div>',
-        onMount(body) { body.querySelector("[data-video-cache-settings]").append(cacheButton); },
+        body: '<div data-video-cache-settings></div><button class="ghost-btn" type="button" data-gameplay-demo>游戏性 Demo</button>',
+        onMount(body) {
+          body.querySelector("[data-video-cache-settings]").append(cacheButton);
+          body.querySelector("[data-gameplay-demo]").onclick = openGameplayDemo;
+        },
       });
     }
     if (pauseGameForModal()) ui.resumeAfterModal = true;
@@ -2788,8 +2816,9 @@
       title: "设置",
       sub: "所有选项即时生效，并自动保存在本机。",
       wide: true,
-      body: settingsBody(),
+      body: '<button class="ghost-btn" type="button" data-gameplay-demo>游戏性 Demo</button>' + settingsBody(),
       onMount(body) {
+        body.querySelector("[data-gameplay-demo]").onclick = openGameplayDemo;
         bindSettings(body);
       },
     });

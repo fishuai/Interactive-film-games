@@ -2275,3 +2275,9 @@ input[type="range"]::-moz-range-thumb {
 }
 
 .app:not(.is-layout-preview) .game-bottom { display: none; }
+
+.gameplay-trial-body { overflow: hidden; padding: 8px 12px; }
+.gameplay-trial-body [data-gameplay-charge] > div { max-width: calc((74dvh - 92px) * 9 / 16); }
+
+.gameplay-trial-body .gameplay-charge-result { display:block; height:1.7em; line-height:1.7; text-align:center; white-space:nowrap; }
+.gameplay-trial-body [data-gameplay-charge] > div { max-width: min(100%, calc((74dvh - 130px) * 9 / 16)); }

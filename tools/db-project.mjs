@@ -309,6 +309,7 @@ export async function loadProject(projectId) {
           resolution: settings.RESOLUTION || "1920 × 1080",
           fps: Number(settings.FPS) || 24,
           aspect: settings.ASPECT || "16:9",
+          ...(settings.GAMEPLAY_DEMO_JSON ? { gameplayDemo: JSON.parse(settings.GAMEPLAY_DEMO_JSON) } : {}),
           ...(settings.WALLET_JSON ? { wallet: JSON.parse(settings.WALLET_JSON) } : {}),
           ...(settings.JOURNAL_STYLE_JSON ? { journalAppearance: JSON.parse(settings.JOURNAL_STYLE_JSON) } : {}),
           ...(settings.DETACHED_EVENTS_JSON ? { detachedEvents: JSON.parse(settings.DETACHED_EVENTS_JSON) } : {}),

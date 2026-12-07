@@ -147,6 +147,7 @@ async function main() {
       ["FMV_PROJECT_SETTINGS", "DETACHED_EVENTS_JSON", "CLOB"],
       ["FMV_PROJECT_SETTINGS", "JOURNAL_STYLE_JSON", "CLOB"],
       ["FMV_PROJECT_SETTINGS", "CHAPTERS_JSON", "CLOB"],
+      ["FMV_PROJECT_SETTINGS", "GAMEPLAY_DEMO_JSON", "CLOB"],
       ["FMV_NODES", "MONEY_DELTA", "NUMBER(15,0)"],
       ["FMV_NODES", "INTERACTION_JSON", "CLOB"],
     ];
@@ -194,8 +195,8 @@ async function main() {
 
     await connection.execute(
       `INSERT INTO FMV_PROJECT_SETTINGS
-         (PROJECT_ID, ENTRY_NODE_ID, RESOLUTION, FPS, ASPECT, LOCALE, AUTOSAVE, WALLET_JSON, BUTTON_LAYOUT_JSON, DETACHED_EVENTS_JSON, JOURNAL_STYLE_JSON, CHAPTERS_JSON)
-       VALUES (:projectId, :entry, :resolution, :fps, :aspect, :locale, 1, :wallet, :buttonLayout, :detachedEvents, :journalStyle, :chapters)`,
+         (PROJECT_ID, ENTRY_NODE_ID, RESOLUTION, FPS, ASPECT, LOCALE, AUTOSAVE, WALLET_JSON, BUTTON_LAYOUT_JSON, DETACHED_EVENTS_JSON, JOURNAL_STYLE_JSON, CHAPTERS_JSON, GAMEPLAY_DEMO_JSON)
+       VALUES (:projectId, :entry, :resolution, :fps, :aspect, :locale, 1, :wallet, :buttonLayout, :detachedEvents, :journalStyle, :chapters, :gameplayDemo)`,
       {
         projectId,
         entry: text(project.meta?.settings?.entry),
@@ -204,6 +205,7 @@ async function main() {
         aspect: text(project.meta?.settings?.aspect),
         locale: text(project.meta?.settings?.locale),
         wallet: project.meta?.settings?.wallet ? JSON.stringify(project.meta.settings.wallet) : null,
+        gameplayDemo: { type: oracledb.CLOB, val: project.meta?.settings?.gameplayDemo ? JSON.stringify(project.meta.settings.gameplayDemo) : null },
         chapters: { type: oracledb.CLOB, val: JSON.stringify({
           chapters: project.chapters || [],
           chapterOneRestored: Boolean(project.meta?.chapterOneRestored),
