@@ -1947,7 +1947,7 @@
         (isChoice || node.type === "branch_end"
           ? '<div class="empty-hint" style="margin-top:8px">' + (node.type === "branch_end" ? "分支结局不绑定视频；选择回连节点后，用虚线连接。" : "选项节点是场景之间的过渡节点，不绑定视频；选项按钮会显示在前一个场景结束之后。") + "</div>"
           : '<div class="section"><div class="section-head"><h3>关联素材</h3><button class="mini-btn" data-act="pick-clip">' +
-            (clip ? "更换" : "选择视频") + "</button></div>" +
+            (clip ? "更换" : "选择视频") + '</button><button class="mini-btn" data-act="replace-node-video">上传替换</button></div>' +
             (clip
               ? '<div class="clip-card"><div class="clip-thumb" style="background-image:url(&quot;' + esc(clip.poster || clip.file) + '&quot;)"></div>' +
                 '<div class="clip-info"><b>' + esc(clip.name) + "</b><span>" + esc(clip.id) + "</span><span>" + fmt(clip.duration) + "s</span></div>" +
@@ -4129,6 +4129,8 @@
       renderCanvas();
     } else if (action === "pick-clip" && node) {
       openClipPicker(node);
+    } else if (action === "replace-node-video" && node) {
+      chooseReplacementVideo(node);
     } else if (action === "clear-clip" && node) {
       const oldClip = getClip(node);
       node.clipId = null;
@@ -5771,6 +5773,68 @@
     }
   }
 
+  function retimeVideoNode(node, previousDuration, duration) {
+    const end = Number(node.out) || previousDuration;
+    const start = Math.max(0, Math.min(Number(node.in) || 0, Math.max(0, duration - .1)));
+    node.in = start;
+    node.out = !previousDuration || Math.abs(end - previousDuration) < .05 ? duration :
+      Math.max(start + Math.min(.1, duration), Math.min(end, duration));
+  }
+
+  function updateVideoAsset(asset, file, meta, path) {
+    const previousUrl = asset.file;
+    for (const node of P.nodes) {
+      if (node.clipId === asset.id) retimeVideoNode(node, Number(asset.duration) || 0, meta.duration);
+    }
+    Object.assign(asset, { file: meta.url, poster: meta.poster, duration: meta.duration, width: meta.width,
+      height: meta.height, fileName: path, local: true, size: file.size, mime: file.type,
+      resolution: meta.width + " × " + meta.height });
+    delete asset.missing;
+    delete asset.sourceMissing;
+    if (previousUrl?.startsWith("blob:") && previousUrl !== meta.url) URL.revokeObjectURL(previousUrl);
+  }
+
+  function chooseReplacementVideo(node, existing = null) {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "video/*,.mp4,.mov,.webm,.m4v";
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file || !isVideoFile(file)) { toast("请选择视频文件"); return; }
+      const project = P;
+      const meta = await readVideoMeta(file);
+      if (!meta.width || !meta.duration || project !== P ||
+          (node && getNode(node.id) !== node) || (existing && getAsset(existing.id) !== existing)) {
+        URL.revokeObjectURL(meta.url);
+        toast("未能替换视频，请确认文件可播放");
+        return;
+      }
+      const asset = existing || { id: nextClipId(), type: "video", name: file.name.replace(/\.[^.]+$/, ""),
+        status: "draft", tags: ["本地导入"], version: "v001" };
+      if (!await putMediaBlob(asset.id, file)) {
+        URL.revokeObjectURL(meta.url);
+        toast("视频替换未保存，原素材仍可使用");
+        return;
+      }
+      if (project !== P) { URL.revokeObjectURL(meta.url); return; }
+      const folderBound = existing && /[\\/]/.test(existing.fileName || "");
+      if (!existing) P.assets.unshift(asset);
+      updateVideoAsset(asset, file, meta, file.name);
+      if (node) {
+        const old = getClip(node);
+        retimeVideoNode(node, Number(old?.duration) || 0, meta.duration);
+        node.clipId = asset.id;
+      } else {
+        asset.version = "v" + String((Number(String(asset.version || "").replace(/^v/, "")) || 0) + 1).padStart(3, "0");
+      }
+      markDirty(true);
+      renderAll();
+      toast(node ? "已替换当前节点的视频" : folderBound ?
+        "已替换共享素材；上传文件已解除原目录绑定" : "已替换共享素材及其节点引用");
+    };
+    input.click();
+  }
+
   async function refreshVideoFolder(root, entries, quiet = false) {
     if (folderRefreshing || !root) return;
     folderRefreshing = true;
@@ -5780,12 +5844,33 @@
     let missing = 0;
     let availabilityChanged = false;
     const present = new Set(entries.map(({ path }) => path));
+    const names = new Map();
+    for (const { file } of entries) names.set(file.name.toLowerCase(), (names.get(file.name.toLowerCase()) || 0) + 1);
+    const loose = P.assets.filter((asset) => asset.type === "video" && asset.local && !/[\\/]/.test(asset.fileName || ""));
     const known = new Map(P.assets.filter(({ type, fileName }) =>
       type === "video" && fileName?.startsWith(root + "/")).map((asset) => [asset.fileName, asset]));
     try {
       for (const { file, path } of entries) {
         if (Array.from(path).length > 300) { failed++; continue; }
         let asset = known.get(path);
+        if ((!asset || videoReferences(asset.id).length === 0) && names.get(file.name.toLowerCase()) === 1) {
+          const matches = [];
+          for (const candidate of loose) {
+            if (candidate.fileName?.toLowerCase() === file.name.toLowerCase() &&
+                await sameVideoBytes(await getMediaBlob(candidate.id), file)) matches.push(candidate);
+          }
+          if (matches.length === 1 && (!asset || await sameVideoBytes(await getMediaBlob(asset.id), file))) {
+            const match = matches[0];
+            if (asset) {
+              P.assets.splice(P.assets.indexOf(asset), 1);
+              if (state.selectedAsset === asset.id) state.selectedAsset = match.id;
+            }
+            match.fileName = path;
+            known.set(path, match);
+            asset = match;
+            updated++;
+          }
+        }
         if (!asset) {
           const matches = [];
           for (const [oldPath, candidate] of known) {
@@ -5812,27 +5897,13 @@
         const id = asset?.id || nextClipId();
         if (!await putMediaBlob(id, file)) { URL.revokeObjectURL(meta.url); failed++; continue; }
         if (asset) {
-          const previousDuration = Number(asset.duration) || 0;
-          const previousUrl = asset.file;
-          for (const node of P.nodes) {
-            if (node.type !== "scene" || node.clipId !== id) continue;
-            const end = Number(node.out) || previousDuration;
-            node.in = Math.min(Number(node.in) || 0, Math.max(0, meta.duration - .1));
-            node.out = Math.abs(end - previousDuration) < .05 ? meta.duration :
-              Math.max(node.in + Math.min(.1, meta.duration), Math.min(end, meta.duration));
-          }
-          if (previousUrl?.startsWith("blob:")) URL.revokeObjectURL(previousUrl);
           updated++;
         } else {
           asset = { id, type: "video", name: file.name.replace(/\.[^.]+$/, ""), tags: ["本地导入"], status: "draft" };
           P.assets.unshift(asset);
           added++;
         }
-        Object.assign(asset, { ...meta, file: meta.url, fileName: path, local: true,
-          size: file.size, resolution: meta.width + " × " + meta.height });
-        delete asset.url;
-        delete asset.missing;
-        delete asset.sourceMissing;
+        updateVideoAsset(asset, file, meta, path);
       }
       for (const [path, asset] of known) {
         if (present.has(path)) continue;
@@ -7726,7 +7797,10 @@
     }
 
     const replace = e.target.closest('[data-act="replace-version"]');
-    if (replace) toast("原型：真实版本会打开版本上传 / 替换向导");
+    if (replace) {
+      const asset = getAsset(state.selectedAsset);
+      if (asset?.type === "video") chooseReplacementVideo(null, asset);
+    }
     const exportStyle = e.target.closest('[data-act="export-style"]');
     if (exportStyle) toast("原型：会生成 theme.json + CSS 变量");
   }
