@@ -6746,7 +6746,7 @@
     const root = $("#modal-root");
     root.innerHTML =
       '<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true">' +
-      '<header class="modal-head"><div><p class="modal-kicker">' + esc(opts.kicker || "MODAL") + "</p>" +
+      '<header class="modal-head"><div>' + (opts.kicker === false ? "" : '<p class="modal-kicker">' + esc(opts.kicker || "MODAL") + "</p>") +
       "<h2>" + esc(opts.title || "") + "</h2>" + (opts.sub ? '<p class="modal-sub">' + esc(opts.sub) + "</p>" : "") + "</div>" +
       '<button class="modal-close" data-modal-close aria-label="关闭">×</button></header>' +
       '<div class="modal-body">' + (opts.body || "") + "</div></section></div>";
@@ -6817,12 +6817,13 @@
     if (player) player.location.href = target.href;
   }
 
+  let chargeDifficultySession;
   function openSingleChargeMaker(selection) {
     const api = window.FMVGameplayCharge;
     const shared = window.FMVDemoBuild;
     const settings = P.meta.settings.gameplayDemo;
     const samples = shared.gameplaySamples(settings);
-    const selectedId = selection == null ? settings?.activeSampleId || samples[0]?.id : selection;
+    const selectedId = selection || "";
     const original = samples.find(({ id }) => id === selectedId);
     let sampleId = original?.id || crypto.randomUUID();
     let sampleName = original?.name || "新蓄力样例";
@@ -6830,48 +6831,119 @@
     let saved = original ? JSON.stringify(config) : null;
     let pendingSwitch = null;
     let saving = false;
-    const preset = api.presetOf(config);
+    let itemIndex = 0;
+    let preset = api.presetOf(config);
     let stageIndex = 0;
     let stage = api.stageOf(config);
-    const item = config.challenge.items[0];
-    const bind = { meter: config.objects[item.meterId], button: config.objects[item.buttonId] };
-    const field = (name, label, min, max, step = .01) => '<label>' + label + '<input name="' + name +
-      '" type="number" min="' + min + '" max="' + max + '" step="' + step + '"></label>';
+    const bind = { meter: config.objects[config.challenge.items[0].meterId],
+      button: config.objects[config.challenge.items[0].buttonId] };
+    const field = (name, label, min, max, step = .01) => {
+      const bounded = /^(meter\.|button\.|score-|band-(start|end|step)$|difficulty-(weight|raise|lower|step|limit|midpoint)$)/.test(name) ||
+        ["low", "high", "function-amount", "function-control"].includes(name);
+      const attrs = ' min="' + min + '" max="' + max + '" step="' + step + '"';
+      return '<div class="charge-field' + (bounded ? ' has-slider' : '') + '"><label><span>' + label +
+        '</span><input name="' + name + '" type="number"' + attrs + '></label>' +
+        (bounded ? '<input type="range" data-charge-range="' + name + '" aria-label="' + label + '"' + attrs + '>' : '') + '</div>';
+    };
     const colors = (prefix, values) => values.map(([key, title]) => '<label>' + title +
       '<input type="color" name="' + prefix + "." + key + '"></label>').join("");
-    showModal({ title: "游戏性 Demo · 蓄力", wide: true, body:
-      '<form data-single-charge><div class="field-row">' +
+    const scoringFields = [["edge","刚好区边界分",0,100,75],["far","远端分",0,100,10],["exponent","衰减指数",.1,8,1]];
+    const difficultyFields = [["low","期望下限（分）",0,100,65],["high","期望上限（分）",0,100,85],
+      ["weight","平滑权重",.01,1,.25],["minimum","最少有效成绩（次）",1,100,1],
+      ["raise","升难响应强度",0,6,1.5],["lower","降难响应强度",0,6,1.5],
+      ["midpoint","自定义响应：50% 偏差的响应量",0,1,.5],["step","单次调整上限",0,2,.2],["limit","累计调整边界",0,2,2]];
+    const simpleDifficulty = [
+      ["raise","变难幅度","发挥好时，下一次变难多少。0 表示不再提高。",["轻微","适中","明显"]],
+      ["lower","变简单幅度","发挥不佳时，下一次变简单多少。0 表示不再降低。",["轻微","适中","明显"]],
+      ["limit","最大浮动范围","限制每项调节能偏离基础设置多少。",["窄","中","宽"]],
+    ];
+    const adjustments = [["initial","初速度变化上限（%/秒）"],["growth","增长参数变化上限"],["local","目标区局部调速上限（%/秒）"],["duration","函数预设过渡时间（秒）"]];
+    showModal({ title: "游戏性 Demo · 蓄力", kicker: false, wide: true, body:
+      '<form data-single-charge><div class="charge-toolbar" role="group" aria-label="样例工具栏">' +
       '<label>样例 <select data-charge-sample><option value="">新建草稿</option>' +
       samples.map(({ id, name }) => '<option value="' + esc(id) + '">' + esc(name) + '</option>').join("") +
-      '</select></label><button class="mini-btn" type="button" data-sample-new>新建</button>' +
+      '</select></label><output data-sample-status aria-live="polite"></output>' +
+      '<div class="charge-toolbar-actions"><button class="btn primary" type="submit">保存</button>' +
       '<button class="mini-btn" type="button" data-sample-copy>另存为</button>' +
-      '<button class="mini-btn" type="button" data-sample-rename>重命名</button> <output data-sample-status aria-live="polite"></output></div>' +
+      '<button class="mini-btn" type="button" data-sample-new>新建</button>' +
+      '<button class="mini-btn" type="button" data-sample-rename>重命名</button></div></div>' +
       '<div class="field-row" data-sample-guard hidden><span>当前样例有未保存的修改。</span>' +
       '<button class="mini-btn" type="button" data-sample-continue>保存后继续</button>' +
       '<button class="mini-btn" type="button" data-sample-discard>放弃修改</button>' +
       '<button class="mini-btn" type="button" data-sample-cancel>取消</button></div><div class="gameplay-workbench"><aside>' +
       '<label for="gameplay-mode-editor">玩法<select id="gameplay-mode-editor" name="gameplayMode"><option value="charge">蓄力</option></select></label>' +
-      '<nav aria-label="属性分组">' +
-      [["zones", "三区判定"], ["curve", "速度曲线"], ["meter", "蓄力条"], ["button", "按钮"]].map(([id, title]) =>
-        '<button class="mini-btn" type="button" data-part="' + id + '">' + title + '</button>').join("") +
-      '</nav><label><input type="checkbox" data-reverse> 启用反向第二轮</label>' +
-      '<label data-stage-picker hidden>编辑阶段<select data-phase><option value="0">第一轮</option><option value="1">反向第二轮</option></select></label>' +
-      '</aside><section><label><input type="checkbox" data-place> 布局编辑</label>' +
-      '<div data-stage></div><button class="mini-btn" type="button" data-reset>重置试玩</button></section>' +
-      '<aside><fieldset data-panel="zones"><legend>三区判定</legend>' +
+      '<nav aria-label="属性分组"><div class="charge-nav-group"><strong><span aria-hidden="true">◇</span> 玩法功能</strong>' +
+      '<button class="mini-btn" type="button" data-part="curve">速度曲线</button>' +
+      '<button class="mini-btn" type="button" data-part="zones">三区判定</button>' +
+      '<button class="mini-btn" type="button" data-part="scoring">落点评分</button>' +
+      '<button class="mini-btn" type="button" data-part="difficulty">动态难度</button>' +
+      '<button class="mini-btn" type="button" data-part="mechanisms">额外机制</button></div>' +
+      '<div class="charge-nav-group charge-style-nav"><strong><span aria-hidden="true">▤</span> 样式与布局</strong>' +
+      '<button class="mini-btn" type="button" data-part="meter">蓄力条</button>' +
+      '<button class="mini-btn" type="button" data-part="button">按钮</button></div></nav>' +
+      '</aside><section class="charge-preview"><div class="charge-preview-tools">' +
+      '<label><input type="checkbox" data-place> 布局编辑</label>' +
+      '<button class="mini-btn" type="button" data-reset>重置试玩</button></div>' +
+      '<div data-stage></div></section>' +
+      '<aside class="charge-inspector"><div class="charge-object"><strong data-charge-path></strong>' +
+      '<label data-item-picker hidden>条目<select data-charge-item></select></label>' +
+      '<label data-stage-picker hidden>轮次<select data-phase></select></label></div>' +
+      '<div class="charge-properties"><fieldset data-panel="mechanisms"><legend>额外机制</legend>' +
+      '<section class="charge-mechanism-card"><label><input type="checkbox" data-multiple> 多条蓄力</label>' +
+      '<small>整组挑战</small><p data-multiple-info hidden>按条目顺序操作，共用一个按钮。</p></section>' +
+      '<section class="charge-mechanism-card"><label><input type="checkbox" data-reverse> 反向第二轮</label>' +
+      '<small>当前条</small><p data-reverse-info hidden>到达第一轮终点后进入第二轮。可在上方切换轮次。</p></section>' +
+      '<section class="charge-mechanism-card"><label><input type="checkbox" data-band-enabled> 减速带</label>' +
+      '<small>当前条的当前轮</small><div class="charge-workbench-band" data-band-fields hidden>' +
+      [["start","入口 %",0,100],["end","出口 %",0,100],["step","点按推进 %",.01,100],["retreat","回退速度 %/秒",0,1000],
+        ["grace","出口宽松时间（秒）",0,60],["graceSpeed","宽松期速度 %/秒",0,1000]].map(([key,label,min,max]) =>
+        field("band-" + key,label,min,max)).join("") +
+      '<label>宽松期后<select name="band-after"><option value="curve">恢复基础速度曲线</option><option value="fixed">使用固定速度</option></select></label>' +
+      '<div data-band-fixed>' + field("band-afterSpeed","宽松期后速度 %/秒",0,1000) + '</div></div><output data-band-error></output></section>' +
+      '</fieldset>' +
+      '<fieldset data-panel="zones"><legend>三区判定</legend>' +
       field("low", "刚好起点 %", 1, 98) + field("high", "超过起点 %", 2, 99) +
-      colors("meter", [["lowColor", "未达到颜色"], ["passColor", "刚好颜色"], ["highColor", "超过颜色"]]) +
+
       '</fieldset><fieldset data-panel="meter"><legend>蓄力条</legend>' +
       field("meter.x", "横向 %", 0, 100) + field("meter.y", "纵向 %", 0, 100) +
       field("meter.width", "宽度 %", 5, 100) + field("meter.height", "高度", 4, 80) +
-      colors("meter", [["trackColor", "边框"], ["needleColor", "游标"]]) +
+      colors("meter", [["trackColor", "边框"], ["needleColor", "游标"], ["lowColor", "未达到颜色"], ["passColor", "刚好颜色"], ["highColor", "超过颜色"]]) +
       '</fieldset><fieldset data-panel="button"><legend>蓄力按钮</legend>' +
       field("button.x", "横向 %", 0, 100) + field("button.y", "纵向 %", 0, 100) +
       field("button.size", "直径", 24, 200) + colors("button", [["color", "按钮底色"]]) +
-      '</fieldset><fieldset data-panel="curve"><legend>时间 / 速度</legend>' +
+      '</fieldset><fieldset data-panel="scoring"><legend>落点评分</legend>' +
+      scoringFields.map(([key,label,min,max]) => field("score-" + key,label,min,max)).join("") +
+      '<p>横轴：阶段落点（%） · 纵轴：精度分（0–100）。区间中心固定为满分。</p><svg data-score-chart viewBox="0 0 320 125" aria-label="阶段落点与精度评分"></svg></fieldset>' +
+      '<fieldset data-panel="difficulty"><legend>动态难度</legend><label><input type="checkbox" name="difficulty-enabled"> 启用</label>' +
+      '<div data-difficulty-fields hidden><div class="difficulty-simple">' +
+      simpleDifficulty.map(([key,label,hint,marks]) => '<label><span>' + label + ' <output data-simple-value="' + key + '"></output></span>' +
+        '<input type="range" min="0" max="100" step="1" name="simple-' + key + '"><span class="difficulty-marks">' +
+        marks.map(mark => '<span>' + mark + '</span>').join("") + '</span><small>' + hint + '</small></label>').join("") +
+      '<output data-difficulty-summary></output></div><details class="difficulty-advanced"><summary>高级设置 <span class="charge-custom-tag" data-advanced-tag hidden>已自定义</span></summary>' +
+      difficultyFields.map(([key,label,min,max]) => '<div' + (key === "midpoint" ? ' data-response-midpoint hidden' : '') + '>' +
+        field("difficulty-" + key,label,min,max,key === "minimum" ? 1 : .0001) + '</div>').join("") +
+      field("difficulty-raiseStep","变难单次上限（留空沿用通用上限）",0,2,.0001) +
+      field("difficulty-lowerStep","变简单单次上限（留空沿用通用上限）",0,2,.0001) +
+      '<label>成绩偏差 → 调整量<select name="difficulty-response"><option value="linear">线性</option><option value="smooth">平滑 S 形</option><option value="custom">自定义折线</option></select></label>' +
+      adjustments.map(([key,label]) => '<div data-difficulty-adjust="' + key + '"><label><input type="checkbox" name="adjust-' + key + '-enabled"> ' + label + '</label>' +
+        field("adjust-" + key + "-max", "最大变化量", 0, 300) +
+        field("adjust-" + key + "-lower", "参数下限", key === "local" ? -300 : 0, key === "local" ? 0 : 600) +
+        field("adjust-" + key + "-upper", "参数上限", 0, 600) + '</div>').join("") +
+      '<p>减速带和速度接续段保留原规则。接续段会承接上一段实际使用的曲线。</p></details>' +
+      '<details><summary>调试信息 · 试玩记录</summary><button type="button" class="mini-btn" data-difficulty-reset>重置难度状态</button><output data-difficulty-debug></output>' +
+      '<svg data-difficulty-chart viewBox="0 0 320 125" aria-label="基础和实际速度对比"></svg></details></div>' +
+      '</fieldset><fieldset data-panel="curve"><legend data-curve-title>速度曲线</legend>' +
+      '<label data-link-curve-row hidden>速度衔接<select data-link-curve><option value="separate">独立起算</option><option value="continue">延续上一段</option></select></label>' +
+      '<p data-link-curve-note hidden>预览按前段走满绘制；试玩从实际结束时的速度曲线接续。</p>' +
       '<div class="field-row"><button class="mini-btn" type="button" data-custom>转为自定义</button>' +
       '<button class="mini-btn" type="button" data-param>重新生成参数曲线</button></div>' +
-      '<div data-parameters>' + field("initial", "初速度 %/秒", 0, 300) + field("acceleration", "加速度", 0, 300) + '</div>' +
+      '<label data-mode-row>速度函数<select data-curve-mode><option value="parameters">初速度＋恒定加速度</option><option value="function">函数预设</option><option value="custom">手动关键点</option></select></label>' +
+      '<div data-parameters>' + field("initial", "初速度 %/秒", 0, 300) + field("acceleration", "加速度 %/秒²", 0, 300) + '</div>' +
+      '<div data-functions hidden><label>函数<select name="function-shape"><option value="linear">线性</option><option value="power">幂函数</option><option value="sine">正弦缓变</option><option value="exponential">指数</option><option value="bezier">贝塞尔</option></select></label>' +
+      field("function-initial","初速度 %/秒",0,300) + field("function-growth","速度增长量 %/秒",0,600) +
+      field("function-duration","过渡时间（秒）",.25,30) + field("function-amount","指数／贝塞尔控制点 1",0,8) +
+      field("function-control","贝塞尔控制点 2",0,1) + '</div>' +
+      '<details class="charge-curve-editor"><summary><span data-curve-toggle>展开曲线编辑区</span><svg viewBox="0 0 320 180" data-mini-curve aria-hidden="true"><path fill="none" stroke="#80c9ff" stroke-width="5"/></svg></summary>' +
       field("axisTime", "横轴范围（秒）", .25, 30) + field("axisSpeed", "纵轴范围（%/秒）", 1, 2000) +
       '<svg data-charge-curve viewBox="0 0 320 180" style="touch-action:none" aria-label="速度曲线">' +
       '<path d="M38 12V150H310" stroke="#8493a5" fill="none"/><text x="3" y="10" fill="#ced8e5" font-size="9">%/秒</text>' +
@@ -6881,7 +6953,7 @@
       '<button class="mini-btn" type="button" data-remove-key>删除选中点</button>' +
       field("t", "关键点时间", 0, 1000, "any") + field("v", "速度 %/秒", 0, 300000, "any") +
       field("inSlope", "入切线", -300000, 300000, "any") + field("outSlope", "出切线", -300000, 300000, "any") +
-      '</div></fieldset></aside></div><button class="btn primary" type="submit">保存蓄力样例</button></form>' });
+      '</div></details><output data-curve-summary></output></fieldset></div></aside></div></form>' });
     const form = $("[data-single-charge]");
     const get = (selector) => form.querySelector(selector);
     const graph = get("[data-charge-curve]");
@@ -6919,6 +6991,7 @@
     get("[data-sample-cancel]").onclick = () => { pendingSwitch = null; guard.hidden = true; };
     get("[data-sample-discard]").onclick = () => { if (pendingSwitch !== null && !saving) openSingleChargeMaker(pendingSwitch); };
     const validate = () => {
+      if (get("[data-band-error]").textContent) { selectPart("mechanisms"); return false; }
       if (preset.stages.some(({ low, high }) => !(high > low))) { toast("每一轮的超过起点必须大于刚好起点"); return false; }
       return form.reportValidity();
     };
@@ -6944,7 +7017,50 @@
         else samplePicker.options[0].textContent = name;
       }
     };
-    const set = (key, value) => { form.elements.namedItem(key).value = value; };
+    const ranges = new Map([...form.querySelectorAll("[data-charge-range]")].map(input => [input.dataset.chargeRange, input]));
+    function syncRange(field) {
+      const range = ranges.get(field.name);
+      if (!range) return;
+      range.disabled = field.disabled || field.value === "";
+      if (field.value !== "") range.value = field.value;
+    }
+    const set = (key, value) => {
+      const field = form.elements.namedItem(key);
+      field.value = value;
+      syncRange(field);
+    };
+    for (const name of ["data-link-curve", "data-curve-mode"]) {
+      const select = get("[" + name + "]");
+      const group = document.createElement("span");
+      group.className = "charge-segments";
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-label", name === "data-link-curve" ? "速度衔接" : "速度函数");
+      for (const option of select.options) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "mini-btn";
+        button.value = option.value;
+        button.textContent = option.textContent;
+        button.onclick = () => {
+          if (select.value === option.value) return;
+          select.value = option.value;
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+        group.append(button);
+      }
+      const label = select.parentElement;
+      label.before(group);
+      label.classList.add("charge-native-mode");
+      select.segmentGroup = group;
+    }
+    function syncSegments() {
+      for (const name of ["data-link-curve", "data-curve-mode"]) {
+        const select = get("[" + name + "]");
+        select.segmentGroup.hidden = select.parentElement.hidden;
+        for (const button of select.segmentGroup.children)
+          button.setAttribute("aria-pressed", String(button.value === select.value));
+      }
+    }
     const getNumber = (key) => Number(form.elements.namedItem(key).value);
     const selectPart = (part) => {
       for (const panel of form.querySelectorAll("[data-panel]")) panel.hidden = panel.dataset.panel !== part;
@@ -6959,32 +7075,134 @@
     let selected = 0;
     let drag;
     const axes = () => ({ time: Math.max(.25, getNumber("axisTime")), speed: Math.max(1, getNumber("axisSpeed")) });
+    const continuesCurve = () => Boolean(stage.continueCurve && (stageIndex || itemIndex));
+    const bandToggle = get("[data-band-enabled]");
+    const bandFields = get("[data-band-fields]");
+    const phaseName = index => index ? "反向第二轮" : "第一轮";
+    const bandMark = segment => segment?.bands?.[0]?.enabled ? " · 减速带" : "";
+    const itemName = index => String(index + 1).padStart(2, "0");
+    function showBand() {
+      renderItems();
+      phase.replaceChildren(...preset.stages.slice(0, preset.reverseEnabled ? 2 : 1)
+        .map((segment, index) => new Option(phaseName(index) + bandMark(segment), index)));
+      phase.value = String(stageIndex);
+      get("[data-charge-path]").textContent = "条目 " + itemName(itemIndex) + " / " + phaseName(stageIndex);
+      get("[data-stage-picker]").hidden = !preset.reverseEnabled;
+      get("[data-multiple-info]").hidden = !multiple.checked;
+      get("[data-reverse-info]").hidden = !preset.reverseEnabled;
+      const band = stage.bands?.[0] || api.bandDefaults();
+      bandToggle.checked = band.enabled;
+      bandFields.hidden = !band.enabled;
+      get("[data-band-fixed]").hidden = band.after !== "fixed";
+      for (const [key, value] of Object.entries(band)) if (key !== "enabled") {
+        const field = form.elements.namedItem("band-" + key);
+        field.value = value;
+        field.disabled = !band.enabled || (key === "afterSpeed" && band.after !== "fixed");
+        syncRange(field);
+      }
+      get("[data-band-error]").textContent = "";
+    }
+    function updateBand() {
+      const band = { ...api.bandDefaults(), ...stage.bands?.[0], enabled: bandToggle.checked };
+      if (band.enabled && stage.bands?.[0]?.enabled) {
+        for (const key of Object.keys(band)) if (key !== "enabled") {
+          const field = form.elements.namedItem("band-" + key);
+          if (field.value === "" || !field.validity.valid) {
+            get("[data-band-error]").textContent = "请填写范围内的数值。";
+            return;
+          }
+          band[key] = key === "after" ? field.value : Number(field.value);
+        }
+      }
+      const bands = [band, ...(stage.bands || []).slice(1)];
+      try { api.bandOf({ bands }); }
+      catch (error) { get("[data-band-error]").textContent = error.message; return; }
+      stage.bands = bands;
+      showBand();
+      reset();
+    }
+    bandToggle.onchange = updateBand;
+    function showSimpleDifficulty() {
+      const policy = stage.difficulty || {};
+      get("[data-response-midpoint]").hidden = policy.response !== "custom";
+      const advanced = difficultyFields.some(([key,,,,fallback]) => policy[key] != null && policy[key] !== fallback) ||
+        Boolean(policy.response && policy.response !== "linear") || policy.raiseStep != null || policy.lowerStep != null ||
+        policy.limit != null && policy.limit !== 2 || Object.values(policy.adjustments || {}).some(option =>
+          option.enabled || option.max != null || option.lower != null || option.upper != null);
+      get("[data-advanced-tag]").hidden = !advanced;
+      const summary = simpleDifficulty.map(([key, label, , marks]) => {
+        const value = api.simpleDifficultyValue(policy, key);
+        const slider = form.elements["simple-" + key];
+        slider.value = value ?? 50;
+        slider.classList.toggle("is-custom", value == null);
+        const caption = value == null ? "自定义" : value === 0 ? (key === "limit" ? "固定" : "关闭") :
+          marks[value <= 33 ? 0 : value <= 66 ? 1 : 2] + " " + value;
+        slider.setAttribute("aria-valuetext", caption);
+        get('[data-simple-value="' + key + '"]').textContent = caption;
+        return label + " " + caption;
+      });
+      get("[data-difficulty-summary]").textContent = summary.join(" · ");
+    }
     function showKeys() {
+      showBand();
+      get("[data-curve-title]").textContent = (multiple.checked ? "第 " + (itemIndex + 1) + " 条 · " : "") +
+        (stageIndex ? "反向第二轮" : "第一轮") + "速度曲线";
+      get("[data-link-curve-row]").hidden = !(stageIndex || itemIndex);
+      get("[data-link-curve]").value = continuesCurve() ? "continue" : "separate";
+      get("[data-link-curve-note]").hidden = !continuesCurve();
       const custom = stage.curve.mode === "custom";
-      get("[data-parameters]").hidden = custom;
-      get("[data-key-properties]").hidden = !custom;
-      get("[data-custom]").hidden = custom;
-      get("[data-param]").hidden = !custom;
+      const presetCurve = stage.curve.mode === "function";
+      get("[data-mode-row]").hidden = continuesCurve();
+      get("[data-curve-mode]").value = stage.curve.mode;
+      syncSegments();
+      get("[data-functions]").hidden = !presetCurve || continuesCurve();
+      if (presetCurve) for (const key of ["shape","initial","growth","duration","amount","control"]) set("function-" + key, stage.curve[key]);
+      for (const [key,,,,fallback] of scoringFields) set("score-" + key, stage.scoring?.[key] ?? fallback);
+      const policy = stage.difficulty || {};
+      form.elements["difficulty-enabled"].checked = Boolean(policy.enabled);
+      get("[data-difficulty-fields]").hidden = !policy.enabled;
+      for (const [key,,,,fallback] of difficultyFields) set("difficulty-" + key, policy[key] ?? fallback);
+      set("difficulty-response", policy.response || "linear");
+      set("difficulty-raiseStep", policy.raiseStep ?? "");
+      set("difficulty-lowerStep", policy.lowerStep ?? "");
+      showSimpleDifficulty();
+      for (const [key] of adjustments) {
+        get('[data-difficulty-adjust="' + key + '"]').hidden = key === "duration" ? !presetCurve : custom && key !== "local";
+        form.elements["adjust-" + key + "-enabled"].checked = Boolean(policy.adjustments?.[key]?.enabled);
+        set("adjust-" + key + "-max", policy.adjustments?.[key]?.max ?? (key === "duration" ? 1 : 25));
+        set("adjust-" + key + "-lower", policy.adjustments?.[key]?.lower ?? (key === "local" ? -300 : key === "duration" ? .25 : 0));
+        set("adjust-" + key + "-upper", policy.adjustments?.[key]?.upper ?? (key === "growth" ? 600 : key === "duration" ? 30 : 300));
+      }
+      get("[data-parameters]").hidden = custom || presetCurve || continuesCurve();
+      get("[data-key-properties]").hidden = !custom || continuesCurve();
+      get("[data-custom]").hidden = custom || continuesCurve();
+      get("[data-param]").hidden = !custom || continuesCurve();
       if (custom) {
         for (const [key, value] of Object.entries(stage.curve.keys[selected])) set(key, value);
         form.elements.t.disabled = selected === 0;
         get("[data-remove-key]").disabled = selected === 0;
       } else {
         set("initial", stage.curve.initial);
-        set("acceleration", stage.curve.acceleration);
+        if (!presetCurve) set("acceleration", stage.curve.acceleration);
       }
     }
     function plot() {
       const { time, speed } = axes();
+      const points = Array.from({ length: 101 }, (_, progress) =>
+        (progress ? "L" : "M") + (10 + progress * 3) + " " + (115 - api.scoreLanding(stage, progress).score));
+      get("[data-score-chart]").innerHTML = '<path d="' + points.join(" ") + '" fill="none" stroke="#edb66b" stroke-width="2"/>';
       const x = (t) => 38 + t / time * 272;
       const y = (v) => 150 - v / speed * 138;
       const curve = stage.curve;
+      const segment = api.previewSegment(config, itemIndex, stageIndex);
+      get("[data-curve-summary]").textContent = (continuesCurve() ? "延续上一段" : curve.mode === "custom" ?
+        "自定义 · " + curve.keys.length + " 个关键点" : "参数曲线") + " · 起始 " + api.sampleSegment(segment, 0).speed.toFixed(1) + " %/秒";
       const commands = Array.from({ length: 121 }, (_, i) => {
         const t = time * i / 120;
-        return (i ? "L" : "M") + x(t) + " " + y(api.sample(curve, t).speed);
+        return (i ? "L" : "M") + x(t) + " " + y(api.sampleSegment(segment, t).speed);
       }).join(" ");
       let markers = "";
-      if (curve.mode === "custom") {
+      if (!continuesCurve() && curve.mode === "custom") {
         markers = curve.keys.map((key, i) => '<circle data-key="' + i + '" cx="' + x(key.t) +
           '" cy="' + y(key.v) + '" r="5" fill="' + (i === selected ? "#ed9e16" : "#a7d6ff") + '"/>').join("");
         const key = curve.keys[selected];
@@ -6998,32 +7216,61 @@
       }
       form.elements.previewTime.max = String(time);
       const cursor = getNumber("previewTime");
-      const value = api.sample(curve, cursor);
+      const value = api.sampleSegment(segment, cursor);
       const progress = Math.min(100, value.progress);
       get("[data-preview-value]").textContent = cursor.toFixed(2) + " 秒 · " + value.speed.toFixed(2) +
         "%/秒 · " + progress.toFixed(2) + "% · " + (progress < stage.low ? "未达到" : progress < stage.high ? "刚好" : "超过");
+      get("[data-mini-curve] path").setAttribute("d", commands);
       get("[data-plot]").innerHTML = '<path d="' + commands + '" fill="none" stroke="#80c9ff" stroke-width="2"/>' +
         '<line x1="' + x(cursor) + '" x2="' + x(cursor) + '" y1="12" y2="150" stroke="#c7a978"/>' + markers +
         '<text x="8" y="23" font-size="9" fill="#ced8e5">' + speed + '</text>' +
         '<text x="272" y="166" font-size="9" fill="#ced8e5">' + time + '</text>';
     }
-    let trial = window.FMVDemoBuild.mountSingleCharge(get("[data-stage]"), () => config, {
-      active: () => get("[data-place]").checked, select: selectPart, stageIndex: () => stageIndex, sampleId,
+    const createTrial = () => window.FMVDemoBuild.mountSingleCharge(get("[data-stage]"), () => config, {
+      active: () => get("[data-place]").checked, select: selectPart, stageIndex: () => stageIndex,
+      difficultySession, difficultyReport: ({ landing, report, average }) => {
+        if (!report?.baseline) return;
+        const times = group => [group?.entry, group?.center, group?.exit, group?.window].map(value => value == null ? "—" : value.toFixed(2)).join(" / ");
+        get("[data-difficulty-debug]").textContent = (landing ? "落点 " + landing.score + " · " : "") +
+          "平滑成绩 " + (average?.toFixed(1) ?? "—") + " · " + report.reason +
+          "。入口／中心／出口／窗口（秒）：基础 " + times(report.baseline) + "；实际 " + times(report.actual) +
+          "。基础参数 " + JSON.stringify(report.base) + "；实际参数 " + JSON.stringify(report.curve);
+        const maxTime = Math.max(1, report.actual?.exit || 0, report.baseline?.exit || 0);
+        const paths = [report.base, report.curve].map(curve => Array.from({ length: 65 }, (_, index) =>
+          api.sample(curve, maxTime * index / 64).speed));
+        const maxSpeed = Math.max(1, ...paths.flat());
+        get("[data-difficulty-chart]").innerHTML = paths.map((path, i) => '<path d="' +
+          path.map((value, index) => (index ? "L" : "M") + (10 + index * 300 / 64) + " " + (115 - value * 100 / maxSpeed)).join(" ") +
+          '" fill="none" stroke="' + (i ? "#edb66b" : "#80c9ff") + '" stroke-width="2"/>').join("");
+      },
+      debug: true, itemIndex: () => itemIndex, selectItem: (index) => selectItem(index, false), sampleId,
       move(key, x, y) {
         bind[key].x = Math.round(Math.max(0, Math.min(100, x)) * 100) / 100;
-        bind[key].y = Math.round(Math.max(0, Math.min(100, y)) * 100) / 100;
+        if (key !== "meter" || !config.challenge.multiEnabled) bind[key].y = Math.round(Math.max(0, Math.min(100, y)) * 100) / 100;
         set(key + ".x", bind[key].x); set(key + ".y", bind[key].y);
         showStatus();
       },
     });
+    const difficultySession = chargeDifficultySession ||= window.FMVGameplayCharge.createDifficulty();
+    let trial = createTrial();
     const reset = () => { trial.reset(); showStatus(); };
+    const multiple = get("[data-multiple]");
+    const itemPicker = get("[data-charge-item]");
+    multiple.checked = Boolean(config.challenge.multiEnabled);
+    function renderItems() {
+      get("[data-item-picker]").hidden = !multiple.checked;
+      form.elements.namedItem("meter.y").closest(".charge-field").hidden = multiple.checked;
+      itemPicker.replaceChildren(...api.activeItems(config).map((item, index) => new Option(itemName(index) +
+        api.presetOf(config, index).stages.slice(0, api.presetOf(config, index).reverseEnabled ? 2 : 1)
+          .flatMap((segment, round) => bandMark(segment) ? [" · " + (round ? "反向" : "第一轮") + "有减速带"] : []).join(""), index)));
+      itemPicker.value = String(itemIndex);
+    }
     const reverse = get("[data-reverse]");
     const phase = get("[data-phase]");
     reverse.checked = Boolean(preset.reverseEnabled);
-    get("[data-stage-picker]").hidden = !reverse.checked;
     const switchStage = () => {
-      stageIndex = preset.reverseEnabled ? Number(phase.value) : 0;
-      stage = api.stageOf(config, stageIndex);
+      stageIndex = preset.reverseEnabled ? Number(phase.value || 0) : 0;
+      stage = api.stageOf(config, stageIndex, itemIndex);
       selected = 0;
       set("low", stage.low);
       set("high", stage.high);
@@ -7034,12 +7281,62 @@
       preset.reverseEnabled = reverse.checked;
       if (reverse.checked && !preset.stages[1]) preset.stages.push(api.reverseStage());
       if (!reverse.checked) phase.value = "0";
-      get("[data-stage-picker]").hidden = !reverse.checked;
       switchStage();
     };
     phase.onchange = switchStage;
+    get("[data-link-curve]").onchange = (event) => {
+      stage.continueCurve = event.target.value === "continue";
+      changed();
+    };
     const changed = () => { showKeys(); plot(); reset(); };
-    get("[data-reset]").onclick = reset;
+    function selectItem(index, clear = true) {
+      itemIndex = index;
+      itemPicker.value = String(index);
+      preset = api.presetOf(config, index);
+      bind.meter = config.objects[config.challenge.items[index].meterId];
+      for (const [key, value] of Object.entries(bind.meter)) set("meter." + key, value);
+      reverse.checked = Boolean(preset.reverseEnabled);
+      phase.value = "0";
+      stageIndex = 0;
+      stage = api.stageOf(config, 0, itemIndex);
+      selected = 0;
+      set("low", stage.low);
+      set("high", stage.high);
+      form.elements.high.setCustomValidity("");
+      showKeys();
+      plot();
+      if (clear) reset();
+    }
+    multiple.onchange = () => {
+      config.challenge.multiEnabled = multiple.checked;
+      if (multiple.checked) api.enableMultiple(config);
+      itemIndex = 0;
+      renderItems();
+      trial = createTrial();
+      selectItem(0);
+    };
+    itemPicker.onchange = () => selectItem(Number(itemPicker.value));
+    get("[data-reset]").onclick = () => { get("[data-place]").checked = false; reset(); };
+    const curveEditor = get(".charge-curve-editor");
+    curveEditor.ontoggle = () => { curveEditor.querySelector("[data-curve-toggle]").textContent = curveEditor.open ? "收起曲线编辑区" : "展开曲线编辑区"; };
+    get("[data-difficulty-reset]").onclick = () => {
+      trial.resetDifficulty();
+      get("[data-difficulty-debug]").textContent = "已清空难度状态";
+      get("[data-difficulty-chart]").replaceChildren();
+      reset();
+    };
+    get("[data-curve-mode]").onchange = (event) => {
+      const mode = event.target.value;
+      if (mode === "custom") stage.curve = api.toCustom(stage.curve, axes().time);
+      else {
+        if (stage.curve.mode === "custom" && !window.confirm("当前手绘曲线将被替换，是否继续？")) {
+          event.target.value = "custom"; syncSegments(); return;
+        }
+        stage.curve = api.normalizeCurve({ mode, initial: api.sample(stage.curve, 0).speed });
+      }
+      selected = 0;
+      changed();
+    };
     get("[data-custom]").onclick = () => {
       stage.curve = api.toCustom(stage.curve, axes().time);
       selected = 0;
@@ -7073,6 +7370,7 @@
     }
     graph.onpointerdown = (event) => {
       if (!event.isPrimary || event.button !== 0) return;
+      if (continuesCurve()) return;
       if (stage.curve.mode !== "custom" && event.target.matches("[data-plot] path")) {
         const matrix = graph.getScreenCTM();
         if (!matrix) return;
@@ -7116,7 +7414,44 @@
     graph.onlostpointercapture = () => { drag = null; };
     form.oninput = (event) => {
       const field = event.target;
+      if (field.dataset.chargeRange) {
+        const input = form.elements.namedItem(field.dataset.chargeRange);
+        input.value = field.value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        return;
+      }
       const name = field.name;
+      if (name) syncRange(field);
+      if (name.startsWith("simple-")) {
+        const policy = stage.difficulty ||= {};
+        api.setSimpleDifficulty(policy, name.slice(7), Number(field.value));
+        if (!policy.adjustments) policy.adjustments = { [stage.curve.mode === "custom" ? "local" : "initial"]: { enabled: true, max: 25 } };
+        showKeys(); plot(); reset(); return;
+      }
+      if (/^difficulty-(raise|lower)Step$/.test(name) && field.value === "") {
+        if (stage.difficulty) delete stage.difficulty[name.slice(11)];
+        showSimpleDifficulty(); reset(); return;
+      }
+      if (/^(score|difficulty|adjust|function)-/.test(name)) {
+        if (field.value === "" || !field.validity.valid) return;
+        const key = name.slice(name.indexOf("-") + 1);
+        const value = field.type === "checkbox" ? field.checked : field.type === "number" ? Number(field.value) : field.value;
+        if (name.startsWith("score-")) {
+          (stage.scoring ||= {})[key] = value;
+        } else if (name.startsWith("function-")) {
+          stage.curve = api.normalizeCurve({ ...stage.curve, [key]: value });
+        } else {
+          const policy = stage.difficulty ||= {};
+          if (name.startsWith("adjust-")) {
+            const [kind, setting] = key.split("-");
+            (((policy.adjustments ||= {})[kind]) ||= {})[setting] = value;
+          } else policy[key] = value;
+          get("[data-difficulty-fields]").hidden = !policy.enabled;
+          showSimpleDifficulty();
+        }
+        plot(); reset(); return;
+      }
+      if (name.startsWith("band-")) { updateBand(); return; }
       if (name === "high") field.setCustomValidity("");
       if (!name || field.value === "" || !field.validity.valid) return;
       if (["axisTime", "axisSpeed", "previewTime"].includes(name)) { plot(); return; }
