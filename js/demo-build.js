@@ -932,16 +932,16 @@
   function gameplayChargeConfig(input = {}) {
     const limit = (key, fallback, min, max) => Math.max(min, Math.min(max,
       Number.isFinite(Number(input[key] ?? fallback)) ? Number(input[key] ?? fallback) : fallback));
-    const low = limit("low", 35, 1, 98);
+    const low = limit("low", 35, 0, 100);
     return { curve: ["linear", "ease-in", "ease-out"].includes(input.curve) ? input.curve : "linear",
       speed: limit("speed", 25, 0, 300), acceleration: limit("acceleration", 25, 0, 300),
-      low, high: limit("high", 72, low + 1, 99),
+      low, high: limit("high", 72, low, 100),
       secondEnabled: input.secondEnabled === true || input.secondEnabled === "on",
       secondSpeed: limit("secondSpeed", 45, 0, 300),
       secondAcceleration: limit("secondAcceleration", 40, 0, 300),
       secondLow: limit("secondLow", 35, 1, 98),
       secondHigh: limit("secondHigh", 72, limit("secondLow", 35, 1, 98) + 1, 99),
-      band: input.band, vertical: Boolean(input.vertical), reverse: Boolean(input.reverse),
+      band: input.band, feedbackCuts:input.feedbackCuts, vertical: Boolean(input.vertical), reverse: Boolean(input.reverse),
       meterX: limit("meterX", 50, 0, 100), meterY: limit("meterY", 42, 0, 100),
       meterWidth: limit("meterWidth", 72, 5, 100), meterHeight: limit("meterHeight", 16, 4, 80),
       buttonX: limit("buttonX", 50, 0, 100), buttonY: limit("buttonY", 68, 0, 100),
@@ -952,6 +952,198 @@
       lowColor: /^#[0-9a-f]{6}$/i.test(input.lowColor) ? input.lowColor : "#dcb149",
       passColor: /^#[0-9a-f]{6}$/i.test(input.passColor) ? input.passColor : "#56bd78",
       highColor: /^#[0-9a-f]{6}$/i.test(input.highColor) ? input.highColor : "#dd6457" };
+  }
+
+  const feedbackCutDefaults = { lowFirst:20,lowLast:70,passFirst:40,passLast:60,highFirst:20,highLast:80 };
+  function chargeFeedbackTier(stage, progress, grade) {
+    const cut = { ...feedbackCutDefaults, ...stage.feedbackCuts };
+    if (grade === "low") {
+      const ratio = stage.low ? 100*progress/stage.low : 100;
+      return ratio < cut.lowFirst ? "lowWorst" : ratio < cut.lowLast ? "low" : "lowNear";
+    }
+    if (grade === "pass") {
+      const ratio = 100*(progress-stage.low)/(stage.high-stage.low);
+      return ratio >= cut.passFirst && ratio <= cut.passLast ? "passCenter" : "pass";
+    }
+    const ratio = stage.high < 100 ? 100*(progress-stage.high)/(100-stage.high) : 0;
+    return ratio < cut.highFirst ? "highNear" : ratio < cut.highLast ? "high" : "highFar";
+  }
+  function chargeFeedbackPreviewLanding(stage, tier) {
+    const c = { ...feedbackCutDefaults, ...stage.feedbackCuts };
+    const ratios = { lowWorst:c.lowFirst/2,low:(c.lowFirst+c.lowLast)/2,lowNear:(c.lowLast+100)/2,
+      pass:c.passFirst/2,passCenter:(c.passFirst+c.passLast)/2,highNear:c.highFirst/2,
+      high:(c.highFirst+c.highLast)/2,highFar:(c.highLast+100)/2 };
+    const [start,end] = tier.startsWith("low") ? [0,stage.low] :
+      tier.startsWith("high") ? [stage.high,100] : [stage.low,stage.high];
+    return start+(end-start)*(ratios[tier] ?? 50)/100;
+  }
+  function chargeFeedbackTracks(config, item, phase, channel, scope = 3) {
+    const api = globalThis.FMVGameplayCharge;
+    const fallback = channel.startsWith("low") ? "low" : channel.startsWith("pass") ? "pass" : channel.startsWith("high") ? "high" : channel;
+    return [config.feedback, api.presetOf(config, item).feedback, api.stageOf(config, phase, item)?.feedback]
+      .slice(0,scope).reduce((tracks, layer) => layer?.[channel] ?? layer?.[fallback] ?? tracks, []);
+  }
+
+  function chargeFeedbackBoundary(boundary, view) {
+    const base = { absolute: 100, low: view.low, high: view.high }[boundary.ref] ?? 100;
+    return Math.min(100, Math.max(0, base * boundary.value / 100));
+  }
+
+  function chargeLightBackground(frame) {
+    for (let element = frame; element; element = element.parentElement) {
+      const color = element.ownerDocument.defaultView.getComputedStyle(element).backgroundColor;
+      const components = color.match(/[\d.]+/g)?.map(Number) || [];
+      if (components.length >= 3 && (components[3] ?? 1) > .5)
+        return .2126*components[0] + .7152*components[1] + .0722*components[2] > 175;
+    }
+    return false;
+  }
+
+  const chargeFeedbackAdapters = {
+    builtin({ track, target, frame, view, meter, landing, drag }) {
+      let element = target;
+      let zone;
+      const generated = ["text", "ring", "overlay"].includes(track.effect);
+      const bounds = { low:[0,view.low], pass:[view.low,view.high], high:[view.high,100] }[track.target];
+      const frameRect = frame.getBoundingClientRect();
+      if (bounds && !generated) {
+        const [start,end] = bounds;
+        if (start === end) return { update() {}, release() {} };
+        zone = frame.ownerDocument.createElement("span");
+        Object.assign(zone.style, { position:"absolute", pointerEvents:"none", top:0, bottom:0, overflow:"hidden",
+          left:(view.reverse ? 100-end : start)+"%", width:(end-start)+"%" });
+        target.append(zone);
+        target = element = zone;
+      }
+      if (generated) {
+        element = frame.ownerDocument.createElement("span");
+        Object.assign(element.style, { position:"absolute", pointerEvents:"none", left:track.x + "%", top:track.y + "%",
+          translate:"-50% -50%", color:track.color, zIndex:track.layer, fontFamily:track.font, fontSize:track.size + "px",
+          textShadow:track.shadow, WebkitTextStroke:track.stroke + "px " + track.strokeColor, whiteSpace:"nowrap" });
+        if (track.effect === "text") {
+          element.textContent = track.text;
+          if (chargeLightBackground(frame) && /^#[\da-f]{6}$/i.test(track.color)) {
+            const [r,g,b] = track.color.slice(1).match(/../g).map(value => parseInt(value,16));
+            if (.2126*r + .7152*g + .0722*b > 150) element.style.color = "#20242b";
+          }
+        }
+        if (track.effect === "ring") Object.assign(element.style, { width:track.size + "px", aspectRatio:"1",
+          border:"2px solid currentColor", borderRadius:"50%" });
+        if (track.effect === "overlay") Object.assign(element.style, { inset:0, translate:"none", background:track.color });
+        const rect = (track.effect === "text" ? meter : target).getBoundingClientRect();
+        const x = track.effect === "text" ? (rect.left - frameRect.left + rect.width * (landing ?? 50) / 100) / frameRect.width * 100 + track.x - 50 :
+          (rect.left - frameRect.left + rect.width * track.x / 100) / frameRect.width * 100;
+        const y = track.effect === "text" ? (rect.top - frameRect.top + rect.height / 2) / frameRect.height * 100 + track.y - 36 :
+          (rect.top - frameRect.top + rect.height * track.y / 100) / frameRect.height * 100;
+        if (track.effect !== "overlay") { element.style.left = x + "%"; element.style.top = y + "%"; }
+        frame.append(element);
+      }
+      if (drag) {
+        const handle = frame.ownerDocument.createElement("button");
+        handle.type = "button";
+        handle.textContent = "↕";
+        handle.setAttribute("aria-label","拖动反馈位置");
+        const rect = target.getBoundingClientRect();
+        Object.assign(handle.style,{position:"absolute",zIndex:9999,touchAction:"none",cursor:"grab",
+          left:generated && track.effect !== "overlay" ? element.style.left : ((rect.left-frameRect.left+rect.width/2)/frameRect.width*100 + track.x-50)+"%",
+          top:generated && track.effect !== "overlay" ? element.style.top : ((rect.top-frameRect.top+rect.height/2)/frameRect.height*100 + track.y-36)+"%",
+          transform:"translate(-50%,-50%)"});
+        frame.append(handle);
+        handle.onpointerdown = event => {
+          event.preventDefault();
+          handle.setPointerCapture(event.pointerId);
+          const x=event.clientX,y=event.clientY;
+          handle.onpointermove = e => {
+            const dx=(e.clientX-x)/frameRect.width*100,dy=(e.clientY-y)/frameRect.height*100;
+            handle.style.translate=e.clientX-x+"px "+(e.clientY-y)+"px";
+            element.style.translate=generated ? "calc(-50% + "+(e.clientX-x)+"px) calc(-50% + "+(e.clientY-y)+"px)" : (e.clientX-x)+"px "+(e.clientY-y)+"px";
+            handle.onpointerup=()=>drag(track.x+dx,track.y+dy);
+          };
+          handle.onlostpointercapture=()=>{ handle.onpointermove=null; };
+        };
+        element.chargeFeedbackHandle=handle;
+      }
+      const value = (n) => {
+        switch (track.effect) {
+          case "move": return { translate:n + "px" };
+          case "shake": return { translate:n + "px" };
+          case "scale": case "ring": return { scale:String(n) };
+          case "rotate": return { rotate:n + "deg" };
+          case "glow": return { filter:"drop-shadow(0 0 " + Math.max(0,n) + "px " + track.color + ")" };
+          case "color": return { backgroundColor:"color-mix(in srgb, transparent, " + track.color + " " + n + "%)" };
+          default: return { opacity:String(n) };
+        }
+      };
+      let animation;
+      return {
+        update(ratio, seconds, envelope = 1) {
+          let n = track.from + (track.to - track.from) * ratio;
+          if (track.effect === "shake") n *= Math.sin(seconds * 55);
+          animation?.cancel();
+          const style = value(n);
+          if (!generated && track.x != null && track.y != null) {
+            const shiftX = frameRect.width * (track.x-50)/100, shiftY = frameRect.height * (track.y-36)/100;
+            style.translate = (shiftX + (parseFloat(style.translate) || 0)) + "px " + shiftY + "px";
+          }
+          if ("opacity" in style) style.opacity = Number(style.opacity) * envelope;
+          else if (envelope < 1) style.opacity = envelope;
+          animation = element.animate([style, style], { duration:1, fill:"both" });
+          animation.pause();
+          animation.currentTime = 0;
+        },
+        release() { animation?.cancel(); element.chargeFeedbackHandle?.remove(); if (drag && !generated) element.style.removeProperty("translate"); if (generated) element.remove(); zone?.remove(); },
+      };
+    },
+  };
+
+  function createChargeFeedback(frame, meters, button) {
+    const instances = new Map();
+    function draw(tracks, meterIndex, view, position, seconds, channel, landing, inspect = false, move) {
+      const meter = meters[meterIndex];
+      if (!meter) return;
+      const active = new Set();
+      tracks.forEach((track, index) => {
+        const process = channel === "process";
+        const start = process ? chargeFeedbackBoundary(track.start,view) : track.at;
+        const end = process ? chargeFeedbackBoundary(track.end,view) : start + track.duration;
+        if (!inspect && (position < start || position > end || end <= start)) return;
+        const key = channel + ":" + meterIndex + ":" + index;
+        const adapter = chargeFeedbackAdapters[track.resource?.type || "builtin"];
+        if (!adapter) return;
+        active.add(key);
+        let entry = instances.get(key);
+        if (!entry || entry.track !== track || (inspect && entry.landing !== landing) || entry.draggable !== Boolean(move)) {
+          entry?.player.release();
+          const targets = { meter, fill:meter.children[1], cursor:meter.children[2], button, screen:frame };
+          const target = targets[track.target] || (["low","pass","high"].includes(track.target) ? meter : frame);
+          entry = { track, landing, draggable:Boolean(move), started:seconds, player:adapter({ track, target, frame, view, meter, landing, drag:move ? (x,y) => move(index,x,y) : null }) };
+          instances.set(key,entry);
+        }
+        const fraction = inspect ? .5 : (position-start)/(end-start);
+        const localTime = process ? seconds-entry.started : position-start;
+        const fadeIn = Math.max(0,Number(track.fadeIn) || 0);
+        const fadeOut = Math.max(0,Number(track.fadeOut) || 0);
+        const envelope = inspect ? 1 : Math.min(1, fadeIn ? localTime/fadeIn : 1,
+          !process && fadeOut ? (end-position)/fadeOut : 1);
+        entry.exited = null;
+        entry.ratio = track.ease === "smooth" ? fraction*fraction*(3-2*fraction) : fraction;
+        entry.envelope = Math.max(0,envelope);
+        entry.player.update(entry.ratio,process ? seconds : localTime,entry.envelope);
+      });
+      for (const [key, entry] of instances) if (key.startsWith(channel + ":") && !active.has(key)) {
+        const fadeOut = !inspect && channel === "process" ? Number(entry.track.fadeOut) || 0 : 0;
+        if (fadeOut > 0) {
+          entry.exited ??= seconds;
+          const remaining = 1 - (seconds-entry.exited)/fadeOut;
+          if (remaining > 0) {
+            entry.player.update(entry.ratio,seconds,entry.envelope*remaining);
+            continue;
+          }
+        }
+        entry.player.release(); instances.delete(key);
+      }
+    }
+    return { draw, active:() => instances.size > 0, clear() { for (const entry of instances.values()) entry.player.release(); instances.clear(); } };
   }
 
   function mountGameplayCharge(container, readConfig, edit = {}) {
@@ -973,10 +1165,33 @@
       const label = container.ownerDocument.createElement("span");
       label.textContent = String(index + 1).padStart(2, "0");
       label.setAttribute("aria-hidden", "true");
-      Object.assign(label.style, { pointerEvents: "none", color: "#d2dde7", font: "600 12px monospace" });
+      Object.assign(label.style, { pointerEvents: "none", color: "#d2dde7", textShadow:"0 1px 2px #000, 0 0 4px #000", font: "600 12px monospace" });
       container.append(label);
       return label;
     }) : [];
+    const feedback = createChargeFeedback(container, meters, button);
+    let feedbackFrame;
+    let outcome;
+    let lastState;
+    let lastResult;
+    let inspecting = false;
+    function animateFeedback(now) {
+      if (!container.isConnected) { feedback.clear(); return; }
+      const index = lastState?.current;
+      const current = lastState?.items[index];
+      if (current?.pressAt != null && !current.result) feedback.draw(edit.tracks?.(index,current.stageIndex,"process") || [],
+        index, readConfig(current.stageIndex,index), current.progress, now/1000, "process", current.position);
+      else feedback.draw([], 0, {}, 0, now/1000, "process");
+      if (outcome) {
+        const elapsed = (now-outcome.time)/1000;
+        feedback.draw(outcome.tracks,outcome.index,readConfig(outcome.phase,outcome.index),elapsed,elapsed,"result",outcome.landing);
+        if (elapsed >= outcome.duration) {
+          feedback.draw([],0,{},0,0,"result");
+          outcome = null;
+        }
+      }
+      if (lastState?.running || outcome || feedback.active()) feedbackFrame = requestAnimationFrame(animateFeedback);
+    }
     let hold;
     let frame;
     const place = (element, x, y) => Object.assign(element.style, {
@@ -1020,8 +1235,12 @@
       button.style.background = config.buttonColor;
       cursor.style.background = config.needleColor;
       const direction = config.vertical ? (config.reverse ? "to bottom" : "to top") : (config.reverse ? "to left" : "to right");
-      bar.style.background = "linear-gradient(" + direction + "," + config.lowColor + " " + config.low + "%," + config.passColor + " " + config.low +
-        "% " + config.high + "%," + config.highColor + " " + config.high + "%)";
+      const stops = [
+        config.low > 0 && config.lowColor + " 0% " + config.low + "%",
+        config.passColor + " " + config.low + "% " + config.high + "%",
+        config.high < 100 && config.highColor + " " + config.high + "% 100%",
+      ].filter(Boolean);
+      bar.style.background = stops.length === 1 ? config.passColor : "linear-gradient(" + direction + "," + stops.join(",") + ")";
       bar.style.filter = "brightness(.48)";
       const position = config.reverse ? 100 - progress : progress;
       fill.style.background = bar.style.background;
@@ -1032,6 +1251,18 @@
       meter.setAttribute("aria-valuenow", String(Math.round(progress)));
     }
     function paintAll(state) {
+      if (state && edit.tracks) {
+        lastState = state;
+        const index = state.items.findLastIndex(item => item.result);
+        const item = state.items[index];
+        if (item && item.result !== lastResult) {
+          lastResult = item.result;
+          const tracks = item.result.grade ? edit.tracks(index,item.stageIndex,chargeFeedbackTier(readConfig(item.stageIndex,index),item.progress,item.result.grade)) : [];
+          outcome = { index, tracks, phase:item.stageIndex, landing:item.position, time:item.atMs, duration:Math.max(0,...tracks.map(t=>t.at+t.duration)) };
+        }
+        cancelAnimationFrame(feedbackFrame);
+        animateFeedback(performance.now());
+      }
       meters.forEach((meter, index) => {
         const item = state?.items[index];
         const view = gameplayChargeConfig(readConfig(item?.stageIndex, index));
@@ -1049,6 +1280,7 @@
     function begin(id) {
       if (hold) return;
       hold = { id };
+      if (inspecting) { feedback.clear(); inspecting = false; }
       cancelAnimationFrame(frame);
       paintAll(edit.runtime.input("press", performance.now()));
       button.textContent = "松手";
@@ -1104,7 +1336,19 @@
     };
     button.onblur = () => { if (hold?.id === "key") end("key", true); };
     update();
+    update.previewFeedback = (index, phase, channel, value, tracks, inspect = false, move, previewLanding) => {
+      inspecting = true;
+      cancelAnimationFrame(feedbackFrame);
+      const view = gameplayChargeConfig(readConfig(phase,index));
+      if (channel === "process") paint(meters[index],view,value,"current");
+      const center = previewLanding ?? (view.low + view.high) / 2;
+      feedback.draw(tracks,index,view,value,performance.now()/1000,channel === "process" ? "process" : "result", view.reverse ? 100 - center : center, inspect, move);
+    };
     update.clearInput = () => {
+      cancelAnimationFrame(feedbackFrame);
+      feedback.clear();
+      lastState = lastResult = outcome = null;
+      inspecting = false;
       cancelAnimationFrame(frame);
       hold = null;
       button.textContent = "按住";
@@ -1128,12 +1372,19 @@
     return { ...settings, activeSampleId: copy.id, samples };
   }
 
+  function removeGameplaySample(settings = {}, id) {
+    const samples = gameplaySamples(settings).filter(sample => sample.id !== id);
+    const { v2, ...rest } = settings;
+    return { ...rest, samples, activeSampleId: samples.find(sample => sample.id === settings.activeSampleId)?.id || samples[0]?.id || "" };
+  }
+
   function mountSingleCharge(stage, readConfig, layout = {}) {
     const api = globalThis.FMVGameplayCharge;
     let config = readConfig();
     const difficulty = layout.difficultySession || api.createDifficulty();
     const start = (time) => api.createChallenge(config, time, layout.sampleId, difficulty);
     let run = start(performance.now());
+    let feedbackConfig = structuredClone(config);
     const redraw = (stageIndex, itemIndex = 0) => api.viewOf(config,
       stageIndex ?? (itemIndex === (layout.itemIndex?.() || 0) ? layout.stageIndex?.() || 0 : 0), itemIndex);
     let displayed = null;
@@ -1141,8 +1392,14 @@
       const current = state.items[state.current];
       if (layout.debug && current) {
         const modes = { normal: "长按推进", band: "点按突破", grace: "出口宽松期", after: "正常结算" };
-        debug.textContent = current.pressAt == null ? "等待按下" : modes[current.mode] + " · 基础 " +
-          current.speed.toFixed(1) + " · 实际 " + current.actualSpeed.toFixed(1) + " %/秒";
+        const info = run.readout();
+        const offset = info.offset ? (info.offset > 0 ? "+" : "") + (info.offset*100).toFixed(1) + "%" : "基础";
+        debug.textContent = "实时难度  " + (info.enabled ? offset : "未启用") +
+          (info.window == null ? "" : " · 刚好区 " + Math.round(info.window*1000) + " ms") +
+          (info.reason ? "\n" + info.reason : "") + "\n速度公式  v(t) = " + info.formula +
+          "\nt = " + info.elapsed.toFixed(3) + " 秒（累计曲线时间） · " + (current.pressAt == null ? "等待按下" : modes[current.mode]) +
+          "\n曲线 " + current.speed.toFixed(2) + " · 实际 " + current.actualSpeed.toFixed(2) + " %/秒" +
+          "\n当前量 " + current.quantity.toFixed(2) + " / " + current.capacity + " · 储存量 " + current.storage.toFixed(2);
       }
       const settled = state.items.findLast(item => item.result)?.result;
       if (settled && settled !== displayed) {
@@ -1150,7 +1407,7 @@
         const last = run.data().results.at(-1);
         layout.difficultyReport?.({ landing: settled.landing,
           report: last?.adjustments[last.state.stageIndex],
-          average: last?.state.average });
+          average: last?.state.average, correction:last?.state.correction });
       }
       if (state.result) {
         const result = state.result;
@@ -1168,6 +1425,7 @@
       input(type, time) {
         if (type === "press" && (run.data().records[0].state.pressAt == null || (api.activeItems(config).length === 1 && run.data().state.result))) {
           config = readConfig();
+          feedbackConfig = structuredClone(config);
           run = start(time);
           outcome.textContent = "";
         }
@@ -1183,16 +1441,20 @@
     }
     outcome.setAttribute("aria-live", "polite");
     const debug = stage.ownerDocument.createElement("output");
-    debug.style.cssText = "display:block;min-height:1.5em;text-align:center";
-    if (layout.debug) debug.textContent = "等待按下";
+    const idleDebug = () => {
+      const selected = api.stageOf(config, layout.stageIndex?.() || 0, layout.itemIndex?.() || 0);
+      debug.textContent = "实时难度  " + (selected.difficulty?.enabled ? "待开始" : "未启用") + "\n速度公式  v(t) = " + api.speedFormula(selected.curve) + "\n等待按下";
+    };
+    debug.style.cssText = "display:block;min-height:4em;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;padding:4px 6px;background:#151c24;font-size:.82em;line-height:1.25";
+    if (layout.debug) idleDebug();
     stage.replaceChildren(wrapper, outcome, ...(layout.debug ? [debug] : []));
-    const repaint = mountGameplayCharge(wrapper, redraw, { ...layout, runtime, itemCount: api.activeItems(config).length });
-    return { repaint, resetDifficulty: () => difficulty.reset(layout.sampleId ?? null), reset() {
+    const repaint = mountGameplayCharge(wrapper, redraw, { ...layout, runtime, tracks: (item, phase, channel) => chargeFeedbackTracks(feedbackConfig,item,phase,channel), itemCount: api.activeItems(config).length });
+    return { repaint, previewFeedback: repaint.previewFeedback, resetDifficulty: () => difficulty.reset(layout.sampleId ?? null), reset() {
       repaint.clearInput();
       config = readConfig();
       run = start(performance.now());
       outcome.textContent = "";
-      if (layout.debug) debug.textContent = "等待按下";
+      if (layout.debug) idleDebug();
       repaint();
     }, data: () => run.data() };
   }
@@ -1560,8 +1822,8 @@
     prepareVideoFrame,
     chargeTailBackgroundEnabled: false,
     gameplaySamples,
-    storeGameplaySample,
-    mountSingleCharge,
+    storeGameplaySample, removeGameplaySample,
+    chargeFeedbackTracks, chargeFeedbackBoundary, chargeFeedbackTier, chargeFeedbackPreviewLanding, feedbackCutDefaults, mountSingleCharge,
     chargeOutcome,
     chargeLayers,
     paintChargeAppearance,
