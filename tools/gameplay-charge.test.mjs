@@ -399,3 +399,123 @@ test("range slider changes actual target windows monotonically within absolute b
   assert.deepEqual(values.map(([initial]) => initial), [25, 65, 90, 90]);
   assert.ok(values.slice(1).every(([, window], i) => window <= values[i][1]));
 });
+
+test("feedback track inheritance survives reload and follows referenced boundaries", () => {
+  globalThis.FMVGameplayCharge = charge;
+  const config = charge.fresh();
+  config.feedback = { process:[{ id:"base", start:{ ref:"low",value:70 } }], pass:[{ id:"pass" }] };
+  charge.stageOf(config).feedback = { process:[{ id:"stage", start:{ ref:"low",value:70 } }] };
+  const restored = JSON.parse(JSON.stringify(config));
+  assert.equal(build.chargeFeedbackTracks(restored,0,0,"process",1)[0].id,"base");
+  const [track] = build.chargeFeedbackTracks(restored,0,0,"process");
+  assert.equal(track.id,"stage");
+  assert.equal(build.chargeFeedbackTracks(restored,0,0,"pass")[0].id,"pass");
+  assert.equal(build.chargeFeedbackBoundary(track.start,{ low:40,high:70 }),28);
+  assert.equal(build.chargeFeedbackBoundary(track.start,{ low:50,high:70 }),35);
+});
+
+test("capacity separates quantity and storage and survives save, reverse and reset", () => {
+  const config = reverseFixture();
+  config.challenge.items[0].capacity = 200;
+  const restored = JSON.parse(JSON.stringify(config));
+  const run = charge.createRun(restored);
+  run.input("press",0);
+  const first = run.update(250);
+  assert.equal(first.quantity, first.progress * 2);
+  assert.equal(first.storage, 0);
+  const reverse = run.update(1250);
+  assert.equal(reverse.stageIndex, 1);
+  assert.equal(reverse.quantity, reverse.progress * 2);
+  assert.equal(reverse.position, 100 - reverse.progress);
+  run.reset(2000);
+  assert.equal(run.data().state.quantity, 0);
+  assert.equal(run.data().state.storage, 0);
+  assert.equal(run.data().state.capacity, 200);
+  const invalid = charge.fresh();
+  invalid.challenge.items[0].capacity = 0;
+  assert.throws(() => charge.createRun(invalid), RangeError);
+});
+
+test("explicit endpoint settlement stops before the configured reverse stage", () => {
+  const config = reverseFixture();
+  charge.stageOf(config).endpointAction = "settle";
+  const run = charge.createRun(JSON.parse(JSON.stringify(config)));
+  run.input("press",0);
+  assert.equal(run.update(3000).result.stageId,"first");
+  run.input("release",3100);
+  assert.equal(run.data().events.filter(event=>event.type==="result").length,1);
+});
+
+test("saved gameplay samples retain independent difficulty strategies in the playable build", () => {
+  const config = reverseFixture();
+  const first = charge.stageOf(config);
+  first.difficulty = { enabled:true, minimum:1, high:85, response:"custom", midpoint:.7,
+    adjustments:{ initial:{ enabled:true,max:25,lower:0,upper:150 } } };
+  charge.setSimpleDifficulty(first.difficulty,"raise",40);
+  charge.setSimpleDifficulty(first.difficulty,"limit",60);
+  charge.stageOf(config,1).difficulty = { enabled:false, minimum:4 };
+  let settings = build.storeGameplaySample(undefined,{ id:"original",name:"原样例",config });
+  const copy = build.gameplaySamples(settings)[0].config;
+  copy.presets.basic.stages[0].difficulty.minimum = 5;
+  settings = build.storeGameplaySample(settings,{ id:"copy",name:"副本",config:copy });
+  const project = JSON.parse(JSON.stringify({ meta:{ settings:{ gameplayDemo:settings } },nodes:[] }));
+  const story = build.buildStory(project);
+  const [original, savedCopy] = build.gameplaySamples(JSON.parse(JSON.stringify(story.gameplayDemo)));
+  assert.equal(story.gameplayDemo.activeSampleId,"copy");
+  assert.deepEqual(charge.stageOf(original.config).difficulty,first.difficulty);
+  assert.deepEqual(charge.stageOf(original.config,1).difficulty,{ enabled:false,minimum:4 });
+  assert.equal(charge.stageOf(savedCopy.config).difficulty.minimum,5);
+  const controller = charge.createDifficulty();
+  const center = charge.targetTimes(first.curve,first).center * 1000;
+  const run = charge.createChallenge(original.config,0,original.id,controller);
+  run.input("press",0);
+  run.input("release",center);
+  const next = charge.createChallenge(original.config,0,original.id,controller);
+  next.input("press",0);
+  assert.ok(next.data().records[0].adjustments[0].offset > 0);
+  assert.deepEqual(charge.stageOf(original.config).difficulty,first.difficulty);
+});
+
+test("perfect range includes both endpoints and can include automatic completion", () => {
+  const config = charge.fresh();
+  const stage = charge.stageOf(config);
+  stage.low = 0;
+  stage.high = 100;
+  const run = charge.createRun(config);
+  run.input("press",0);
+  assert.equal(run.input("release",0).result.grade,"pass");
+  run.reset(0);
+  run.input("press",0);
+  assert.equal(run.update(3000).result.grade,"pass");
+  assert.equal(run.data().state.result.progress,100);
+});
+test("short perfect windows scale only planned increases, before limits", () => {
+  const stage = { difficulty:{ enabled:true,raise:2,lower:2,step:.5,limit:2,raiseReference:1,raiseTimeMidpoint:.25 } };
+  const results=[.5,1,2].map(window => charge.createDifficulty().record(stage,"key",{score:100},{playedWindow:window}).correction);
+  assert.deepEqual(results.map(r=>r.coefficient),[.25,1,1]);
+  assert.deepEqual(results.map(r=>r.applied),[.125,.5,.5]);
+  assert.equal(charge.createDifficulty().record(stage,"key",{score:0},{playedWindow:.1}).correction.applied,-.5);
+});
+
+test("deleting a saved sample selects a remaining sample and does not restore deleted legacy data", () => {
+  const config = charge.fresh();
+  let settings = build.storeGameplaySample({ v2:config },{ id:"saved",name:"样例",config });
+  settings = build.removeGameplaySample(settings,"saved");
+  assert.equal(settings.activeSampleId,"existing-charge");
+  assert.equal(build.gameplaySamples(settings).length,1);
+  settings = build.removeGameplaySample(settings,"existing-charge");
+  assert.deepEqual(build.gameplaySamples(JSON.parse(JSON.stringify(settings))),[]);
+  assert.equal(settings.activeSampleId,"");
+});
+
+test("feedback tiers classify relative progress and preserve existing grade tracks", () => {
+  const stage = {low:40,high:80};
+  assert.deepEqual([0,8,28].map(p=>build.chargeFeedbackTier(stage,p,"low")),["lowWorst","low","lowNear"]);
+  assert.deepEqual([40,60,80].map(p=>build.chargeFeedbackTier(stage,p,"pass")),["pass","passCenter","pass"]);
+  assert.deepEqual([81,84,96].map(p=>build.chargeFeedbackTier(stage,p,"high")),["highNear","high","highFar"]);
+  stage.feedbackCuts={lowFirst:40};
+  assert.equal(build.chargeFeedbackTier(stage,12,"low"),"lowWorst");
+  const config = charge.fresh();
+  config.feedback={ low:[{effect:"text"}] };
+  assert.deepEqual(build.chargeFeedbackTracks(config,0,0,"lowNear"),config.feedback.low);
+});
