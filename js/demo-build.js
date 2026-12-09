@@ -1278,7 +1278,8 @@
       else button.textContent = "按住";
     }
     function begin(id) {
-      if (hold) return;
+      if (hold || edit.active?.()) return;
+      edit.onTrialStart?.();
       hold = { id };
       if (inspecting) { feedback.clear(); inspecting = false; }
       cancelAnimationFrame(frame);
@@ -1303,7 +1304,7 @@
         event.stopImmediatePropagation();
         const config = gameplayChargeConfig(readConfig(undefined, index));
         const rect = container.getBoundingClientRect();
-        drag = { id: event.pointerId, key, index, rect, x: config[key + "X"], y: config[key + "Y"],
+        drag = { id: event.pointerId, element, key, index, rect, x: config[key + "X"], y: config[key + "Y"],
           startX: event.clientX, startY: event.clientY };
         element.setPointerCapture(event.pointerId);
         if (key === "meter") edit.selectItem?.(index);
@@ -1350,7 +1351,12 @@
       lastState = lastResult = outcome = null;
       inspecting = false;
       cancelAnimationFrame(frame);
+      const pointer = hold?.id;
       hold = null;
+      const activeDrag = drag;
+      drag = null;
+      if (typeof pointer === "number" && button.hasPointerCapture(pointer)) button.releasePointerCapture(pointer);
+      if (activeDrag?.element.hasPointerCapture(activeDrag.id)) activeDrag.element.releasePointerCapture(activeDrag.id);
       button.textContent = "按住";
     };
     return update;

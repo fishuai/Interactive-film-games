@@ -7136,7 +7136,7 @@
         '<text x="272" y="166" font-size="9" fill="#ced8e5">' + time + '</text>';
     }
     const createTrial = () => window.FMVDemoBuild.mountSingleCharge(get("[data-stage]"), () => config, {
-      active: () => get("[data-place]").checked, select: selectPart, stageIndex: () => stageIndex,
+      active: () => get("[data-place]").checked, onTrialStart: () => cancelAnimationFrame(feedbackPlayback), select: selectPart, stageIndex: () => stageIndex,
       difficultySession, difficultyReport: ({ landing, report, average, correction }) => {
         if (!report?.baseline) return;
         const times = group => [group?.entry, group?.center, group?.exit, group?.window].map(value => value == null ? "—" : value.toFixed(2)).join(" / ");
@@ -7164,7 +7164,12 @@
     });
     const difficultySession = chargeDifficultySession ||= window.FMVGameplayCharge.createDifficulty();
     let trial = createTrial();
-    const reset = () => { trial.reset(); showStatus(); };
+    const reset = (keepLayout = false) => {
+      cancelAnimationFrame(feedbackPlayback);
+      if (!keepLayout) get("[data-place]").checked = false;
+      trial.reset();
+      showStatus();
+    };
     const multiple = get("[data-multiple]");
     const itemPicker = get("[data-charge-item]");
     multiple.checked = Boolean(config.challenge.multiEnabled);
@@ -7204,7 +7209,7 @@
       stage.continueCurve = event.target.value === "continue";
       changed();
     };
-    const changed = () => { showKeys(); plot(); reset(); };
+    const changed = () => { reset(); showKeys(); plot(); };
     function selectItem(index, clear = true) {
       itemIndex = index;
       itemPicker.value = String(index);
@@ -7220,14 +7225,15 @@
       set("high", stage.high);
       form.elements.high.setCustomValidity("");
       get("[data-zone-error]").textContent = "";
+      if (clear) reset();
       showKeys();
       plot();
-      if (clear) reset();
     }
     multiple.onchange = () => {
       config.challenge.multiEnabled = multiple.checked;
       if (multiple.checked) api.enableMultiple(config);
       itemIndex = 0;
+      reset();
       renderItems();
       trial = createTrial();
       selectItem(0);
@@ -7497,11 +7503,12 @@
       }
       function inspectAll() {
         const latest=target.feedback?.[feedbackChannel] ?? tracks;
-        reset();
+        reset(true);
         preview(latest,Number(slider.value),true);
       }
       get("[data-place]").onchange = () => {
         if (!get('[data-panel="feedback"]').hidden) inspectAll();
+        else reset(true);
       };
       slider.oninput = () => { cancelAnimationFrame(feedbackPlayback); preview(target.feedback?.[feedbackChannel] ?? tracks,Number(slider.value)); };
       function play(list, from=0, end=max) {
