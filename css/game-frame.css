@@ -70,8 +70,7 @@
 #app[data-game-viewport] .is-cover-poster .title-cn { order:0; width:100%; margin:0; font-weight:900; transform:rotate(-7deg) skewX(-6deg); color:#f1cd96; text-shadow:4px 4px #210b00; white-space:pre-line; }
 #app[data-game-viewport] .is-cover-poster .title-sub { order:1; margin:0; width:max-content; max-width:100%; padding:.13em .6em; background:#eab171; color:#281207; font-weight:900; transform:rotate(-7deg) skewX(-5deg); }
 #app[data-game-viewport] .is-cover-poster .title-en { display:block; order:2; margin:0; color:#ed9854; font-weight:900; transform:rotate(-7deg); }
-#app[data-game-viewport] .is-cover-poster .nav-item { transform:skewX(-11deg) rotate(-5deg); overflow:visible; }
-#app[data-game-viewport] .is-cover-poster .nav-item .nav-body { transform:skewX(6deg); }
+#app[data-game-viewport] .is-cover-poster .nav-item { overflow:visible; }
 #app[data-game-viewport] .is-cover-poster .nav-item[data-action="new"] { border-radius:0; }
 #app[data-game-viewport] .is-cover-poster .nav-item[data-action="chapters"] .nav-label::before { content:"▣"; margin-inline-end:.45em; }
 #app[data-game-viewport] .is-cover-poster .nav-item[data-action="gallery"] .nav-label::before { content:"◉"; margin-inline-end:.45em; }
@@ -113,3 +112,23 @@
 #app[data-game-viewport] .screen-menu .title-block .menu-title-art { position:relative; overflow:hidden; pointer-events:none; }
 #app[data-game-viewport] .screen-menu .title-block .menu-title-art.is-framed img { position:absolute; max-width:none; }
 #app[data-game-viewport].is-layout-preview .screen-menu .title-block .menu-title-art { pointer-events:auto; cursor:grab; touch-action:none; }
+
+/* First Jianghu theme trial: the two primary menu button artworks. */
+#app[data-game-viewport] .menu-nav .jh-menu-art[data-action="new"] {
+  --jh-normal: url("./jh-menu/start.png");
+  --jh-pressed: url("./jh-menu/start-down.png");
+}
+#app[data-game-viewport] .menu-nav .jh-menu-art[data-action="continue"] {
+  --jh-normal: url("./jh-menu/continue.png");
+  --jh-pressed: url("./jh-menu/continue-down.png");
+}
+#app[data-game-viewport] .menu-nav .jh-menu-art { position:relative; }
+#app[data-game-viewport] .menu-custom-items:not(.menu-custom-grid):not(.menu-custom-position) .jh-menu-art { position:absolute; }
+#app[data-game-viewport] .menu-nav .jh-menu-art .nav-label { opacity:0; }
+#app[data-game-viewport] .menu-nav .jh-menu-art::after {
+  content:""; position:absolute; inset:0; pointer-events:none;
+  background:var(--jh-normal) center / contain no-repeat;
+}
+#app[data-game-viewport] .menu-nav .jh-menu-art:active:not(:disabled)::after {
+  background-image:var(--jh-pressed);
+}

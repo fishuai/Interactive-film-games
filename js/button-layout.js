@@ -92,6 +92,7 @@
         const custom = layout[key]?.text;
         const content = typeof custom === "string" && custom.trim() ? custom : (poster ? coverLabels[button.dataset.action] || initial : initial);
         if (label.textContent !== content) label.textContent = content;
+        button.classList.toggle("jh-menu-art", ["new", "continue"].includes(button.dataset.action) && !custom?.trim?.() && !layout[key]?.border);
       }
       const globalFont = fonts[layout.$appearance?.font];
       for (const property of ["--sans", "--serif", "--mono"]) {

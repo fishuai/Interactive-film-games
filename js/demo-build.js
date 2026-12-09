@@ -10,6 +10,9 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
+  const chargeArtBase = globalThis.document?.currentScript?.src;
+  const chargeArt = name => chargeArtBase ? `url("${new URL("../css/jh-charge/" + name + ".webp", chargeArtBase)}")` : "none";
+
   function extOf(asset) {
     const name = (asset && (asset.fileName || asset.file || "")) || "";
     const clean = String(name).split("?")[0].split("#")[0];
@@ -1225,6 +1228,7 @@
       meter.style.width = config.vertical ? scaled(config.meterHeight) : config.meterWidth + "%";
       meter.style.height = config.vertical ? config.meterWidth + "%" : scaled(config.meterHeight);
       meter.style.borderColor = config.trackColor;
+      meter.style.background = config.vertical ? "" : chargeArt("track") + " center / 100% 100% no-repeat";
       if (rowNumbers.length) {
         const label = rowNumbers[meters.indexOf(meter)];
         place(label, Math.max(3, config.meterX - config.meterWidth / 2 - 4), config.meterY);
@@ -1232,7 +1236,8 @@
       }
       place(button, config.buttonX, config.buttonY);
       button.style.width = button.style.height = scaled(config.buttonSize);
-      button.style.background = config.buttonColor;
+      button.style.background = chargeArt(hold ? "round-active" : "round") + " center / contain no-repeat, " + config.buttonColor;
+      button.style.textShadow = "0 1px 3px #111, 0 0 4px #111";
       cursor.style.background = config.needleColor;
       const direction = config.vertical ? (config.reverse ? "to bottom" : "to top") : (config.reverse ? "to left" : "to right");
       const stops = [
@@ -1242,8 +1247,9 @@
       ].filter(Boolean);
       bar.style.background = stops.length === 1 ? config.passColor : "linear-gradient(" + direction + "," + stops.join(",") + ")";
       bar.style.filter = "brightness(.48)";
+      bar.style.opacity = config.vertical ? "1" : ".52";
       const position = config.reverse ? 100 - progress : progress;
-      fill.style.background = bar.style.background;
+      fill.style.background = config.vertical ? bar.style.background : chargeArt("charge-red") + " center / 100% 100% no-repeat, " + bar.style.background;
       fill.style.clipPath = config.vertical ? "inset(" + (100 - position) + "% 0 0 0)" : "inset(0 " + (100 - position) + "% 0 0)";
       Object.assign(cursor.style, config.vertical ? {
         inset: "auto 0 min(calc(100% - 3px), " + position + "%) 0", width: "100%", height: "3px",
