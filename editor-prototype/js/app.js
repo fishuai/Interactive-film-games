@@ -5370,137 +5370,6 @@
     }
   }
 
-  function openQuickBuild() {
-    const appendable = (node) => node?.type === "scene" && !node.next && !node.nextCondition;
-    const tails = P.nodes.filter(appendable);
-    showModal({
-      title: "快速编排",
-      kicker: "WORKFLOW",
-      sub: "按播放顺序选择视频。生成后可在画布上继续添加条件或玩法。",
-      wide: true,
-      body: '<form id="quick-build" class="quick-build"><div class="field-row">' +
-        '<label class="field">剧情结构<select name="mode" class="select"><option value="linear">顺序播放</option>' +
-        '<option value="branch">二选一分支</option></select></label>' +
-        (P.nodes.length ? '<label class="field">接在场景后<select name="attach" class="select">' +
-          '<option value="">独立片段，稍后连线</option>' + tails.map((node) =>
-            '<option value="' + esc(node.id) + '">' + esc(node.code || node.id) + "</option>").join("") + "</select></label>" : "") +
-        '</div><label class="field quick-prompt" hidden>选择提示<input class="input" name="prompt" placeholder="接下来怎么做？"></label>' +
-        '<div class="quick-build-media"><label class="field">导入视频<input name="media" type="file" accept="video/*,.mkv,.avi,.mov" multiple></label>' +
-        '<div class="quick-video-list" data-quick-list></div></div>' +
-        '<p class="setting-hint" role="status" data-quick-status></p>' +
-        '<div class="layout-editor-actions"><button type="button" class="ghost-btn" data-modal-close>取消</button>' +
-        '<button type="submit" class="ghost-btn" value="build">生成节点</button>' +
-        '<button type="submit" class="build-btn" value="play">生成并试玩</button></div></form>',
-    });
-    const form = $("#quick-build");
-    const list = $("[data-quick-list]", form);
-    const hint = $("[data-quick-status]", form);
-    const sequence = [];
-    let importing = false;
-
-    function refreshList() {
-      const videos = P.assets.filter((asset) => asset.type === "video");
-      list.innerHTML = videos.length ? videos.map((asset) => {
-        const index = sequence.indexOf(asset.id);
-        return '<label class="quick-video-row"><input type="checkbox" data-quick-clip="' + esc(asset.id) + '"' +
-          (index >= 0 ? " checked" : "") + '><span>' + esc(asset.name || asset.fileName || asset.id) +
-          '</span><small>' + (index >= 0 ? index + 1 + " · " : "") + fmt(asset.duration) + "s</small></label>";
-      }).join("") : '<p class="setting-hint">先导入一段视频。</p>';
-      const branch = form.elements.mode.value === "branch";
-      $(".quick-prompt", form).hidden = !branch;
-      hint.textContent = branch
-        ? "已选 " + sequence.length + " / 3 段：引入 → 两个选项各接一段。"
-        : "已选 " + sequence.length + " 段，按勾选顺序连接。";
-      $$('button[type="submit"]', form).forEach((button) => {
-        button.disabled = importing || (branch ? sequence.length !== 3 : !sequence.length);
-      });
-    }
-
-    form.elements.mode.addEventListener("change", refreshList);
-    list.addEventListener("change", (event) => {
-      const id = event.target.dataset.quickClip;
-      if (!id) return;
-      if (event.target.checked) sequence.push(id);
-      else sequence.splice(sequence.indexOf(id), 1);
-      refreshList();
-      const rows = $$("[data-quick-clip]", list);
-      rows.find((checkbox) => checkbox.dataset.quickClip === id)?.focus({ preventScroll: true });
-    });
-    form.elements.media.addEventListener("change", async (event) => {
-      const files = Array.from(event.target.files || []);
-      event.target.value = "";
-      if (!files.length || importing) return;
-      importing = true;
-      event.target.disabled = true;
-      refreshList();
-      hint.textContent = "正在读取视频…";
-      try {
-        const imported = await importVideos(files);
-        sequence.push(...(imported || []).map((asset) => asset.id));
-      } finally {
-        importing = false;
-        if (form.isConnected) {
-          event.target.disabled = false;
-          refreshList();
-        }
-      }
-    });
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      const branch = form.elements.mode.value === "branch";
-      const assets = sequence.map(getAsset);
-      if (importing || !assets.length || (branch && assets.length !== 3) || assets.some((asset) => asset?.type !== "video")) return;
-      const attachId = form.elements.attach?.value;
-      const anchor = attachId ? getNode(attachId) : null;
-      if (attachId && !appendable(anchor)) {
-        hint.textContent = "这个场景现在已有下一节点，请重新选择接入位置。";
-        return;
-      }
-      const play = event.submitter?.value === "play";
-      const entry = P.meta.settings.entry;
-      const hadNodes = P.nodes.length > 0;
-      const viewport = $("#canvas-viewport");
-      const startX = P.nodes.reduce((right, node) => Math.max(right, node.x + NODE_W + 80),
-        anchor?.x ?? (viewport.clientWidth / 2 - state.pan.x) / state.zoom - NODE_W / 2);
-      const startY = anchor ? anchor.y : (viewport.clientHeight / 2 - state.pan.y) / state.zoom - NODE_H / 2;
-      const step = NODE_W + 80;
-      const created = assets.map((asset, index) => {
-        const x = startX + (branch && index ? 2 : index) * step;
-        const y = startY + (branch && index === 2 ? 176 : 0);
-        const node = createNodeAt("scene", x, y);
-        node.title = asset.name || asset.fileName || "";
-        node.clipId = asset.id;
-        node.out = Number(asset.duration) || 8;
-        node.chapter = anchor?.chapter || null;
-        asset.usedBy = [...(asset.usedBy || []), node.id];
-        return node;
-      });
-      if (branch) {
-        const choice = createNodeAt("choice", startX + step, startY);
-        choice.chapter = anchor?.chapter || null;
-        choice.choice.prompt = form.elements.prompt.value.trim() || "接下来怎么做？";
-        choice.choice.options = created.slice(1).map((target, index) => ({
-          id: "opt_" + (index + 1), text: target.title || "选项 " + (index + 1), target: target.id,
-        }));
-        created[0].next = choice.id;
-      } else {
-        created.slice(0, -1).forEach((node, index) => { node.next = created[index + 1].id; });
-      }
-      if (anchor) anchor.next = created[0].id;
-      if (hadNodes && !entry) P.meta.settings.entry = entry || "";
-      closeModal();
-      state.selectedNode = created[0].id;
-      state.inspectorTab = "node";
-      markDirty();
-      renderAll();
-      centerNode(created[0].id, true);
-      activity.record("info", "快速编排", created.length + " 段视频");
-      if (play) openPlaytest();
-      else toast(anchor || !hadNodes ? "节点已生成" : "节点已生成，可在画布上连接片段");
-    });
-    refreshList();
-  }
-
   function addNode(type) {
     closeNodeMenu();
     const viewport = $("#canvas-viewport");
@@ -6823,12 +6692,12 @@
     const shared = window.FMVDemoBuild;
     const settings = P.meta.settings.gameplayDemo;
     const samples = shared.gameplaySamples(settings);
-    const selectedId = selection || "";
+    const selectedId = selection ?? (settings?.activeSampleId || samples[0]?.id || "");
     const original = samples.find(({ id }) => id === selectedId);
     let sampleId = original?.id || crypto.randomUUID();
     let sampleName = original?.name || "新蓄力样例";
     const config = original ? structuredClone(original.config) : api.fresh();
-    let saved = original ? JSON.stringify(config) : null;
+    let saved = JSON.stringify(config);
     let pendingSwitch = null;
     let saving = false;
     let itemIndex = 0;
@@ -6848,7 +6717,7 @@
     const colors = (prefix, values) => values.map(([key, title]) => '<label>' + title +
       '<input type="color" name="' + prefix + "." + key + '"></label>').join("");
     const scoringFields = [["edge","刚好区边界分",0,100,75],["far","远端分",0,100,10],["exponent","衰减指数",.1,8,1]];
-    const difficultyFields = [["low","期望下限（分）",0,100,65],["high","期望上限（分）",0,100,85],
+    const difficultyFields = [["raiseReference","升难参考时间（秒）",.01,60,.5],["raiseTimeMidpoint","修正曲线：参考时间一半时的系数",0,1,.5],["low","期望下限（分）",0,100,65],["high","期望上限（分）",0,100,85],
       ["weight","平滑权重",.01,1,.25],["minimum","最少有效成绩（次）",1,100,1],
       ["raise","升难响应强度",0,6,1.5],["lower","降难响应强度",0,6,1.5],
       ["midpoint","自定义响应：50% 偏差的响应量",0,1,.5],["step","单次调整上限",0,2,.2],["limit","累计调整边界",0,2,2]];
@@ -6860,13 +6729,13 @@
     const adjustments = [["initial","初速度变化上限（%/秒）"],["growth","增长参数变化上限"],["local","目标区局部调速上限（%/秒）"],["duration","函数预设过渡时间（秒）"]];
     showModal({ title: "游戏性 Demo · 蓄力", kicker: false, wide: true, body:
       '<form data-single-charge><div class="charge-toolbar" role="group" aria-label="样例工具栏">' +
-      '<label>样例 <select data-charge-sample><option value="">新建草稿</option>' +
+      '<label class="charge-sample-select">当前样例 <select data-charge-sample><option value="">新建草稿</option>' +
       samples.map(({ id, name }) => '<option value="' + esc(id) + '">' + esc(name) + '</option>').join("") +
       '</select></label><output data-sample-status aria-live="polite"></output>' +
-      '<div class="charge-toolbar-actions"><button class="btn primary" type="submit">保存</button>' +
-      '<button class="mini-btn" type="button" data-sample-copy>另存为</button>' +
-      '<button class="mini-btn" type="button" data-sample-new>新建</button>' +
-      '<button class="mini-btn" type="button" data-sample-rename>重命名</button></div></div>' +
+      '<div class="charge-toolbar-actions"><button class="mini-btn" type="button" data-sample-edit>修改配置</button><button class="btn primary" type="submit">保存修改</button>' +
+      '</div><div class="charge-toolbar-actions charge-sample-management"><button class="mini-btn" type="button" data-sample-copy>复制当前样例</button>' +
+      '<button class="mini-btn" type="button" data-sample-new>新增样例</button>' +
+      '<button class="mini-btn" type="button" data-sample-rename>重命名</button><button class="mini-btn charge-sample-delete" type="button" data-sample-delete>删除样例</button></div></div>' +
       '<div class="field-row" data-sample-guard hidden><span>当前样例有未保存的修改。</span>' +
       '<button class="mini-btn" type="button" data-sample-continue>保存后继续</button>' +
       '<button class="mini-btn" type="button" data-sample-discard>放弃修改</button>' +
@@ -6880,7 +6749,7 @@
       '<button class="mini-btn" type="button" data-part="mechanisms">额外机制</button></div>' +
       '<div class="charge-nav-group charge-style-nav"><strong><span aria-hidden="true">▤</span> 样式与布局</strong>' +
       '<button class="mini-btn" type="button" data-part="meter">蓄力条</button>' +
-      '<button class="mini-btn" type="button" data-part="button">按钮</button></div></nav>' +
+      '<button class="mini-btn" type="button" data-part="button">按钮</button></div><button class="mini-btn" type="button" data-part="feedback">反馈</button></nav>' +
       '</aside><section class="charge-preview"><div class="charge-preview-tools">' +
       '<label><input type="checkbox" data-place> 布局编辑</label>' +
       '<button class="mini-btn" type="button" data-reset>重置试玩</button></div>' +
@@ -6888,7 +6757,7 @@
       '<aside class="charge-inspector"><div class="charge-object"><strong data-charge-path></strong>' +
       '<label data-item-picker hidden>条目<select data-charge-item></select></label>' +
       '<label data-stage-picker hidden>轮次<select data-phase></select></label></div>' +
-      '<div class="charge-properties"><fieldset data-panel="mechanisms"><legend>额外机制</legend>' +
+      '<div class="charge-properties"><fieldset data-panel="feedback" hidden><legend>表现与反馈</legend><div data-charge-feedback></div></fieldset><fieldset data-panel="mechanisms"><legend>额外机制</legend>' +
       '<section class="charge-mechanism-card"><label><input type="checkbox" data-multiple> 多条蓄力</label>' +
       '<small>整组挑战</small><p data-multiple-info hidden>按条目顺序操作，共用一个按钮。</p></section>' +
       '<section class="charge-mechanism-card"><label><input type="checkbox" data-reverse> 反向第二轮</label>' +
@@ -6902,9 +6771,12 @@
       '<div data-band-fixed>' + field("band-afterSpeed","宽松期后速度 %/秒",0,1000) + '</div></div><output data-band-error></output></section>' +
       '</fieldset>' +
       '<fieldset data-panel="zones"><legend>三区判定</legend>' +
-      field("low", "刚好起点 %", 1, 98) + field("high", "超过起点 %", 2, 99) +
+      '<label data-endpoint-row>到达终点后<select data-endpoint><option value="settle">结算</option><option value="next">进入下一阶段</option></select></label>' +
+      field("low", "完美区起点 %", 0, 100) + field("high", "完美区终点 %", 0, 100) +
+      '<output data-zone-error role="status"></output>' +
 
       '</fieldset><fieldset data-panel="meter"><legend>蓄力条</legend>' +
+      '<label>容量（数值量）<input name="chargeCapacity" type="number" min=".000001" step="any" required></label>' +
       field("meter.x", "横向 %", 0, 100) + field("meter.y", "纵向 %", 0, 100) +
       field("meter.width", "宽度 %", 5, 100) + field("meter.height", "高度", 4, 80) +
       colors("meter", [["trackColor", "边框"], ["needleColor", "游标"], ["lowColor", "未达到颜色"], ["passColor", "刚好颜色"], ["highColor", "超过颜色"]]) +
@@ -6922,6 +6794,7 @@
       '<output data-difficulty-summary></output></div><details class="difficulty-advanced"><summary>高级设置 <span class="charge-custom-tag" data-advanced-tag hidden>已自定义</span></summary>' +
       difficultyFields.map(([key,label,min,max]) => '<div' + (key === "midpoint" ? ' data-response-midpoint hidden' : '') + '>' +
         field("difficulty-" + key,label,min,max,key === "minimum" ? 1 : .0001) + '</div>').join("") +
+      '<svg data-raise-curve viewBox="0 0 200 80" aria-label="完美区时间到升难修正系数"><path fill="none" stroke="currentColor"/></svg>' +
       field("difficulty-raiseStep","变难单次上限（留空沿用通用上限）",0,2,.0001) +
       field("difficulty-lowerStep","变简单单次上限（留空沿用通用上限）",0,2,.0001) +
       '<label>成绩偏差 → 调整量<select name="difficulty-response"><option value="linear">线性</option><option value="smooth">平滑 S 形</option><option value="custom">自定义折线</option></select></label>' +
@@ -6961,7 +6834,7 @@
     samplePicker.value = original?.id || "";
     const guard = get("[data-sample-guard]");
     const dirty = () => saved !== JSON.stringify(config);
-    const showStatus = () => { get("[data-sample-status]").textContent = dirty() ? "未保存" : "已保存"; };
+    const showStatus = () => { get("[data-sample-status]").textContent = sampleName + " · " + (dirty() ? "有未保存修改" : original ? "已保存" : "空白草稿"); };
     async function persist(id, name, body = config) {
       if (saving) return false;
       const value = structuredClone(body);
@@ -6969,10 +6842,14 @@
         for (const phase of preset.stages) phase.curve = api.normalizeCurve(phase.curve);
       }
       saving = true;
+      get("[data-sample-status]").textContent = "正在保存「" + name + "」…";
       form.inert = true;
       try {
         const settings = shared.storeGameplaySample(P.meta.settings.gameplayDemo, { id, name, config: value });
-        if (!await saveProjectSetting("gameplayDemo", settings)) return false;
+        if (!await saveProjectSetting("gameplayDemo", settings)) {
+          get("[data-sample-status]").textContent = "保存失败 · 草稿仍在，可重试";
+          return false;
+        }
         if (body === config) saved = JSON.stringify(config);
         showStatus();
         toast("已保存「" + name + "」");
@@ -6988,11 +6865,35 @@
     }
     samplePicker.onchange = () => requestSwitch(samplePicker.value);
     get("[data-sample-new]").onclick = () => requestSwitch("");
+    get("[data-sample-edit]").onclick = () => {
+      selectPart("curve");
+      get('[data-part="curve"]').focus();
+    };
+    const deleteSample = get("[data-sample-delete]");
+    deleteSample.disabled = !original;
+    deleteSample.title = original ? "删除当前已保存的样例" : "新草稿尚未保存";
+    deleteSample.onclick = async () => {
+      if (saving || !original) return;
+      const message = "删除样例「" + sampleName + "」？" + (dirty() ? " 未保存的修改也会丢弃。" : "");
+      if (!window.confirm(message)) return;
+      const settings = shared.removeGameplaySample(P.meta.settings.gameplayDemo, sampleId);
+      saving = true;
+      form.inert = true;
+      try {
+        if (await saveProjectSetting("gameplayDemo", settings)) {
+          toast("已删除「" + sampleName + "」");
+          openSingleChargeMaker(settings.activeSampleId || "");
+        } else get("[data-sample-status]").textContent = "删除失败 · 样例和草稿仍可用";
+      } finally {
+        saving = false;
+        form.inert = false;
+      }
+    };
     get("[data-sample-cancel]").onclick = () => { pendingSwitch = null; guard.hidden = true; };
     get("[data-sample-discard]").onclick = () => { if (pendingSwitch !== null && !saving) openSingleChargeMaker(pendingSwitch); };
     const validate = () => {
       if (get("[data-band-error]").textContent) { selectPart("mechanisms"); return false; }
-      if (preset.stages.some(({ low, high }) => !(high > low))) { toast("每一轮的超过起点必须大于刚好起点"); return false; }
+      if (Object.values(config.presets).some(item => item.stages.some(({ low, high }) => !(low >= 0 && high <= 100 && high > low)))) { toast("每一轮的完美区终点必须大于起点"); return false; }
       return form.reportValidity();
     };
     get("[data-sample-continue]").onclick = async () => {
@@ -7001,7 +6902,7 @@
     };
     get("[data-sample-copy]").onclick = async () => {
       if (!validate() || saving) return;
-      const name = window.prompt("新样例名称", sampleName + " 副本")?.trim().slice(0, 80);
+      const name = window.prompt("复制当前配置为新样例", sampleName + " 副本")?.trim().slice(0, 80);
       const id = crypto.randomUUID();
       if (name && await persist(id, name)) openSingleChargeMaker(id);
     };
@@ -7063,8 +6964,10 @@
     }
     const getNumber = (key) => Number(form.elements.namedItem(key).value);
     const selectPart = (part) => {
+      if (part !== "feedback" && feedbackPanel?.isConnected && !get('[data-panel="feedback"]').hidden) reset();
       for (const panel of form.querySelectorAll("[data-panel]")) panel.hidden = panel.dataset.panel !== part;
       for (const button of form.querySelectorAll("[data-part]")) button.setAttribute("aria-pressed", String(button.dataset.part === part));
+      if (part === "feedback") renderFeedback();
     };
     for (const button of form.querySelectorAll("[data-part]")) button.onclick = () => selectPart(button.dataset.part);
     for (const [kind, values] of Object.entries(bind)) {
@@ -7125,6 +7028,7 @@
     function showSimpleDifficulty() {
       const policy = stage.difficulty || {};
       get("[data-response-midpoint]").hidden = policy.response !== "custom";
+      get("[data-raise-curve] path").setAttribute("d", "M 0 80 L 100 " + (80 * (1 - (policy.raiseTimeMidpoint ?? .5))) + " L 200 0");
       const advanced = difficultyFields.some(([key,,,,fallback]) => policy[key] != null && policy[key] !== fallback) ||
         Boolean(policy.response && policy.response !== "linear") || policy.raiseStep != null || policy.lowerStep != null ||
         policy.limit != null && policy.limit !== 2 || Object.values(policy.adjustments || {}).some(option =>
@@ -7144,7 +7048,12 @@
       get("[data-difficulty-summary]").textContent = summary.join(" · ");
     }
     function showKeys() {
+      set("chargeCapacity", api.capacityOf(config,itemIndex));
+      const hasNext = stageIndex === 0 && preset.reverseEnabled;
+      get("[data-endpoint]").options[1].disabled = !hasNext;
+      get("[data-endpoint]").value = hasNext ? (stage.endpointAction || "next") : "settle";
       showBand();
+      renderFeedback();
       get("[data-curve-title]").textContent = (multiple.checked ? "第 " + (itemIndex + 1) + " 条 · " : "") +
         (stageIndex ? "反向第二轮" : "第一轮") + "速度曲线";
       get("[data-link-curve-row]").hidden = !(stageIndex || itemIndex);
@@ -7219,7 +7128,7 @@
       const value = api.sampleSegment(segment, cursor);
       const progress = Math.min(100, value.progress);
       get("[data-preview-value]").textContent = cursor.toFixed(2) + " 秒 · " + value.speed.toFixed(2) +
-        "%/秒 · " + progress.toFixed(2) + "% · " + (progress < stage.low ? "未达到" : progress < stage.high ? "刚好" : "超过");
+        "%/秒 · " + progress.toFixed(2) + "% · " + (progress < stage.low ? "未达到" : progress <= stage.high ? "刚好" : "超过");
       get("[data-mini-curve] path").setAttribute("d", commands);
       get("[data-plot]").innerHTML = '<path d="' + commands + '" fill="none" stroke="#80c9ff" stroke-width="2"/>' +
         '<line x1="' + x(cursor) + '" x2="' + x(cursor) + '" y1="12" y2="150" stroke="#c7a978"/>' + markers +
@@ -7228,13 +7137,15 @@
     }
     const createTrial = () => window.FMVDemoBuild.mountSingleCharge(get("[data-stage]"), () => config, {
       active: () => get("[data-place]").checked, select: selectPart, stageIndex: () => stageIndex,
-      difficultySession, difficultyReport: ({ landing, report, average }) => {
+      difficultySession, difficultyReport: ({ landing, report, average, correction }) => {
         if (!report?.baseline) return;
         const times = group => [group?.entry, group?.center, group?.exit, group?.window].map(value => value == null ? "—" : value.toFixed(2)).join(" / ");
         get("[data-difficulty-debug]").textContent = (landing ? "落点 " + landing.score + " · " : "") +
           "平滑成绩 " + (average?.toFixed(1) ?? "—") + " · " + report.reason +
           "。入口／中心／出口／窗口（秒）：基础 " + times(report.baseline) + "；实际 " + times(report.actual) +
-          "。基础参数 " + JSON.stringify(report.base) + "；实际参数 " + JSON.stringify(report.curve);
+          (correction ? "\n完美区通过时间 " + (correction.window == null ? "—" : correction.window.toFixed(3) + " 秒") +
+          " · 原计划升难量 " + correction.planned.toFixed(4) + " · 修正系数 " + correction.coefficient.toFixed(3) +
+          " · 实际应用 " + correction.applied.toFixed(4) : "") + "。基础参数 " + JSON.stringify(report.base) + "；实际参数 " + JSON.stringify(report.curve);
         const maxTime = Math.max(1, report.actual?.exit || 0, report.baseline?.exit || 0);
         const paths = [report.base, report.curve].map(curve => Array.from({ length: 65 }, (_, index) =>
           api.sample(curve, maxTime * index / 64).speed));
@@ -7275,6 +7186,7 @@
       set("low", stage.low);
       set("high", stage.high);
       form.elements.high.setCustomValidity("");
+      get("[data-zone-error]").textContent = "";
       changed();
     };
     reverse.onchange = () => {
@@ -7284,6 +7196,10 @@
       switchStage();
     };
     phase.onchange = switchStage;
+    get("[data-endpoint]").onchange = (event) => {
+      stage.endpointAction = event.target.value;
+      reset();
+    };
     get("[data-link-curve]").onchange = (event) => {
       stage.continueCurve = event.target.value === "continue";
       changed();
@@ -7303,6 +7219,7 @@
       set("low", stage.low);
       set("high", stage.high);
       form.elements.high.setCustomValidity("");
+      get("[data-zone-error]").textContent = "";
       showKeys();
       plot();
       if (clear) reset();
@@ -7422,6 +7339,13 @@
       }
       const name = field.name;
       if (name) syncRange(field);
+      if (name === "chargeCapacity") {
+        if (field.value !== "" && field.validity.valid) {
+          config.challenge.items[itemIndex].capacity = Number(field.value);
+          reset();
+        }
+        return;
+      }
       if (name.startsWith("simple-")) {
         const policy = stage.difficulty ||= {};
         api.setSimpleDifficulty(policy, name.slice(7), Number(field.value));
@@ -7452,15 +7376,27 @@
         plot(); reset(); return;
       }
       if (name.startsWith("band-")) { updateBand(); return; }
-      if (name === "high") field.setCustomValidity("");
+      if (name === "low" || name === "high") {
+        const low = form.elements.low, high = form.elements.high;
+        high.setCustomValidity("");
+        const valid = low.value !== "" && high.value !== "" && low.validity.valid && high.validity.valid &&
+          low.valueAsNumber < high.valueAsNumber;
+        const message = valid ? "" : "请输入 0–100 内的有效范围，终点必须大于起点。试玩仍使用上一次有效范围。";
+        high.setCustomValidity(message);
+        get("[data-zone-error]").textContent = message;
+        if (!valid) return;
+        stage.low = low.valueAsNumber;
+        stage.high = high.valueAsNumber;
+        get("[data-place]").checked = false;
+        plot();
+        reset();
+        return;
+      }
       if (!name || field.value === "" || !field.validity.valid) return;
       if (["axisTime", "axisSpeed", "previewTime"].includes(name)) { plot(); return; }
       if (name.includes(".")) {
         const [object, key] = name.split(".");
         bind[object][key] = field.type === "color" ? field.value : Number(field.value);
-      } else if (name === "low" || name === "high") {
-        stage[name] = Number(field.value);
-        form.elements.high.setCustomValidity(stage.high > stage.low ? "" : "超过起点必须大于刚好起点");
       } else if (stage.curve.mode === "parameters") stage.curve[name] = Number(field.value);
       else if (["t", "v"].includes(name)) moveKey(getNumber("t"), getNumber("v"));
       else stage.curve.keys[selected][name] = Number(field.value);
@@ -7473,8 +7409,200 @@
     }, true);
     form.onsubmit = async (event) => {
       event.preventDefault();
-      if (validate() && await persist(sampleId, sampleName) && !original) openSingleChargeMaker(sampleId);
+      if (!validate()) return;
+      const name = original ? sampleName : window.prompt("新样例名称", sampleName)?.trim().slice(0, 80);
+      if (name && await persist(sampleId, name) && !original) openSingleChargeMaker(sampleId);
     };
+    const feedbackPanel = get("[data-charge-feedback]");
+    let feedbackScope = "base", feedbackChannel = "process", feedbackTime = 0;
+    let feedbackPlayback;
+    function renderFeedback() {
+      if (!feedbackPanel) return;
+      cancelAnimationFrame(feedbackPlayback);
+      const scopes = { base: config, item: preset, stage };
+      const target = scopes[feedbackScope];
+      const scoped = target.feedback?.[feedbackChannel];
+      const tracks = scoped ?? shared.chargeFeedbackTracks(config, itemIndex, stageIndex, feedbackChannel, {base:1,item:2,stage:3}[feedbackScope]);
+      const process = feedbackChannel === "process";
+      feedbackPanel.replaceChildren();
+      const node = (tag, label, parent = feedbackPanel) => {
+        const element = document.createElement(tag);
+        if (label) element.textContent = label;
+        parent.append(element);
+        return element;
+      };
+      function select(parent, label, values, value, onChange) {
+        const wrapper = node("label", label,parent);
+        const input = node("select", "",wrapper);
+        for (const [key,title] of Object.entries(values)) input.add(new Option(title,key));
+        input.value = value;
+        input.onchange = () => onChange(input.value);
+        return input;
+      }
+      function button(parent, title, action) {
+        const control = node("button",title,parent);
+        control.type = "button";
+        control.className = "mini-btn";
+        control.onclick = action;
+        return control;
+      }
+      function save(tracks) {
+        (target.feedback ||= {})[feedbackChannel] = tracks;
+        showStatus();
+      }
+      select(feedbackPanel,"编辑范围",{ base:"样例基础",item:"当前条",stage:"当前轮" },feedbackScope,value => {
+        feedbackScope=value; reset(); renderFeedback();
+      });
+      select(feedbackPanel,"反馈序列",{ process:"过程 · 逻辑进度",lowWorst:"完全不足",low:"不足",lowNear:"差一点",pass:"完美",passCenter:"非常完美",
+        highNear:"过头一点",high:"过头",highFar:"严重过头" },
+        feedbackChannel,value => { feedbackChannel=value; feedbackTime=0; reset(); renderFeedback(); });
+      const cuts = { ...shared.feedbackCutDefaults, ...stage.feedbackCuts };
+      const cutPanel = node("details");
+      node("summary","调整当前轮的反馈分档",cutPanel);
+      for (const [first,last,title] of [["lowFirst","lowLast","不足区"],["passFirst","passLast","完美区"],["highFirst","highLast","过头区"]]) {
+        for (const [key,boundary] of [[first,"第一分界"],[last,"第二分界"]]) {
+          const control = node("input","",node("label",title+" · "+boundary+"（%）",cutPanel));
+          Object.assign(control,{type:"number",min:0,max:100,step:1,value:cuts[key]});
+          control.oninput = () => {
+            const value=Number(control.value), next={...cuts,[key]:value};
+            control.setCustomValidity(next[first] < next[last] ? "" : "第一分界必须小于第二分界");
+            if (!control.validity.valid || control.value==="") return;
+            Object.assign(cuts,next);
+            stage.feedbackCuts={...cuts};
+            showStatus(); inspectAll();
+          };
+        }
+      }
+      node("small", scoped ? "此范围使用独立轨道" : "继承上级轨道");
+      if (scoped && feedbackScope !== "base") button(feedbackPanel,"恢复继承",() => {
+        delete target.feedback[feedbackChannel]; reset(); renderFeedback();
+      });
+      const max = process ? 100 : Math.max(3,...tracks.map(track => track.at + track.duration));
+      const slider = node("input");
+      slider.type="range"; slider.max=max; slider.step=process ? .1 : .01; slider.value=feedbackTime;
+      slider.setAttribute("aria-label",process ? "阶段进度" : "结果时间");
+      const timeLabel = node("output");
+      function preview(list, time, inspect = false) {
+        feedbackTime=time;
+        slider.value=time;
+        timeLabel.textContent=time.toFixed(2)+(process ? "%" : " 秒");
+        const landing = process ? time : shared.chargeFeedbackPreviewLanding(stage,feedbackChannel);
+        const move = inspect && get("[data-place]").checked ? (index,x,y) => {
+          const updated = structuredClone(target.feedback?.[feedbackChannel] ?? tracks);
+          updated[index].x = x; updated[index].y = y;
+          save(updated);
+          inspectAll();
+        } : null;
+        trial.previewFeedback(itemIndex,stageIndex,feedbackChannel,time,list,inspect,move,landing);
+      }
+      function inspectAll() {
+        const latest=target.feedback?.[feedbackChannel] ?? tracks;
+        reset();
+        preview(latest,Number(slider.value),true);
+      }
+      get("[data-place]").onchange = () => {
+        if (!get('[data-panel="feedback"]').hidden) inspectAll();
+      };
+      slider.oninput = () => { cancelAnimationFrame(feedbackPlayback); preview(target.feedback?.[feedbackChannel] ?? tracks,Number(slider.value)); };
+      function play(list, from=0, end=max) {
+        reset();
+        cancelAnimationFrame(feedbackPlayback);
+        const start=performance.now();
+        function tick(now) {
+          if (!feedbackPanel.isConnected || get('[data-panel="feedback"]').hidden) { reset(); return; }
+          const value=Math.min(end,from+(now-start)/1000*(process ? 35 : 1));
+          preview(list,value);
+          if (value<end) feedbackPlayback=requestAnimationFrame(tick);
+        }
+        feedbackPlayback=requestAnimationFrame(tick);
+      }
+      button(feedbackPanel,"播放整段",() => play(target.feedback?.[feedbackChannel] ?? tracks));
+      button(feedbackPanel,"停止预览",() => { cancelAnimationFrame(feedbackPlayback); reset(); });
+      button(feedbackPanel,"添加轨道",() => {
+        save([...structuredClone(target.feedback?.[feedbackChannel] ?? tracks),{ effect:process ? "glow" : "text", target:"screen", ease:"smooth",
+          from:process ? 0 : 1, to:process ? 12 : 0, at:0,duration:.7,fadeIn:0,fadeOut:0,x:50,y:36,size:28,layer:5,
+          color:"#ffd478",text:"漂亮！",font:"sans-serif",stroke:0,strokeColor:"#000000",shadow:"none",
+          start:{ref:"absolute",value:0},end:{ref:"absolute",value:100} }]);
+        renderFeedback();
+        feedbackPanel.querySelector("details:last-of-type").open = true;
+      });
+      const effects={move:"位移",shake:"衰减震动",scale:"缩放",rotate:"旋转",fade:"透明度",glow:"发光",color:"颜色",ring:"圆环",overlay:"画面覆盖",text:"文字"};
+      tracks.forEach((track,index) => {
+        const row=node("details");
+        row.className="charge-mechanism-card";
+        node("summary",(index+1)+" · "+effects[track.effect],row);
+        const change=(key,value) => {
+          const revised=structuredClone(target.feedback?.[feedbackChannel] ?? tracks);
+          revised[index][key]=value;
+          save(revised);
+          cancelAnimationFrame(feedbackPlayback);
+          const selected = revised[index];
+          const from = process ? shared.chargeFeedbackBoundary(selected.start,stage) : selected.at;
+          const end = process ? shared.chargeFeedbackBoundary(selected.end,stage) : selected.at + selected.duration;
+          const time = feedbackTime > from && feedbackTime < end ? feedbackTime : (from + end) / 2;
+          slider.max = process ? 100 : Math.max(3,...revised.map(entry => entry.at+entry.duration));
+          preview(revised,time,true);
+        };
+        select(row,"效果",effects,track.effect,value => { change("effect",value); renderFeedback(); feedbackPanel.querySelectorAll(".charge-mechanism-card")[index].open=true; });
+        select(row,"目标",{meter:"整条",fill:"已填充部分",cursor:"前沿指示线",low:"不足区",pass:"刚好区",high:"过头区",button:"按钮",screen:"游戏画面"},track.target,value => change("target",value));
+        select(row,"变化曲线",{linear:"线性",smooth:"平滑"},track.ease,value => change("ease",value));
+        function field(label,key,type="number",bounds={}) {
+          const wrapper=node("label",label,row);
+          const input=node("input","",wrapper); input.type=type; input.value=track[key] ?? 0;
+          Object.assign(input,bounds);
+          input.oninput=() => { if(input.validity.valid && (input.value!=="" || type==="text")) change(key,type==="number"||type==="range" ? Number(input.value) : input.value); };
+          return input;
+        }
+        if (process) {
+          for (const [key,title] of [["start","起点"],["end","终点"]]) {
+            let boundary={...track[key]};
+            const actual=node("output","",row);
+            const refresh=() => { actual.textContent=title+" → "+shared.chargeFeedbackBoundary(boundary,stage).toFixed(2)+"%"; };
+            select(row,title+"参照",{absolute:"阶段百分比",low:"刚好区入口 × 比例",high:"刚好区出口 × 比例"},boundary.ref,value => {
+              boundary={...boundary,ref:value}; change(key,boundary); refresh();
+            });
+            const input=node("input","",node("label",title+"比例（%）",row));
+            Object.assign(input,{type:"number",min:0,max:300,step:.1,value:boundary.value});
+            input.oninput=() => { if (input.validity.valid && input.value!=="") {
+              boundary={...boundary,value:Number(input.value)}; change(key,boundary); refresh();
+            } };
+            refresh();
+          }
+        } else {
+          field("开始（秒）","at","number",{min:0,max:60,step:.01});
+          field("开始时间轴","at","range",{min:0,max:60,step:.01});
+          field("持续（秒）","duration","number",{min:.01,max:30,step:.01});
+        }
+        field("淡入（秒）","fadeIn","number",{min:0,max:30,step:.01});
+        field("淡出（秒）","fadeOut","number",{min:0,max:30,step:.01});
+        field("起始值","from","number",{step:.01}); field("结束值","to","number",{step:.01});
+        field("颜色","color","color");
+        if (["text","ring"].includes(track.effect)) {
+          node("small","开启布局编辑后，在预览中拖动定位。",row);
+          field("大小（px）","size","number",{min:1,step:1}); field("层级","layer","number",{step:1});
+        }
+        if (track.effect==="text") {
+          const fonts = { "sans-serif":"系统黑体", "Microsoft YaHei":"微软雅黑", "SimHei":"黑体", "SimSun":"宋体",
+            "KaiTi":"楷体", "serif":"系统衬线", "monospace":"等宽" };
+          if (track.font && !Object.hasOwn(fonts,track.font)) fonts[track.font] = "已有字体 · " + track.font;
+          select(row,"字体",fonts,track.font || "sans-serif",value => change("font",value));
+          field("文字","text","text");
+          field("阴影（CSS）","shadow","text");
+          field("描边（px）","stroke","number",{min:0,step:.1}); field("描边色","strokeColor","color");
+        }
+        button(row,"单独预览",() => {
+          const current=(target.feedback?.[feedbackChannel] ?? tracks)[index];
+          const from=process ? shared.chargeFeedbackBoundary(current.start,stage) : current.at;
+          const end=process ? shared.chargeFeedbackBoundary(current.end,stage) : from+current.duration;
+          play([current],from,end);
+        });
+        button(row,"删除轨道",() => {
+          save((target.feedback?.[feedbackChannel] ?? tracks).filter((_,i) => i!==index)); reset(); renderFeedback();
+        });
+      });
+      timeLabel.textContent=Number(slider.value).toFixed(2)+(process ? "%" : " 秒");
+      if (!get('[data-panel="feedback"]').hidden) inspectAll();
+    }
     selectPart("curve");
     showKeys();
     plot();
@@ -8078,7 +8206,6 @@
         if (input) input.click();
       }
       else if (act === "add-node") openNodeMenu(action);
-      else if (act === "quick-build") openQuickBuild();
       else if (act === "undo" || act === "redo") toast("原型占位：撤销 / 重做栈待接入");
       else if (act === "zoom-in") zoomBy(1.14);
       else if (act === "zoom-out") zoomBy(0.88);

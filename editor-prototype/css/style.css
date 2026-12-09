@@ -2107,3 +2107,32 @@ button:focus:not(:focus-visible), video:focus, .pt-transport button:focus { outl
 [data-mini-curve] { display:block; width:96px; height:32px; background:#131923; }
 .charge-curve-editor[open] [data-mini-curve] { display:none; }
 [data-single-charge] [data-panel="curve"] > details { grid-column:1/-1; }
+
+[data-single-charge] [data-panel=feedback]:not([hidden]) { grid-template-columns:minmax(0,1fr); }
+[data-charge-feedback], [data-charge-feedback] details[open] { display:grid; gap:8px; }
+[data-charge-feedback] details[open] > :not(summary) { margin-block:4px; }
+
+.charge-toolbar { display:grid; grid-template-columns:minmax(170px,1fr) auto auto; align-items:end; }
+.charge-sample-select { display:grid; gap:5px; min-width:0; }
+.charge-toolbar [data-charge-sample], .charge-toolbar [data-charge-sample] option { color:#f0f5fb; background:#202c3b; color-scheme:dark; }
+.charge-toolbar [data-charge-sample] { width:100%; min-height:34px; padding:4px 8px; border:1px solid #657c96; border-radius:5px; }
+.charge-toolbar [data-sample-status] { grid-column:1/-1; grid-row:2; color:#b9cbe0; }
+.charge-toolbar .charge-toolbar-actions { margin:0; }
+.charge-sample-management { border-inline-start:1px solid #506176; padding-inline-start:10px; }
+.charge-sample-delete:not(:disabled) { color:#ffb8b4; }
+@media(max-width:760px) {
+  .charge-toolbar { display:flex; align-items:end; }
+  .charge-sample-select { flex:1 1 100%; }
+  .charge-toolbar [data-sample-status] { order:3; flex:1 1 100%; }
+}
+
+[data-single-charge] [data-stage] > div { max-width:calc(max(160px, 84dvh - 225px) * 9 / 16); }
+[data-single-charge] .gameplay-charge-result { font-size:.9em; line-height:1.3; white-space:normal; }
+[data-charge-feedback] label { display:grid; gap:4px; }
+[data-charge-feedback] :is(input[type="text"],select) { width:100%; color:#f0f5fb; background:#202c3b; border:1px solid #657c96; border-radius:4px; padding:5px 7px; color-scheme:dark; }
+[data-charge-feedback] .mini-btn { display:block; width:100%; text-align:left; }
+[data-charge-feedback] details[open] > * { min-width:0; }
+.charge-preview-tools { display:grid; justify-content:stretch; gap:4px; }
+
+[data-zone-error] { grid-column:1/-1; color:#ffb8b4; }
+[data-zone-error]:empty { display:none; }
