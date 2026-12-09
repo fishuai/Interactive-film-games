@@ -142,7 +142,7 @@
     const { x, y, width, height, ...appearance } = config.objects[meterId];
     const button = config.objects[buttonId];
     const { low, high } = stageOf(config, stageIndex, itemIndex) || stageOf(config, 0, itemIndex);
-    return { ...appearance, low, high, band: (stageOf(config, stageIndex, itemIndex)?.bands || []).find(band => band.enabled), reverse: stageIndex === 1, meterX: x, meterY: config.challenge.multiEnabled ? 28 + itemIndex * 24 / Math.max(2, config.challenge.items.length - 1) : y, meterWidth: width, meterHeight: height,
+    return { ...appearance, low, high, feedbackCuts: stageOf(config, stageIndex, itemIndex)?.feedbackCuts, band: (stageOf(config, stageIndex, itemIndex)?.bands || []).find(band => band.enabled), reverse: stageIndex === 1, meterX: x, meterY: config.challenge.multiEnabled ? 28 + itemIndex * 24 / Math.max(2, config.challenge.items.length - 1) : y, meterWidth: width, meterHeight: height,
       buttonX: button.x, buttonY: button.y, buttonSize: button.size, buttonColor: button.color };
   }
 
@@ -195,14 +195,15 @@
       version: 1, rule: { edge, far, exponent } };
   }
 
-  function targetTimes(curve, stage) {
+  function targetTimes(curve, stage, elapsed = 0) {
+    const progressAt = time => sampleSegment({ curve, elapsed }, time).progress;
     function hit(target) {
       let low = 0, high = 1;
-      while (high < 256 && sample(curve, high).progress < target) high *= 2;
-      if (sample(curve, high).progress < target) return null;
+      while (high < 256 && progressAt(high) < target) high *= 2;
+      if (progressAt(high) < target) return null;
       for (let i = 0; i < 38; i++) {
         const mid = (low + high) / 2;
-        if (sample(curve, mid).progress < target) low = mid;
+        if (progressAt(mid) < target) low = mid;
         else high = mid;
       }
       return high;
@@ -282,6 +283,9 @@
       state.count++;
       state.average += (landing.score - state.average) * number(policy.weight, .25, .01, 1);
       const low = number(policy.low, 65, 0, 100), high = number(policy.high, 85, low, 100);
+      const window = adjustment?.playedWindow ?? adjustment?.actual?.window ?? null;
+      let planned = 0, coefficient = 1;
+      const priorOffset = state.offset;
       if (state.count >= number(policy.minimum, 1, 1, 100)) {
         const error = state.average > high ? (state.average - high) / Math.max(1, 100 - high) :
           state.average < low ? (state.average - low) / Math.max(1, low) : 0;
@@ -294,11 +298,18 @@
         const step = number(error > 0 ? (policy.raiseStep ?? policy.step) : (policy.lowerStep ?? policy.step), .2, 0, 2);
         const gain = error > 0 ? number(policy.raise, 1.5, 0, 6) : number(policy.lower, 1.5, 0, 6);
         if (!adjustment?.reason?.startsWith("拒绝") || error * state.offset < 0)
-          state.offset = clamp(state.offset + Math.sign(error) * Math.min(step, response * gain), -limit, limit);
+          planned = Math.sign(error) * Math.min(step, response * gain);
+        if (planned > 0 && window != null) {
+          const x = clamp(window / number(policy.raiseReference, .5, .01, 60), 0, 1);
+          const middle = number(policy.raiseTimeMidpoint, .5, 0, 1);
+          coefficient = x <= .5 ? 2*x*middle : middle + 2*(x-.5)*(1-middle);
+        }
+        state.offset = clamp(state.offset + planned * coefficient, -limit, limit);
       }
-      state.records.push({ landing, adjustment, average: state.average, nextOffset: state.offset });
+      const correction = { window, planned, coefficient, applied:state.offset-priorOffset };
+      state.records.push({ landing, adjustment, average: state.average, nextOffset: state.offset, correction });
       histories.set(key, state);
-      return state.average;
+      return { average:state.average, correction };
     }
     return { adapt, record, reset(sampleId) {
       if (sampleId === undefined) histories.clear();
@@ -306,9 +317,30 @@
     }, data: () => clone(Array.from(histories.entries())) };
   }
 
+  function speedFormula(curve, t = 0) {
+    if (curve.mode === "parameters") return curve.initial + " + " + curve.acceleration + " × t";
+    if (curve.mode === "local") return speedFormula(curve.base,t) + " + " + (16*curve.amount).toPrecision(8) +
+      " × w²(1−w)²；w = clamp((t − " + curve.start.toPrecision(8) + ") / " + curve.width.toPrecision(8) + ", 0, 1)";
+    if (curve.mode === "function" && !compiled.has(curve)) compiled.set(curve, functionCurve(normalizeCurve(curve)));
+    const { keys } = curve.mode === "function" ? compiled.get(curve) : curve;
+    const index = keys.findIndex(key => key.t > t);
+    if (index < 1) return String(keys.at(-1).v);
+    const left = keys[index-1];
+    const {dt,p} = segment(left,keys[index]);
+    return p.map((v,i) => Number(v.toPrecision(8)) + [""," × u"," × u²"," × u³"][i]).join(" + ") +
+      "；u = (t − " + left.t + ") / " + Number(dt.toPrecision(8));
+  }
+
+  function capacityOf(config, itemIndex = 0) {
+    const capacity = Number(config.challenge.items[itemIndex].capacity ?? 100);
+    if (!Number.isFinite(capacity) || capacity <= 0) throw new RangeError("蓄力条容量必须大于零。");
+    return capacity;
+  }
+
   function createRun(config, startedAt = 0, sampleId = null, difficulty = null, itemId = "") {
     const snapshot = clone(config);
     const preset = presetOf(snapshot);
+    const capacity = capacityOf(snapshot);
     const stages = preset.reverseEnabled ? [preset.stages[0], preset.stages[1] || reverseStage()] : [preset.stages[0]];
     for (const stage of stages) stage.curve = normalizeCurve(stage.curve);
     const bands = stages.map(bandOf);
@@ -328,27 +360,30 @@
       adjustments = [];
       segment = { curve: stages[0].curve, elapsed: 0 };
       state = { atMs, startedAt: atMs, pressAt: null, stageAt: null, stageIndex: 0, stageId: stages[0].id,
-        held: false, mode: "normal", graceUntil: null, actualSpeed: 0, progress: 0, position: 0, speed: 0, result: null };
+        capacity, quantity: 0, storage: 0, held: false, mode: "normal", graceUntil: null, actualSpeed: 0, progress: 0, position: 0, speed: 0, result: null };
       record("reset");
       return state;
     }
     function settle(reason, grade) {
       state = { ...state, held: false, actualSpeed: 0, result: { reason, grade, stageId: state.stageId,
-        progress: state.progress, position: state.position,
+        progress: state.progress, position: state.position, capacity, quantity: state.quantity, storage: state.storage,
         landing: grade ? scoreLanding(currentStage(), state.progress, grade) : null,
         heldMs: state.atMs - state.pressAt } };
       record("result");
-      const average = difficulty?.record(currentStage(), keys[state.stageIndex], state.result.landing, adjustments[state.stageIndex]);
-      if (average != null) state = { ...state, average };
+      if (difficulty && currentStage().difficulty?.enabled && state.result.landing) {
+        const adjustment = { ...adjustments[state.stageIndex], playedWindow:targetTimes(segment.curve,currentStage(),segment.elapsed).window };
+        const report = difficulty.record(currentStage(), keys[state.stageIndex], state.result.landing, adjustment);
+        if (report) state = { ...state, ...report };
+      }
     }
     const elapsedAt = time => (time - state.stageAt) / 1000;
     function advance(time, progress, actualSpeed) {
-      state = { ...state, atMs: time, progress, position: state.stageIndex ? 100 - progress : progress,
+      state = { ...state, atMs: time, progress, quantity: capacity * (progress / 100), position: state.stageIndex ? 100 - progress : progress,
         speed: sampleSegment(segment, elapsedAt(time)).speed, actualSpeed };
     }
     function grade(reason) {
       const { low, high } = currentStage();
-      settle(reason, state.progress < low ? "low" : state.progress < high ? "pass" : "high");
+      settle(reason, state.progress < low ? "low" : state.progress <= high ? "pass" : "high");
     }
     function endpoint() {
       if (state.mode === "grace") {
@@ -356,7 +391,8 @@
         record("graceEnded");
       }
       const following = stages[state.stageIndex + 1];
-      if (!following) { settle("endpoint", "high"); return; }
+      const action = currentStage().endpointAction ?? "next";
+      if (!following || action === "settle") { grade("endpoint"); return; }
       segment = following.continueCurve ? curveCursor() : { curve: effective(state.stageIndex + 1), elapsed: 0 };
       state = { ...state, stageAt: state.atMs, stageIndex: state.stageIndex + 1, stageId: following.id,
         mode: "normal", graceUntil: null };
@@ -452,7 +488,13 @@
       return state;
     }
     reset(startedAt);
-    return { reset, update, input, curveCursor, data: () => ({ sampleId, config: clone(snapshot), adjustments: clone(adjustments), events: clone(events), state: clone(state) }) };
+    return { reset, update, input, curveCursor, readout() {
+      const cursor = state.pressAt == null ? { curve:currentStage().curve,elapsed:0 } : curveCursor();
+      const report = adjustments[state.stageIndex];
+      return { formula:speedFormula(cursor.curve,cursor.elapsed), elapsed:cursor.elapsed,
+        enabled:Boolean(currentStage().difficulty?.enabled), reason:report?.reason,
+        offset:report?.curve !== report?.base ? report?.offset : 0, window:report?.actual?.window };
+    }, data: () => ({ sampleId, config: clone(snapshot), adjustments: clone(adjustments), events: clone(events), state: clone(state) }) };
   }
 
   function activeItems(config) {
@@ -516,12 +558,13 @@
         }
         return snapshot();
       },
+      readout: () => runs[Math.min(current,runs.length-1)].readout(),
       data: () => clone({ sampleId, config: captured, state: snapshot(), results, inputs, records: runs.map((run, index) => ({
         itemId: items[index].id, ...run.data(),
       })) }),
     };
   }
 
-  return { fresh, normalizeCurve, sample, toCustom, presetOf, stageOf, reverseStage, viewOf, createRun,
-    activeItems, enableMultiple, createChallenge, previewSegment, sampleSegment, bandDefaults, bandOf, copyBand, scoreLanding, createDifficulty, targetTimes, setSimpleDifficulty, simpleDifficultyValue };
+  return { fresh, capacityOf, normalizeCurve, sample, toCustom, presetOf, stageOf, reverseStage, viewOf, createRun,
+    activeItems, enableMultiple, createChallenge, previewSegment, sampleSegment, bandDefaults, bandOf, copyBand, scoreLanding, createDifficulty, targetTimes, speedFormula, setSimpleDifficulty, simpleDifficultyValue };
 });
